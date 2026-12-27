@@ -58,16 +58,19 @@ static NSMenu *addMenu(NSString *title) {
     [NSApp replyToApplicationShouldTerminate:allow];
 }
 
+- (BOOL)canContinueQuit:(NSUInteger)generation {
+    // A sheet belongs to one window. Other windows can acquire edits
+    // or start operations that must finish before the app can quit.
+    if (generation != VeinContexts.editGeneration) return NO;
+    for (VeinBrowser *browser in VeinBrowser.openBrowsers) {
+        if (!browser.allowsClose) return NO;
+    }
+    return YES;
+}
+
 - (NSApplicationTerminateReply)checkDownloads:(NSUInteger)generation {
-    if (generation != VeinContexts.editGeneration) return NSTerminateCancel;
     return [VeinTransfers confirmClosing:VeinBrowser.openBrowsers quitting:YES reply:^(BOOL allow) {
-        // The sheet belongs to one window. Other windows can acquire edits
-        // or start operations that must finish before the app can quit.
-        if (generation != VeinContexts.editGeneration) allow = NO;
-        for (VeinBrowser *browser in VeinBrowser.openBrowsers) {
-            if (!browser.allowsClose) allow = NO;
-        }
-        [self replyToQuit:allow];
+        [self replyToQuit:allow && [self canContinueQuit:generation]];
     }];
 }
 
@@ -89,7 +92,8 @@ static NSMenu *addMenu(NSString *title) {
         // Let the edit sheet detach before presenting another sheet, even
         // inside AppKit's modal termination loop.
         [NSRunLoop.mainRunLoop performInModes:@[NSRunLoopCommonModes] block:^{
-            NSApplicationTerminateReply next = allow ? [self checkDownloads:generation] : NSTerminateCancel;
+            NSApplicationTerminateReply next = allow && [self canContinueQuit:generation]
+                ? [self checkDownloads:generation] : NSTerminateCancel;
             if (next != NSTerminateLater) [self replyToQuit:next == NSTerminateNow];
         }];
     }];

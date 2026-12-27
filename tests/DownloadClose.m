@@ -12,6 +12,15 @@
 static NSURL *folder, *regularSite, *privateSite;
 static NSURL *destination;
 
+@interface CloseVeto : NSObject <VeinFeature>
+@property BOOL busy;
+@end
+@implementation CloseVeto
+VEIN_FEATURE(CloseVeto)
+- (instancetype)initWithBrowser:(VeinBrowser *)browser { return [super init]; }
+- (BOOL)windowShouldClose { return !self.busy; }
+@end
+
 static NSArray *Items(VeinBrowser *browser) {
     return [[browser featureOfClass:NSClassFromString(@"VeinTransfers")] valueForKey:@"items"];
 }
@@ -111,19 +120,39 @@ static void Activate(VeinBrowser *browser) {
     }
 }
 
+static void Edit(VeinBrowser *browser) {
+    Activate(browser);
+    WKWebView *editor = browser.webView;
+    [editor loadRequest:[NSURLRequest requestWithURL:browser.privateBrowsing ? privateSite : regularSite]];
+    Await(!editor.loading && [editor.title isEqual:@"Files"]);
+    [browser.window makeFirstResponder:editor];
+    Script(editor, @"document.body.innerHTML='<input id=draft>'; draft.focus()");
+    [browser.window sendEvent:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
+        timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:browser.window.windowNumber context:nil
+        characters:@"x" charactersIgnoringModifiers:@"x" isARepeat:NO keyCode:7]];
+    Await([Script(editor, @"draft.value") isEqual:@"x"]);
+}
+
 static void CheckRetry(VeinBrowser *browser, id failed) {
     NSWindow *window = browser.window;
+    Edit(browser);
     destination = [folder URLByAppendingPathComponent:@"fail.bin"];
     [[failed valueForKey:@"button"] performClick:nil];
     [window performClose:nil];
-    Await(Button(window.attachedSheet.contentView, @"Keep Downloading"));
-    // Deliver the retry's response while the save panel would be blocked.
+    Await(Button(window.attachedSheet.contentView, @"Close Window"));
+    // The response arrives behind the edit warning. Defer its picker
+    // through both sheets until the user chooses to keep the download.
     Check([NSData.data writeToURL:[folder URLByAppendingPathComponent:@"headers"] atomically:YES]);
     Await([failed valueForKey:@"deferredDestination"]);
+    Choose(window, @"Close Window");
+    Await(Button(window.attachedSheet.contentView, @"Keep Downloading"));
+    Check([failed valueForKey:@"deferredDestination"]);
     Check(![failed valueForKey:@"destination"]);
     Choose(window, @"Keep Downloading");
     Await(Running(failed));
+    Check([Script(browser.webView, @"draft.value") isEqual:@"x"]);
     [window performClose:nil];
+    Choose(window, @"Close Window");
     Choose(window, @"Cancel Downloads and Close");
     Await(!window.visible);
     Check([[failed valueForKeyPath:@"title.stringValue"] containsString:@"Cancelled"]);
@@ -149,22 +178,28 @@ static id CheckLateChanges(VeinBrowser *browser, VeinBrowser *privateWindow) {
     Choose(browser.window.attachedSheet ? browser.window : privateWindow.window, @"Keep Downloading");
     Await(replies == 1 && Running(regular));
 
-    WKWebView *editor = browser.webView;
-    [editor loadRequest:[NSURLRequest requestWithURL:regularSite]];
-    Await(!editor.loading && [editor.title isEqual:@"Files"]);
+    // A sheet already in front must not hide another window's warning.
+    Activate(browser);
+    NSAlert *busy = [NSAlert new];
+    [busy addButtonWithTitle:@"Done"];
+    [busy beginSheetModalForWindow:browser.window completionHandler:nil];
+    Await(browser.window.attachedSheet);
+    Check([NSApp.delegate applicationShouldTerminate:NSApp] == NSTerminateLater);
+    Await(Button(privateWindow.window.attachedSheet.contentView, @"Cancel Downloads and Quit"));
+    CloseVeto *veto = [browser featureOfClass:CloseVeto.class];
+    veto.busy = YES;
+    Choose(privateWindow.window, @"Cancel Downloads and Quit");
+    Await(replies == 2 && Running(regular));
+    veto.busy = NO;
+    Choose(browser.window, @"Done");
+
     Activate(privateWindow);
     Check([NSApp.delegate applicationShouldTerminate:NSApp] == NSTerminateLater);
     Await(Button(privateWindow.window.attachedSheet.contentView, @"Cancel Downloads and Quit"));
-    Activate(browser);
-    [browser.window makeFirstResponder:editor];
-    Script(editor, @"document.body.innerHTML='<input id=draft>'; draft.focus()");
-    [browser.window sendEvent:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
-        timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:browser.window.windowNumber context:nil
-        characters:@"x" charactersIgnoringModifiers:@"x" isARepeat:NO keyCode:7]];
-    Await([Script(editor, @"draft.value") isEqual:@"x"]);
+    Edit(browser);
     Choose(privateWindow.window, @"Cancel Downloads and Quit");
-    Await(replies == 2);
-    Check(Running(regular) && [Script(editor, @"draft.value") isEqual:@"x"]);
+    Await(replies == 3);
+    Check(Running(regular) && [Script(browser.webView, @"draft.value") isEqual:@"x"]);
     method_setImplementation(method, original);
     return regular;
 }
