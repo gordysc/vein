@@ -29,8 +29,8 @@ and exits. The browser window is still to come.
 
 `make test` builds the app, runs the Blood tests and checks the app bundle.
 A failed assertion or script stops the command with a nonzero exit status.
-Build output and compiler caches stay in the ignored `build/` and `.blood/`
-directories.
+Build output stays in the ignored `build/` directory. Blood caches compiler
+data under `$XDG_CACHE_HOME/blood`, which defaults to `~/.cache/blood`.
 
 ## Extend the app
 
