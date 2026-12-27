@@ -1,0 +1,50 @@
+namespace vein.tabs
+
+// Indices refer to live views in strip order. The bridge owns the views.
+// Never steal selection on a background open, even when the page redirects.
+@export("vein_tab_foreground")
+pub fn foreground(count: u64, background: bool) -> bool {
+    count == 0 || !background
+}
+
+// Return the next selection in the *old* order, before removing the tab.
+// Returning count requests a fresh start page.
+@export("vein_tab_after_close")
+pub fn after_close(count: u64, selected: u64, closing: u64) -> u64 {
+    if closing != selected { return selected }
+    if closing + 1 < count { return closing + 1 }
+    if closing > 0 { return closing - 1 }
+    count
+}
+
+// Bound a drag or a one-step menu move to the strip.
+@export("vein_tab_destination")
+pub fn destination(count: u64, proposed: i64) -> u64 {
+    if proposed <= 0 || count == 0 { return 0 }
+    if proposed.to_u64() < count { proposed.to_u64() } else { count - 1 }
+}
+
+test "only a populated window can open in the background" {
+    assert foreground(0, true)
+    assert foreground(2, false)
+    assert !foreground(2, true)
+}
+
+test "closing a background tab preserves selection by identity" {
+    assert after_close(3, 1, 0) == 1
+    assert after_close(3, 1, 2) == 1
+}
+
+test "close selects right, then left, then a new start page" {
+    assert after_close(3, 0, 0) == 1
+    assert after_close(3, 1, 1) == 2
+    assert after_close(3, 2, 2) == 1
+    assert after_close(1, 0, 0) == 1
+}
+
+test "reordering stops at both ends" {
+    assert destination(3, -5) == 0
+    assert destination(3, 1) == 1
+    assert destination(3, 5) == 2
+    assert destination(1, 1) == 0
+}
