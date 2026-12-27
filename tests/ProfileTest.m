@@ -55,11 +55,15 @@ void VeinTest(VeinBrowser *browser) {
         // Fail the atomic replacement while leaving the original readable.
         NSString *home = NSProcessInfo.processInfo.environment[@"VEIN_TEST_HOME"];
         NSString *directory = [home stringByAppendingPathComponent:@"Library/Application Support/Vein"];
+        // Remove the mirror first so its cleanup cannot fail before the write.
+        NSString *recovery = [directory stringByAppendingPathComponent:@"recovery.plist"];
+        CHECK([NSFileManager.defaultManager removeItemAtPath:recovery error:&error]);
         CHECK(chmod(directory.fileSystemRepresentation, 0500) == 0);
         BOOL wrote = [profile setObject:@"replacement" forKey:key error:&error];
         CHECK(chmod(directory.fileSystemRepresentation, 0700) == 0);
         CHECK(!wrote && error && ![error.description containsString:home]);
         CHECK([[profile objectForKey:key error:&error] isEqual:value] && !error);
+        CHECK([profile setObject:value forKey:key error:&error]);
         visit(view, site, @"signin", @"guest-saved", ^{
             // A new normal tab must see both the cookie and local storage.
             WKWebView *other = [browser newWebView];

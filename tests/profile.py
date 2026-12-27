@@ -79,6 +79,9 @@ def exercise(root, port):
         assert file.read_bytes() == damaged
     # Follow the recovery instructions from the temporary profile warning.
     file.rename(file.with_suffix(".damaged"))
+    # A relaunch halfway through recovery must preserve the only good copy.
+    launch(a, "unavailable")
+    assert not file.exists() and recovery.read_bytes() == original
     shutil.copyfile(recovery, file)
     assert file.read_bytes() == original
 
