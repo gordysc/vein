@@ -20,6 +20,13 @@ class Page(BaseHTTPRequestHandler):
         self.send_error(404)
 
     def do_GET(self):
+        if self.path == "/image":
+            self.connection.settimeout(20)
+            try:
+                self.connection.recv(1)
+            except (ConnectionResetError, TimeoutError):
+                pass
+            return
         if self.path == "/history":
             if getattr(self.server, "visited", False):
                 self.close_connection = True
@@ -65,6 +72,8 @@ class Page(BaseHTTPRequestHandler):
               if (location.pathname !== '/hold') window.close();
             }}
             </script>""".encode()
+        if self.path == "/busy":
+            body += b'<img src="/image">'
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
         self.send_header("Cache-Control", "no-store")

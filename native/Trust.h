@@ -15,6 +15,10 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)webView:(WKWebView *)view handleModifiedClick:(WKNavigationAction *)action;
 // External requests are always cancelled in WebKit.
 - (void)requestExternalURL:(NSURL *)url fromFrame:(WKFrameInfo *)frame inWebView:(WKWebView *)view;
+// Main-frame actions reaching confirmation, including immediate decisions.
+// Each is followed by either willAllow or didCancel for the same action.
+- (void)webView:(WKWebView *)view willDecideNavigationAction:(WKNavigationAction *)action;
+- (void)webView:(WKWebView *)view didCancelNavigationAction:(WKNavigationAction *)action;
 // One owner. Call completion exactly once, on the main thread.
 - (void)webView:(WKWebView *)view confirmNavigation:(WKNavigationAction *)action
      completion:(void (^)(BOOL allow))completion;

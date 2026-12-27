@@ -234,19 +234,33 @@ void VeinTest(VeinBrowser *browser) {
     NSURL *anchor = [NSURL URLWithString:[site stringByAppendingString:@"/start#section"]];
     [last loadRequest:[NSURLRequest requestWithURL:anchor]];
     WAIT(!last.loading && [last.title isEqual:@"Blocked"]);
-    Click(last, 5);
-    WAIT(!last.loading && [last.URL.path isEqual:@"/next"]);
-    CHECK([last.backForwardList.backItem.URL isEqual:anchor]);
-    Edit(last);
-    CHECK([last goBack]);
-    WAIT(Find(window.attachedSheet.contentView, @"Leave", YES));
-    Choose(window, @"Cancel");
-    WAIT(!last.loading && [last.URL.path isEqual:@"/next"]);
+    NSString *busy = [site stringByAppendingString:@"/busy"];
+    for (NSString *choice in @[@"Leave", @"Cancel"]) {
+        // The image keeps the edited document loading. WebKit can advance
+        // both URL and currentItem before asking about a cross-document Back.
+        Evaluate(last, @"document.getElementById('leave').href='/busy'");
+        Click(last, 5);
+        WAIT(last.loading && [last.title isEqual:@"Ready"] && [browser.addressField.stringValue isEqual:busy]);
+        CHECK([last.backForwardList.backItem.URL isEqual:anchor]);
+        Edit(last);
+        CHECK([last goBack]);
+        WAIT(Find(window.attachedSheet.contentView, @"Leave", YES));
+        CHECK([Evaluate(last, @"document.querySelector('input').value") isEqual:@"x"]);
+        CHECK([browser.addressField.stringValue isEqual:busy]);
+        Choose(window, choice);
+        if ([choice isEqual:@"Leave"]) {
+            WAIT(!last.loading && [last.URL isEqual:anchor] &&
+                 [browser.addressField.stringValue isEqual:anchor.absoluteString]);
+        }
+    }
+    WAIT([last.URL.absoluteString isEqual:busy] && [browser.addressField.stringValue isEqual:busy]);
     CHECK([Evaluate(last, @"document.querySelector('input').value") isEqual:@"x"]);
     Evaluate(last, @"document.getElementById('leave').href='/start#section'");
     Click(last, 5);
     Choose(window, @"Cancel");
     CHECK([Evaluate(last, @"document.querySelector('input').value") isEqual:@"x"]);
+    Evaluate(last, @"history.pushState({}, '', '#stayed')");
+    WAIT([browser.addressField.stringValue hasSuffix:@"#stayed"]);
     // Exercise window close and app-wide Quit independently. Keep a
     // second window open so accepting the first close doesn't end the app.
     VeinBrowser *second = [VeinBrowser new];
