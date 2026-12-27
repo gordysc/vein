@@ -96,6 +96,16 @@ void VeinTest(VeinBrowser *first) {
     VeinBrowser *private = [VeinPrivate openWindow];
     CHECK(first.webView.configuration.websiteDataStore == second.webView.configuration.websiteDataStore);
     CHECK(!private.webView.configuration.websiteDataStore.persistent);
+    WAIT(!private.webView.loading && [private isStartPage:private.webView.URL]);
+    [private.webView evaluateJavaScript:@"document.title = 'Private fixture marker'" completionHandler:nil];
+    WAIT([private.webView.title isEqual:@"Private fixture marker"]);
+    Activate(first);
+    CHECK([private.window.title hasPrefix:@"Private"] && ![private.window.title containsString:@"Private fixture marker"]);
+    [NSApp.windowsMenu update];
+    for (NSMenuItem *item in NSApp.windowsMenu.itemArray) {
+        CHECK(![item.title containsString:@"Private fixture marker"]);
+    }
+
     // Alternate the last regular window while a private one is in front.
     for (VeinBrowser *target in @[first, second]) {
         Activate(target);
