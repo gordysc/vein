@@ -1,7 +1,10 @@
 #import "TestApp.h"
+#import "Bookmarks.h"
+#import "Permissions.h"
 #import "Private.h"
 #import "Session.h"
 #import "Tabs.h"
+#import <objc/runtime.h>
 #import <signal.h>
 
 #define CHECK(...) do { if (!(__VA_ARGS__)) { fprintf(stderr, "Private assertion %d\n", __LINE__); exit(1); } } while (0)
@@ -63,7 +66,37 @@ static VeinBrowser *newPrivateWindow(void) {
     CHECK([browser.window.title containsString:@"Private"]);
     CHECK(!browser.webView.configuration.websiteDataStore.persistent);
     CHECK([button(browser.trailingControls, @"Private").accessibilityLabel containsString:@"Private"]);
+    VeinPermissions *permissions = [browser featureOfClass:NSClassFromString(@"VeinPermissions")];
+    CHECK(permissions && ![permissions validateMenuItem:[NSMenuItem new]]);
     return browser;
+}
+
+static NSArray *downloads(VeinBrowser *browser) {
+    id transfers = [browser featureOfClass:NSClassFromString(@"VeinTransfers")];
+    CHECK(transfers);
+    return [transfers valueForKey:@"items"];
+}
+
+static void saveFileAndBookmark(VeinBrowser *browser) {
+    visit(browser.webView, @"saved");
+    VeinBookmarks *bookmarks = [browser featureOfClass:NSClassFromString(@"VeinBookmarks")];
+    [bookmarks bookmarkPage:nil];
+    NSButton *save = button(browser.window.attachedSheet.contentView, @"Save");
+    CHECK(save.enabled);
+    [save performClick:nil];
+    waitUntil(^BOOL{ return !browser.window.attachedSheet; });
+
+    // Replace only the destination picker. WebKit saves the actual response.
+    NSString *home = NSProcessInfo.processInfo.environment[@"VEIN_TEST_HOME"];
+    NSURL *file = [NSURL fileURLWithPath:[home stringByAppendingPathComponent:@"saved.txt"]];
+    class_replaceMethod(NSClassFromString(@"VeinTransfers"), @selector(chooseDestinationForName:source:completion:),
+        imp_implementationWithBlock(^(id owner, NSString *name, NSString *source, void (^done)(NSURL *)) {
+            CHECK([name isEqual:@"saved.txt"]);
+            done(file);
+        }), "v@:@@@?");
+    [browser.webView loadRequest:[NSURLRequest requestWithURL:site(@"vein-private-22-visit/download")]];
+    waitUntil(^BOOL{ return [NSFileManager.defaultManager fileExistsAtPath:file.path]; });
+    CHECK(downloads(browser).count == 1);
 }
 
 static void testSession(VeinBrowser *normal) {
@@ -117,11 +150,14 @@ static void testSession(VeinBrowser *normal) {
     [first.window close];
     visit(second.webView, @"vein-private-22-visit/second");
     checkState(second.webView, login, storage);
+    saveFileAndBookmark(second);
+    CHECK(downloads(normal).count == 0);
     [second.window close];
 
     // Keep references to the old session alive across an immediate reopen.
     VeinBrowser *fresh = newPrivateWindow();
     CHECK(fresh.webView.configuration.websiteDataStore != store);
+    CHECK(downloads(fresh).count == 0 && downloads(normal).count == 0);
     visit(fresh.webView, @"vein-private-22-visit/reopen");
     checkState(fresh.webView, @"guest", @"empty");
     CHECK([run(fresh.webView, fetch) isEqual:@"guest"]);

@@ -26,8 +26,17 @@ class Site(BaseHTTPRequestHandler):
             self.wfile.write(login.encode())
             return
 
+        if self.path == "/vein-private-22-visit/download":
+            self.send_response(200)
+            self.send_header("Content-Disposition", 'attachment; filename="saved.txt"')
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(b"saved file")
+            return
+
         private = self.path.startswith("/vein-private-22-visit")
-        if not private and self.path != "/normal":
+        if not private and self.path not in ("/normal", "/saved"):
             self.send_error(404)
             return
         self.send_response(200)
@@ -37,7 +46,7 @@ class Site(BaseHTTPRequestHandler):
             value = "vein-private-22-login" if private else "normal"
             self.send_header("Set-Cookie", f"session={value}; HttpOnly; Path=/; SameSite=Lax")
         self.end_headers()
-        title = "vein-private-22-title" if private else "normal"
+        title = "vein-private-22-title" if private else self.path[1:]
         self.wfile.write(f"""<!doctype html><title>{title}</title>
             <script>
             const login = '{login}';
@@ -59,4 +68,6 @@ with serve(Site) as url:
     assert [item["url"] for item in records["history.visits"]] == [url + "normal"]
     assert records["session.snapshot"]["tabs"] == [url + "normal"]
     assert "vein-private-22" not in str(records)
+    assert [item["url"] for item in records["bookmarks.items.v1"]] == [url + "saved"]
+    assert (Path(env["VEIN_TEST_HOME"]) / "saved.txt").read_bytes() == b"saved file"
     subprocess.run(command, check=True, env=dict(env, VEIN_PRIVATE_RESTART="1"))
