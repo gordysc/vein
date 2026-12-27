@@ -98,7 +98,8 @@ VEIN_FEATURE(VeinFind)
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     NSWindow *window = _browser.window;
     NSWindow *key = NSApp.keyWindow;
-    if (!_browser.webView || window.attachedSheet || window.miniaturized || (key && key != window)) return NO;
+    if (!_browser.webView || _browser.webView.hidden || window.attachedSheet ||
+        window.miniaturized || (key && key != window)) return NO;
     if (item.action == @selector(zoomIn:)) return self.percent < vein_page_zoom(self.percent, 1);
     if (item.action == @selector(zoomOut:)) return self.percent > vein_page_zoom(self.percent, -1);
     if (item.action == @selector(next:) || item.action == @selector(previous:)) return _query.stringValue.length > 0;
@@ -106,9 +107,11 @@ VEIN_FEATURE(VeinFind)
 }
 
 - (void)showFind:(id)sender {
+    if (_browser.webView.hidden) return;
     if (!_searchedView) {
         _searchedView = _browser.webView;
         [_searchedView addObserver:self forKeyPath:@"URL" options:NSKeyValueObservingOptionOld context:NULL];
+        [_searchedView addObserver:self forKeyPath:@"hidden" options:0 context:NULL];
         [_browser.topRows addArrangedSubview:_bar];
         [_bar.widthAnchor constraintEqualToAnchor:_browser.topRows.widthAnchor].active = YES;
     }
@@ -119,7 +122,10 @@ VEIN_FEATURE(VeinFind)
 // without changing focus or scrolling again. Loads close Find separately.
 - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
                        change:(NSDictionary *)change context:(void *)context {
-    if (object == _searchedView && [keyPath isEqual:@"URL"]) {
+    if (object == _searchedView && [keyPath isEqual:@"hidden"]) {
+        // A failure can replace a still-loading page with native controls.
+        if (_searchedView.hidden) [self hideFindForView:_searchedView];
+    } else if (object == _searchedView && [keyPath isEqual:@"URL"]) {
         if (_query.stringValue.length && ![change[NSKeyValueChangeOldKey] isEqual:_searchedView.URL])
             [self search:FindRefresh];
     } else {
@@ -133,11 +139,13 @@ VEIN_FEATURE(VeinFind)
     _searching = NO;
     _pending = FindIdle;
     [view removeObserver:self forKeyPath:@"URL"];
+    [view removeObserver:self forKeyPath:@"hidden"];
     [view evaluateJavaScript:@"globalThis[Symbol.for('vein.find.cleanup')]?.()"
                      inFrame:nil inContentWorld:_world completionHandler:nil];
     _searchedView = nil;
     NSResponder *first = _browser.window.firstResponder;
-    if (_query.currentEditor || ([first isKindOfClass:NSView.class] && [(NSView *)first isDescendantOf:_bar]))
+    if (!view.hidden && (_query.currentEditor ||
+        ([first isKindOfClass:NSView.class] && [(NSView *)first isDescendantOf:_bar])))
         [_browser.window makeFirstResponder:view];
     [_bar removeFromSuperview];
     _query.stringValue = @"";
@@ -147,7 +155,7 @@ VEIN_FEATURE(VeinFind)
 
 - (void)done:(id)sender {
     [self hideFindForView:_searchedView];
-    [_browser.window makeFirstResponder:_browser.webView];
+    if (!_browser.webView.hidden) [_browser.window makeFirstResponder:_browser.webView];
 }
 
 - (void)willHideWebView:(WKWebView *)view { [self hideFindForView:view]; }

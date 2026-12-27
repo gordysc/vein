@@ -2,6 +2,11 @@
 #import "Trust.h"
 
 NSNotificationName const VeinUserInteraction = @"VeinUserInteraction";
+NSNotificationName const VeinNavigationRequested = @"VeinNavigationRequested";
+
+static void NavigationRequested(WKWebView *view) {
+    [NSNotificationCenter.defaultCenter postNotificationName:VeinNavigationRequested object:view];
+}
 
 typedef NS_ENUM(uint8_t, AddressKind) {
     Rejected, ExplicitURL, BareHost, SearchTerms
@@ -71,6 +76,8 @@ static void *NavigationContext = &NavigationContext;
 @property(nonatomic) BOOL showingRequest;
 @property(nonatomic) WKNavigation *loadingDocument;
 @property(nonatomic) WKBackForwardListItem *item;
+@property(nonatomic) WKBackForwardListItem *interruptedItem;
+@property(nonatomic) NSURL *interruptedURL;
 @property(nonatomic) NSURL *beforeTraversal;
 @property(nonatomic) WKNavigationAction *decidingTraversal;
 @property(nonatomic) BOOL failed;
@@ -165,6 +172,7 @@ VEIN_FEATURE(VeinNavigation)
     WKWebView *view = self.browser.webView;
     WKNavigation *request = [view loadRequest:[NSURLRequest requestWithURL:url]];
     if (!request) return NO;
+    NavigationRequested(view);
     VeinAddress *address = [self.addresses objectForKey:view];
     address.request = request;
     address.showingRequest = YES;
@@ -193,19 +201,22 @@ VEIN_FEATURE(VeinNavigation)
 - (void)goBack:(id)sender {
     if (!self.canGoBack) return;
     [self.browser prepareForNavigationCommand];
-    [self.browser.webView goBack];
+    WKWebView *view = self.browser.webView;
+    if ([view goBack]) NavigationRequested(view);
 }
 
 - (void)goForward:(id)sender {
     if (!self.canGoForward) return;
     [self.browser prepareForNavigationCommand];
-    [self.browser.webView goForward];
+    WKWebView *view = self.browser.webView;
+    if ([view goForward]) NavigationRequested(view);
 }
 
 - (void)reload:(id)sender {
     if (!self.canReload) return;
     [self.browser prepareForNavigationCommand];
-    [self.browser.webView reload];
+    WKWebView *view = self.browser.webView;
+    if ([view reload]) NavigationRequested(view);
 }
 
 - (void)stop:(id)sender {
@@ -236,28 +247,37 @@ VEIN_FEATURE(VeinNavigation)
     // Check focus after all failure observers have run. A recovery panel
     // takes precedence over selecting the address for correction.
     if (view.hidden || !controls.update_address) address.failed = NO;
-    // After an interrupted traversal the history list can still point
-    // at the failed target. URL follows the document that stayed visible.
-    // During a load, wait for commit before following same-document changes.
+    // A no-content response can leave URL or the list cursor pointing at
+    // an uncommitted destination. Only follow same-document changes here.
+    // A new document (including a change of origin) must commit first.
     WKBackForwardListItem *item = view.backForwardList.currentItem;
-    BOOL mayBeSameDocument = address.loadingDocument && [view.URL isEqual:item.URL] &&
-        SameOrigin(view.URL, address.committed);
-    if (!address.decidingTraversal && (!view.loading || mayBeSameDocument)) {
+    NSURL *reported = view.URL;
+    // A retained page can still replace its own URL while the cursor
+    // points at a failed traversal. Follow the page's entry in that case.
+    if (![reported isEqual:item.URL] && [reported isEqual:address.item.URL]) item = address.item;
+    // replaceState may change the URL of an existing item in place.
+    BOOL interrupted = item == address.interruptedItem && [reported isEqual:address.interruptedURL];
+    BOOL followsDocument = !interrupted && [reported isEqual:item.URL] &&
+        SameOrigin(reported, address.committed);
+    if (!address.decidingTraversal && (!view.loading || address.loadingDocument) && followsDocument) {
         // WebKit can advance both URL and currentItem before deciding
         // whether the traversal needs a new document. Remember the URL
         // we would otherwise lose while following pushState and hashes.
-        if (view.loading && item != address.item) {
-            address.beforeTraversal = address.committed;
+        if (item != address.item) {
+            if (view.loading) address.beforeTraversal = address.committed;
             address.item = item;
         }
-        if (address.committed && ![view.URL isEqual:address.committed]) address.failed = NO;
-        address.committed = view.URL;
+        if (![reported isEqual:address.committed]) address.failed = NO;
+        address.committed = reported;
         // A submitted fragment can take effect while subresources are
         // loading. Follow the document again, but retain the request in
         // case this is an idle notification before its provisional start.
         address.showingRequest = NO;
     }
-    if (!view.loading) address.loadingDocument = nil;
+    if (!view.loading) {
+        address.loadingDocument = nil;
+        address.showingRequest = NO;
+    }
     self.visibleDocumentURL = DisplayURL(address.committed);
     // A failed submission stays selected across subsequent idle updates
     // until editing ends or another navigation starts.
@@ -340,7 +360,12 @@ VEIN_FEATURE(VeinNavigation)
     VeinTrust *trust = [self.browser featureOfClass:VeinTrust.class];
     address.committed = [trust committedURLForWebView:view];
     address.loadingDocument = navigation;
-    address.item = view.backForwardList.currentItem;
+    WKBackForwardListItem *item = view.backForwardList.currentItem;
+    if ([item.URL isEqual:address.committed] || ![address.item.URL isEqual:address.committed]) {
+        address.item = item;
+    }
+    address.interruptedItem = nil;
+    address.interruptedURL = nil;
     address.beforeTraversal = nil;
     address.decidingTraversal = nil;
     if (address.request == navigation) address.request = nil;
@@ -356,6 +381,12 @@ VEIN_FEATURE(VeinNavigation)
 - (void)webView:(WKWebView *)view didFailProvisionalNavigation:(WKNavigation *)navigation
       withError:(NSError *)error {
     VeinAddress *address = [self.addresses objectForKey:view];
+    WKBackForwardListItem *item = view.backForwardList.currentItem;
+    if (![item.URL isEqual:address.committed] &&
+        (![item.URL isEqual:view.URL] || [item.URL isEqual:error.userInfo[NSURLErrorFailingURLErrorKey]])) {
+        address.interruptedItem = item;
+        address.interruptedURL = item.URL;
+    }
     if (!address.request || address.request != navigation) return;
     BOOL networkError = [error.domain isEqual:NSURLErrorDomain] &&
         error.code != NSURLErrorCancelled && ![VeinTrust isCertificateError:error];

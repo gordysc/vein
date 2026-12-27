@@ -272,7 +272,8 @@ VEIN_FEATURE(VeinTabs)
     // End the previous edit before navigation reads the new history item.
     if (_browser.addressField.currentEditor) [_browser.window makeFirstResponder:nil];
     [_browser showWebView:view];
-    [_browser.window makeFirstResponder:view];
+    // A recovery panel may have hidden the page and focused its action.
+    if (!view.hidden) [_browser.window makeFirstResponder:view];
 }
 
 - (void)moveWebView:(WKWebView *)view toIndex:(NSUInteger)index {

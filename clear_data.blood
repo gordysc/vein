@@ -1,0 +1,56 @@
+// Decide which browsing records a confirmed deletion can affect.
+namespace vein
+
+/// Bits shared with VeinClearCategory. Reset always leaves visits alone.
+/// Recovery is coupled to visits even if the visit list is already empty.
+@export("vein_clear_plan")
+pub fn clear_plan(selected: u8, reset_site: bool, confirmed: bool, persistent: bool) -> u8 {
+    if !confirmed || !persistent { return 0 }
+    let history = 1u8
+    let storage = 2u8
+    let cache = 4u8
+    let permissions = 8u8
+    let recovery = 16u8
+    if reset_site { return storage | cache | permissions }
+    if selected > (history | storage | cache | permissions) { return 0 }
+    if (selected & history) != 0 { return selected | recovery }
+    selected
+}
+
+/// WebKit supplies the site boundary. Compare canonical hosts on a whole
+/// label, never by substring (otherexample.org is not part of example.org).
+@export("vein_clear_site_matches")
+pub fn clear_site_matches(host: [u8], site: [u8]) -> bool {
+    if site.len() == 0 || host.len() < site.len() { return false }
+    let start = host.len() - site.len()
+    (start == 0 || host[start - 1] == 46) &&
+        std.bytes.common_prefix_len(host[start..host.len()], site) == site.len()
+}
+
+test "clearing visits always includes recovery and leaves other choices independent" {
+    assert clear_plan(0, false, true, true) == 0
+    assert clear_plan(1, false, true, true) == 17
+    assert clear_plan(2, false, true, true) == 2
+    assert clear_plan(4, false, true, true) == 4
+    assert clear_plan(8, false, true, true) == 8
+    assert clear_plan(15, false, true, true) == 31
+    assert clear_plan(16, false, true, true) == 0
+}
+
+test "a site reset ignores the global choices and cancellation never clears anything" {
+    for site in [false, true] {
+        assert clear_plan(15, site, false, true) == 0
+        assert clear_plan(15, site, true, false) == 0
+    }
+    assert clear_plan(0, true, true, true) == 14
+    assert clear_plan(15, true, true, true) == 14
+}
+
+test "site reset only matches the selected site and its subdomains" {
+    assert clear_site_matches("example.org", "example.org")
+    assert clear_site_matches("media.example.org", "example.org")
+    assert !clear_site_matches("otherexample.org", "example.org")
+    assert !clear_site_matches("example.org.other.org", "example.org")
+    assert !clear_site_matches("example.org", "media.example.org")
+    assert !clear_site_matches("example.org", "")
+}

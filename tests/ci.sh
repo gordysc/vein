@@ -9,6 +9,24 @@ cd "$sandbox"
 
 cat >Makefile <<'MAKE'
 test:
+	@echo 'Contexts check failed at line 19' >&2
+	@echo 'Running tests/contexts.sh'
+	@echo 'Contexts check failed at line 327' >&2
+	@echo 'Contexts check failed at line 327: /private/example' >&2
+	@echo 'Contexts check failed at line 12345' >&2
+	@echo 'Contexts check failed at line private' >&2
+	@echo 'Running tests/errors.sh'
+	@echo 'Contexts check failed at line 99' >&2
+	@exit 1
+MAKE
+
+if bash "$check" >log 2>&1; then exit 1; fi
+grep -Fxq 'Contexts check failed at line 327' log
+test "$(grep -c '^Contexts check' log)" -eq 1
+if grep -q 'private' log; then exit 1; fi
+
+cat >Makefile <<'MAKE'
+test:
 	@printf '\377 /private/example\n' >&2
 	@echo 'Running tests/window.sh'
 MAKE

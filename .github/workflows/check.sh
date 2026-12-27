@@ -5,6 +5,10 @@ set -euo pipefail
 echo 'Building Vein'
 # Read bytes so awk never echoes malformed UTF-8 in a conversion error.
 make test 2>&1 | LC_ALL=C awk '
+    contexts && /^Contexts check failed at line [1-9][0-9]?[0-9]?$/ {
+        print
+        fflush()
+    }
     /^BLOOD_NO_VERDICT_CACHE=1 blood test$/ {
         blood = 1
         print "Running Blood tests"
@@ -19,6 +23,7 @@ make test 2>&1 | LC_ALL=C awk '
         fflush()
     }
     /^Running tests\/[a-zA-Z0-9_.-]+\.sh$/ {
+        contexts = ($0 == "Running tests/contexts.sh")
         blood = 0
         bookmarks = ($0 == "Running tests/bookmarks.sh")
         menus = ($0 == "Running tests/menus.sh")
