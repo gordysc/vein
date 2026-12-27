@@ -44,13 +44,17 @@ static id EvaluateAt(WKWebView *view, NSString *script, int caller) {
     return value;
 }
 
-static NSButton *Button(NSView *root, NSString *label) {
-    if ([root isKindOfClass:NSButton.class] && [root.accessibilityLabel isEqual:label]) return (id)root;
+static id NamedView(NSView *root, Class type, NSString *label) {
+    if ([root isKindOfClass:type] && [root.accessibilityLabel isEqual:label]) return root;
     for (NSView *child in root.subviews) {
-        NSButton *button = Button(child, label);
-        if (button) return button;
+        id match = NamedView(child, type, label);
+        if (match) return match;
     }
     return nil;
+}
+
+static NSButton *Button(NSView *root, NSString *label) {
+    return NamedView(root, NSButton.class, label);
 }
 
 #define Load(view, path) LoadAt(view, path, __LINE__)
@@ -188,6 +192,111 @@ static void CheckSheet(VeinBrowser *browser) {
     WAIT(!window.attachedSheet);
 }
 
+// Check for competing shortcuts across features, even if the first
+// matching command happens to win in this registration order.
+#define CheckShortcut(menu, title, key, flags) CheckShortcutAt(menu, title, key, flags, __LINE__)
+static void CheckShortcutAt(NSMenu *menu, NSString *title, NSString *key, NSEventModifierFlags flags, int caller) {
+    NSMenuItem *expected = [menu itemWithTitle:title];
+    CHECK_AT(expected && !expected.hidden, caller);
+    NSUInteger matches = 0;
+    for (NSMenuItem *group in NSApp.mainMenu.itemArray) {
+        for (NSMenuItem *item in group.submenu.itemArray) {
+            if (![item.keyEquivalent.lowercaseString isEqual:key]) continue;
+            NSEventModifierFlags modifiers = item.keyEquivalentModifierMask;
+            if (![item.keyEquivalent isEqual:key]) modifiers |= NSEventModifierFlagShift;
+            if (modifiers != flags) continue;
+            CHECK_AT(item == expected, caller);
+            matches++;
+        }
+    }
+    CHECK_AT(matches == 1, caller);
+}
+
+static BOOL Blocked(NSMenu *menu, NSString *title) {
+    NSMenuItem *item = [menu itemWithTitle:title];
+    return item && !item.enabled;
+}
+
+static void CheckPinnedTabSearch(VeinBrowser *browser) {
+    NSWindow *window = browser.window;
+    WKWebView *page = browser.webView;
+    NSMenu *file = [NSApp.mainMenu itemWithTitle:@"File"].submenu;
+    NSMenu *bookmarks = [NSApp.mainMenu itemWithTitle:@"Bookmarks"].submenu;
+    NSMenu *windows = NSApp.windowsMenu;
+    NSEventModifierFlags cmd = NSEventModifierFlagCommand;
+    NSEventModifierFlags shifted = cmd | NSEventModifierFlagShift;
+    [windows update];
+    CheckShortcut(file, @"New Window", @"n", cmd);
+    CheckShortcut(file, @"New Private Window", @"n", shifted);
+    CheckShortcut(windows, @"Move Tab to New Window", @"n", cmd | NSEventModifierFlagOption);
+    CheckShortcut(windows, @"Pin Tab", @"p", shifted);
+    CheckShortcut(windows, @"Search Tabs…", @"a", shifted);
+
+    Shortcut(window, @"P", shifted);
+    NSButton *pin = Button(browser.topRows, @"Pinned, First, 127.0.0.1");
+    CHECK(pin.accessibilitySelected && pin.accessibilityEnabled);
+    [file update];
+    CHECK([file itemWithTitle:@"Close Pinned Tab"].enabled);
+    Shortcut(window, @"l", cmd);
+    NSTextField *address = browser.addressField;
+    [address.currentEditor insertText:@"draft"];
+    address.currentEditor.selectedRange = NSMakeRange(1, 3);
+    Shortcut(window, @"A", shifted);
+    WAIT(window.attachedSheet);
+    NSWindow *sheet = window.attachedSheet;
+    NSTextField *query = NamedView(sheet.contentView, NSTextField.class, @"Search tabs");
+    NSTableView *results = NamedView(sheet.contentView, NSTableView.class, @"Open tabs");
+    WAIT(query.currentEditor);
+    // AppKit can expose the active field editor instead of its container.
+    id<NSAccessibility> field = NSAccessibilityUnignoredDescendant(query);
+    CHECK([field.accessibilityRole isEqual:NSAccessibilityTextFieldRole]);
+    CHECK([results.accessibilityRole isEqual:NSAccessibilityTableRole]);
+    [sheet.contentView layoutSubtreeIfNeeded];
+    CHECK(query.visibleRect.size.height >= query.fittingSize.height);
+    CHECK(results.visibleRect.size.height >= results.rowHeight);
+    CHECK(results.numberOfRows == 1 && results.selectedRow == 0);
+    CHECK(results.accessibilitySelectedRows.count == 1);
+
+    [file update];
+    [windows update];
+    [bookmarks update];
+    // An independent window is allowed. Changes to the sheet's owner are not.
+    CHECK([file itemWithTitle:@"New Window"].enabled);
+    CHECK(Blocked(file, @"Close Pinned Tab"));
+    CHECK(Blocked(windows, @"Unpin Tab"));
+    CHECK(Blocked(windows, @"Move Tab to New Window"));
+    CHECK(Blocked(bookmarks, @"Import Bookmarks…"));
+    CHECK(Blocked(bookmarks, @"Export Bookmarks…"));
+    CHECK([sheet performKeyEquivalent:Key(sheet, @"\e", 0, 53)]);
+    WAIT(!window.attachedSheet && address.currentEditor);
+    CHECK([address.currentEditor.string isEqual:@"draft"]);
+    CHECK(NSEqualRanges(address.currentEditor.selectedRange, NSMakeRange(1, 3)));
+    CHECK(browser.webView == page && pin.accessibilitySelected);
+    Shortcut(window, @"P", shifted);
+    CHECK(Button(browser.topRows, @"First").accessibilitySelected);
+    CHECK([window makeFirstResponder:page]);
+    WAIT([address.stringValue isEqual:page.URL.absoluteString]);
+}
+
+static void CheckLongDeferredTitle(VeinBrowser *browser) {
+    VeinTabs *tabs = [browser featureOfClass:VeinTabs.class];
+    WKWebView *page = browser.webView;
+    // Restore without navigating. The hostname alone must overflow the button.
+    NSURL *url = [NSURL URLWithString:@"http://a-very-long-hostname-that-will-not-fit-in-a-tab.localhost/saved"];
+    WKWebView *saved = [tabs restoreURLs:@[url] pinnedCount:0 reusing:nil].firstObject;
+    for (NSNumber *pinned in @[@NO, @YES]) {
+        [tabs setPinned:pinned.boolValue forWebView:saved];
+        [browser.window.contentView layoutSubtreeIfNeeded];
+        NSString *prefix = pinned.boolValue ? @"Pinned, Not loaded, " : @"Not loaded, ";
+        NSButton *button = Button(browser.topRows, [prefix stringByAppendingString:url.absoluteString]);
+        CHECK(button && button.accessibilityEnabled && !button.accessibilitySelected);
+        CGFloat width = [url.host sizeWithAttributes:@{NSFontAttributeName:button.font}].width;
+        CHECK(button.bounds.size.width > 0 && button.bounds.size.width < width);
+        CHECK(!saved.URL && !saved.loading && browser.webView == page);
+    }
+    [tabs closeWebViewWithoutConfirmation:saved];
+}
+
 static NSUInteger SeparatorCount(NSMenu *menu) {
     NSUInteger count = 0;
     for (NSMenuItem *item in menu.itemArray) if (item.separatorItem) count++;
@@ -262,6 +371,8 @@ void VeinTest(VeinBrowser *browser) {
     Load(first, @"/first");
     WAIT(!first.loading && [first.title isEqual:@"First"]);
     WAIT([browser.addressField.stringValue isEqual:first.URL.absoluteString]);
+    CheckPinnedTabSearch(browser);
+    CheckLongDeferredTitle(browser);
     NSButton *forward = Button(browser.leadingControls, @"Forward");
     CHECK(forward && !forward.accessibilityEnabled);
     WAIT(Button(browser.leadingControls, @"Reload").accessibilityEnabled);
