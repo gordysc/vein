@@ -8,6 +8,7 @@
 extern bool vein_bookmark_matches(const char *, size_t, const char *, size_t, const char *, size_t);
 extern int64_t vein_bookmark_write_index(int64_t, bool, int64_t, int64_t);
 
+NSNotificationName const VeinBookmarksDidReloadNotification = @"VeinBookmarksDidReload";
 static NSNotificationName const Changed = @"VeinBookmarksChanged";
 typedef VeinBookmark Bookmark;
 
@@ -188,6 +189,16 @@ VEIN_FEATURE(VeinBookmarks)
         if (!_paths[_folder]) _folder = @"";
         FillFolders(_location, _rows, _paths, _folder, nil);
         [self filterSelecting:bookmark];
+    }
+    [NSNotificationCenter.defaultCenter postNotificationName:VeinBookmarksDidReloadNotification object:self];
+}
+
+- (void)enumerateMatchesForQuery:(NSString *)query usingBlock:(BOOL (^)(NSString *, NSURL *))block {
+    NSString *folded = Fold(query);
+    for (Bookmark row in _rows) {
+        if (!row[@"url"] || !Matches(row, folded)) continue;
+        NSURL *url = VeinBookmarkDestination(row[@"url"]);
+        if (url && !block(row[@"title"], url)) break;
     }
 }
 

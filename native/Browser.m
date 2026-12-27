@@ -1,4 +1,5 @@
 #import "Browser.h"
+#import "AddressMatches.h"
 #import "Editing.h"
 #import "Transfers.h"
 
@@ -308,6 +309,9 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
 }
 
 - (BOOL)control:(NSControl *)control textView:(NSTextView *)editor doCommandBySelector:(SEL)command {
+    if (editor.hasMarkedText) return NO;
+    VeinAddressMatches *matches = [self featureOfClass:VeinAddressMatches.class];
+    if ([matches handleCommand:command]) return YES;
     if (command != @selector(insertNewline:)) return NO;
     [self prepareForNavigationCommand];
     NSString *address = editor.string;

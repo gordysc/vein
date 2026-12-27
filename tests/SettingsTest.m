@@ -120,6 +120,14 @@ static void CheckFailures(NSWindow *panel, NSButton *startup, NSPopUpButton *pic
     // Keep the profile readable while blocking atomic replacements.
     NSString *directory = [home stringByAppendingPathComponent:@"Library/Application Support/Vein"];
     CHECK(chmod(directory.fileSystemRepresentation, 0500) == 0);
+    Tab(panel);
+    NSButton *matches = (NSButton *)panel.firstResponder;
+    CHECK([matches.title isEqual:@"Show local address matches"]);
+    Space(panel);
+    CHECK(Shows(panel.contentView, @"Couldn’t save the local address matches preference"));
+    CHECK(matches.state == NSControlStateValueOff);
+    [panel sendEvent:Key(panel, @"\031", 48, NSEventModifierFlagShift)];
+    CHECK(panel.firstResponder == picker);
     Select(picker, @"google");
     CHECK(Shows(panel.contentView, @"Couldn’t save the search provider"));
     CHECK([picker.selectedItem.representedObject isEqual:@"off"]);
@@ -131,7 +139,7 @@ static void CheckFailures(NSWindow *panel, NSButton *startup, NSPopUpButton *pic
     CHECK(startup.state == NSControlStateValueOff && ![VeinSession restoreOnStartup:NULL]);
 
     Space(panel);
-    for (int i = 0; i < 4; i++) Tab(panel);
+    for (int i = 0; i < 5; i++) Tab(panel);
     CHECK([[(NSButton *)panel.firstResponder title] isEqual:@"Restore Defaults"]);
     CHECK(chmod(directory.fileSystemRepresentation, 0500) == 0);
     Space(panel);
@@ -182,6 +190,7 @@ static void CheckPrivacy(VeinBrowser *browser, BOOL clear) {
     CHECK([panel.title isEqual:@"Settings"]);
     Tab(panel);
     Tab(panel);
+    Tab(panel);
     if (clear) Tab(panel);
     Space(panel);
     // Clear Browsing Data first asks WebKit for the site's local records.
@@ -211,6 +220,12 @@ void VeinTest(VeinBrowser *browser) {
         CHECK(startup.state == NSControlStateValueOff);
         Space(panel);
         CHECK(startup.state == NSControlStateValueOn && [VeinSession restoreOnStartup:NULL]);
+        Tab(panel);
+        Tab(panel);
+        NSButton *matches = (NSButton *)panel.firstResponder;
+        CHECK([matches.title isEqual:@"Show local address matches"] && matches.state == NSControlStateValueOff);
+        Space(panel);
+        CHECK(matches.state == NSControlStateValueOn);
         CHECK([VeinProfile setObject:visits forKey:record error:NULL]);
         CHECK([VeinProfile setObject:permissions forKey:@"permissions.media" error:NULL]);
         CHECK([@"saved" writeToFile:download atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
@@ -224,6 +239,9 @@ void VeinTest(VeinBrowser *browser) {
         NSPopUpButton *picker = (NSPopUpButton *)panel.firstResponder;
         CHECK([picker isKindOfClass:NSPopUpButton.class]);
         CHECK([picker.selectedItem.representedObject isEqual:@"google"]);
+        Tab(panel);
+        NSButton *matches = (NSButton *)panel.firstResponder;
+        CHECK([matches.title isEqual:@"Show local address matches"] && matches.state == restore);
         if (restore) {
             Tab(panel);
             CHECK([[(NSButton *)panel.firstResponder title] isEqual:@"Site Permissions…"]);
@@ -232,8 +250,11 @@ void VeinTest(VeinBrowser *browser) {
             Tab(panel);
             CHECK([[(NSButton *)panel.firstResponder title] isEqual:@"Restore Defaults"]);
             Space(panel);
+            CHECK(matches.state == NSControlStateValueOff);
             CHECK(startup.state == NSControlStateValueOff && ![VeinSession restoreOnStartup:NULL]);
         } else {
+            [panel sendEvent:Key(panel, @"\031", 48, NSEventModifierFlagShift)];
+            CHECK(panel.firstResponder == picker);
             CheckWindows(picker);
             CHECK([VeinSearch.providerIdentifier isEqual:@"off"]);
             CheckFailures(panel, startup, picker, home);

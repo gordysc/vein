@@ -1,4 +1,5 @@
 #import "Settings.h"
+#import "AddressMatches.h"
 #import "ClearData.h"
 #import "Menus.h"
 #import "Permissions.h"
@@ -7,7 +8,7 @@
 
 extern uint8_t vein_settings_defaults(uint8_t restore, const char *provider, size_t length);
 
-static NSString *const DefaultsHelp = @"Restore Defaults selects Google and a fresh start page. It keeps your permissions, browsing records and files.";
+static NSString *const DefaultsHelp = @"Restore Defaults selects Google, starts fresh and turns off local matches. It keeps permissions, browsing records and files.";
 
 enum { FreshStart = 1, GoogleSearch = 2 };
 enum { OpenPermissions = 10, OpenClearData };
@@ -70,6 +71,7 @@ enum { OpenPermissions = 10, OpenClearData };
 @property(nonatomic) NSPanel *panel;
 @property(nonatomic) NSButton *startup;
 @property(nonatomic) NSPopUpButton *search;
+@property(nonatomic) NSButton *matches;
 @property(nonatomic) NSButton *defaults;
 @property(nonatomic) NSTextField *status;
 @end
@@ -91,7 +93,8 @@ VEIN_FEATURE(VeinSettings)
     settings.keyEquivalentModifierMask = NSEventModifierFlagCommand;
     [menu insertItem:NSMenuItem.separatorItem atIndex:3];
 
-    for (NSNotificationName name in @[VeinSearchProviderDidChangeNotification,
+    for (NSNotificationName name in @[VeinAddressMatchesPreferenceDidChangeNotification,
+                                      VeinSearchProviderDidChangeNotification,
                                       VeinStartupPreferenceDidChangeNotification]) {
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(preferenceChanged:)
                                                   name:name object:nil];
@@ -148,6 +151,11 @@ static NSTextField *Hint(NSString *text) {
         self.search.lastItem.representedObject = provider;
     }
 
+    self.matches = [VeinSettingsButton checkboxWithTitle:@"Show local address matches"
+                                        target:self action:@selector(changeMatches:)];
+    self.matches.enabled = !self.browser.privateBrowsing;
+    NSTextField *matchesHint = Hint(@"Match bookmarks and history on this Mac, even with Search Off. Available only in regular windows.");
+
     NSButton *permissions = [VeinSettingsButton buttonWithTitle:@"Site Permissions…" target:self action:@selector(finish:)];
     permissions.tag = OpenPermissions;
     NSButton *clear = [VeinSettingsButton buttonWithTitle:@"Clear Browsing Data…" target:self action:@selector(finish:)];
@@ -178,6 +186,7 @@ static NSTextField *Hint(NSString *text) {
     NSStackView *stack = [NSStackView stackViewWithViews:@[
         title, self.startup, startupHint,
         [NSStackView stackViewWithViews:@[Heading(@"Search provider"), self.search]], searchHint,
+        self.matches, matchesHint,
         Heading(@"Privacy"), [NSStackView stackViewWithViews:@[permissions, clear]], privacyHint,
         self.status, buttons
     ]];
@@ -186,7 +195,7 @@ static NSTextField *Hint(NSString *text) {
     stack.alignment = NSLayoutAttributeLeading;
     stack.spacing = 6;
     stack.edgeInsets = NSEdgeInsetsMake(20, 24, 20, 24);
-    for (NSView *view in @[title, startupHint, searchHint, privacyHint]) {
+    for (NSView *view in @[title, startupHint, matchesHint, privacyHint]) {
         [stack setCustomSpacing:16 afterView:view];
     }
     self.panel = [[VeinSettingsPanel alloc] initWithContentRect:NSMakeRect(0, 0, 468, stack.fittingSize.height)
@@ -238,6 +247,7 @@ static NSTextField *Hint(NSString *text) {
     NSString *provider = [VeinSearch providerIdentifierWithError:&searchError];
     self.startup.state = restore ? NSControlStateValueOn : NSControlStateValueOff;
     [self.search selectItemAtIndex:[self.search indexOfItemWithRepresentedObject:provider]];
+    self.matches.state = VeinAddressMatches.enabled ? NSControlStateValueOn : NSControlStateValueOff;
     self.defaults.enabled = !startupError && !searchError;
     if (!failure && !self.defaults.enabled) {
         failure = startupError ? @"Couldn’t read saved preferences. Check your profile and reopen Settings."
@@ -248,6 +258,12 @@ static NSTextField *Hint(NSString *text) {
     if (failure) {
         NSAccessibilityPostNotificationWithUserInfo(NSApp, NSAccessibilityAnnouncementRequestedNotification,
             @{NSAccessibilityAnnouncementKey: failure, NSAccessibilityPriorityKey: @(NSAccessibilityPriorityHigh)});
+    }
+}
+
+- (void)changeMatches:(NSButton *)button {
+    if (![VeinAddressMatches setEnabled:button.state == NSControlStateValueOn]) {
+        [self refresh:@"Couldn’t save the local address matches preference. Try again."];
     }
 }
 
@@ -270,6 +286,10 @@ static NSTextField *Hint(NSString *text) {
     // Change search last so a startup failure cannot silently turn search on.
     if ((changes & FreshStart) && ![VeinSession setRestoreOnStartup:NO error:NULL]) {
         [self refresh:@"Couldn’t restore defaults. Your preferences haven’t changed."];
+        return;
+    }
+    if (self.matches.state == NSControlStateValueOn && ![VeinAddressMatches setEnabled:NO]) {
+        [self refresh:@"Couldn’t turn off local matches. Check the remaining settings and try again."];
         return;
     }
     if ((changes & GoogleSearch) && ![VeinSearch setProviderIdentifier:@"google" error:NULL]) {
