@@ -72,12 +72,15 @@ void VeinTest(VeinBrowser *browser) {
         Check([old writeToURL:[folder URLByAppendingPathComponent:name] atomically:YES]);
     }
     NSURL *report = [folder URLByAppendingPathComponent:@"report.bin"];
+    __block NSArray<NSURL *> *revealed;
+    class_replaceMethod(NSWorkspace.class, @selector(activateFileViewerSelectingURLs:),
+        imp_implementationWithBlock(^(id self, NSArray<NSURL *> *files) { revealed = files; }), "v@:@");
     class_replaceMethod(object_getClass(NSOpenPanel.class), @selector(openPanel),
                         imp_implementationWithBlock(^id(id cls){ return [UploadPicker new]; }), "@@:");
     class_replaceMethod(NSClassFromString(@"VeinTransfers"), @selector(chooseDestinationForName:source:completion:),
         imp_implementationWithBlock(^(id self, NSString *name, NSString *source, void (^done)(NSURL *)) {
             Check([source isEqual:[base.absoluteString substringToIndex:base.absoluteString.length - 1]]);
-            Check([name isEqual:@"report.bin"] || [name isEqual:@"slow.bin"]);
+            Check([name isEqual:@"report.bin"] || [name isEqual:@"slow.bin"] || [name isEqual:@"new.bin"]);
             saves++;
             done([folder URLByAppendingPathComponent:name]);
         }), "v@:@@@?");
@@ -143,5 +146,14 @@ void VeinTest(VeinBrowser *browser) {
     NSMutableData *expected = [NSMutableData dataWithLength:256 * 1024];
     for (NSUInteger i = 0; i < expected.length; i++) ((uint8_t *)expected.mutableBytes)[i] = (uint8_t)i;
     Check(Clean() && [[NSData dataWithContentsOfURL:report] isEqual:expected]);
+    [tabs openRequest:[NSURLRequest requestWithURL:[base URLByAppendingPathComponent:@"new"]] background:NO];
+    Await(items.count == 4 && [[items.lastObject valueForKeyPath:@"title.stringValue"] containsString:@"Completed"]);
+    NSURL *fresh = [folder URLByAppendingPathComponent:@"new.bin"];
+    Check(Clean() && [[NSData dataWithContentsOfURL:fresh] isEqual:expected]);
+    Check(replacements == 2 && !revealed);
+    NSButton *reveal = [items.lastObject valueForKey:@"button"];
+    Await(!NSIsEmptyRect(reveal.visibleRect));
+    [reveal performClick:nil];
+    Check(revealed.count == 1 && [revealed.firstObject.path isEqual:fresh.path]);
     VeinTestPass(browser);
 }

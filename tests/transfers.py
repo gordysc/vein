@@ -17,13 +17,15 @@ class Transfers(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        if self.path not in ("/", "/retry", "/slow", "/duplicate"):
+        if self.path not in ("/", "/retry", "/slow", "/duplicate", "/new"):
             self.send_error(404)
             return
         page = self.path == "/"
         body = PAGE if page else DATA
         self.send_response(200)
         self.send_header("Content-Type", "text/html" if page else "application/octet-stream")
+        if self.path == "/new":
+            self.send_header("Content-Disposition", 'attachment; filename="new.bin"')
         if self.path in ("/retry", "/duplicate"):
             self.send_header("Content-Disposition", 'attachment; filename="report.bin"')
         self.send_header("Cache-Control", "no-store")

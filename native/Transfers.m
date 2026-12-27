@@ -1,6 +1,7 @@
 #import "Transfers.h"
 #import "Menus.h"
 #import <sys/stat.h>
+#import <unistd.h>
 
 extern bool vein_upload_allowed(bool confirmed, bool multiple, uint64_t count);
 extern bool vein_safe_download_name(const char *bytes, size_t length);
@@ -177,6 +178,7 @@ VEIN_FEATURE(VeinTransfers)
 }
 
 - (void)windowWillClose {
+    self.browser = nil;
     [self.picker cancel:nil];
     for (VeinTransfer *item in self.items) [item cancel];
     [self.items removeAllObjects];
@@ -184,7 +186,6 @@ VEIN_FEATURE(VeinTransfers)
     self.shelf = nil;
     self.rows = nil;
     self.restoreFocus = nil;
-    self.browser = nil;
 }
 
 - (BOOL)webView:(WKWebView *)view shouldDownloadAction:(WKNavigationAction *)action {
@@ -291,7 +292,10 @@ VEIN_FEATURE(VeinTransfers)
     self.download = nil;
     self.retryView = nil;
     if (self.stagingDirectory) {
-        [NSFileManager.defaultManager removeItemAtURL:self.stagingDirectory error:nil];
+        // Remove only our own payload, never a tree of unexpected contents.
+        NSURL *payload = [self.stagingDirectory URLByAppendingPathComponent:@"payload" isDirectory:NO];
+        unlink(payload.fileSystemRepresentation);
+        rmdir(self.stagingDirectory.fileSystemRepresentation);
         self.stagingDirectory = nil;
     }
     NSString *name = self.destination.lastPathComponent ?: @"File";
