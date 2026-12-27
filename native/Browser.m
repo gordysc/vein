@@ -1,5 +1,6 @@
 #import "Browser.h"
 #import "Editing.h"
+#import "AddressMatches.h"
 
 static NSMutableArray<Class<VeinFeature>> *featureClasses;
 static NSMutableSet<VeinBrowser *> *openWindows;
@@ -248,6 +249,9 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
 }
 
 - (BOOL)control:(NSControl *)control textView:(NSTextView *)editor doCommandBySelector:(SEL)command {
+    if (editor.hasMarkedText) return NO;
+    VeinAddressMatches *matches = [self featureOfClass:VeinAddressMatches.class];
+    if ([matches handleCommand:command]) return YES;
     if (command != @selector(insertNewline:)) return NO;
     [self prepareForNavigationCommand];
     NSString *address = editor.string;

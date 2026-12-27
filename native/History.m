@@ -13,7 +13,7 @@ extern bool vein_history_redirect(bool automatic, bool replaced, bool changedURL
 
 static char TitleContext;
 static NSString *const VisitsKey = @"history.visits";
-static NSNotificationName const HistoryChanged = @"VeinHistoryChanged";
+NSNotificationName const VeinHistoryDidChangeNotification = @"VeinHistoryChanged";
 static NSNotificationName const HistoryCleared = @"VeinHistoryCleared";
 
 // All windows share a single profile on the main thread. Only this feature
@@ -54,7 +54,7 @@ static BOOL WriteVisits(NSArray *visits, NSError **error) {
     if (![VeinProfile setObject:visits.count ? visits : nil forKey:VisitsKey error:error]) return NO;
     snapshot = [visits copy] ?: @[];
     if (!visits) [NSNotificationCenter.defaultCenter postNotificationName:HistoryCleared object:nil];
-    [NSNotificationCenter.defaultCenter postNotificationName:HistoryChanged object:nil];
+    [NSNotificationCenter.defaultCenter postNotificationName:VeinHistoryDidChangeNotification object:nil];
     return YES;
 }
 
@@ -101,6 +101,14 @@ static NSData *Fold(NSString *text) {
     return [folded dataUsingEncoding:NSUTF8StringEncoding];
 }
 
+static BOOL Matches(NSDictionary *visit, NSData *query) {
+    if (!query.length) return YES;
+    NSData *title = Fold(visit[@"title"]);
+    NSData *url = Fold(visit[@"url"]);
+    return vein_history_matches(title.bytes, title.length, url.bytes, url.length,
+                                query.bytes, query.length);
+}
+
 @interface VeinHistory () <NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate, NSMenuItemValidation>
 @property(nonatomic, weak) VeinBrowser *browser;
 @property(nonatomic) NSMapTable<WKWebView *, VeinHistoryPage *> *pages;
@@ -127,7 +135,7 @@ VEIN_FEATURE(VeinHistory)
         VeinAddMenuItem(VeinMenu(browser, @"History"), @"Show All History", @"y",
                         NSEventModifierFlagCommand, self, @selector(showHistory:));
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refresh:)
-                                                   name:HistoryChanged object:nil];
+                                                   name:VeinHistoryDidChangeNotification object:nil];
     }
     return self;
 }
@@ -249,6 +257,15 @@ VEIN_FEATURE(VeinHistory)
     if (sameURL) UpdateVisit(page.visitID, title);
 }
 
++ (void)enumerateMatchesForQuery:(NSString *)query usingBlock:(BOOL (^)(NSString *, NSURL *))block {
+    NSData *folded = Fold(query);
+    for (NSDictionary *visit in ReadVisits().reverseObjectEnumerator) {
+        if (!Matches(visit, folded)) continue;
+        NSURL *url = [NSURL URLWithString:visit[@"url"]];
+        if (url && !block(visit[@"title"], url)) break;
+    }
+}
+
 + (BOOL)clearHistoryWithError:(NSError **)error {
     return WriteVisits(nil, error);
 }
@@ -270,12 +287,7 @@ VEIN_FEATURE(VeinHistory)
     NSMutableArray *matches = [NSMutableArray array];
     NSInteger selected = -1;
     for (NSDictionary *visit in self.visits.reverseObjectEnumerator) {
-        if (query.length) {
-            NSData *title = Fold(visit[@"title"]);
-            NSData *url = Fold(visit[@"url"]);
-            if (!vein_history_matches(title.bytes, title.length, url.bytes, url.length,
-                                      query.bytes, query.length)) continue;
-        }
+        if (!Matches(visit, query)) continue;
         if ([visit[@"id"] isEqual:selectedID]) selected = matches.count;
         [matches addObject:visit];
     }

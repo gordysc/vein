@@ -12,6 +12,7 @@ Package {
                 "native/Browser.m"
                 "native/Settings.m"
                 "native/Search.m"
+                "native/AddressMatches.m"
                 "native/ClearData.m"
                 "native/Profile.m"
                 "native/Media.m"
