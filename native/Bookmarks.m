@@ -1,0 +1,380 @@
+#import "Bookmarks.h"
+#import "Menus.h"
+#import "Navigation.h"
+#import "Profile.h"
+#import "Tabs.h"
+#import "Trust.h"
+
+extern bool vein_bookmark_destination(const char *, size_t, bool, bool, int64_t);
+extern bool vein_bookmark_matches(const char *, size_t, const char *, size_t, const char *, size_t);
+extern int64_t vein_bookmark_write_index(int64_t, bool, int64_t, int64_t);
+
+static NSString *const Key = @"bookmarks.items.v1";
+static NSNotificationName const Changed = @"VeinBookmarksChanged";
+typedef NSDictionary<NSString *, NSString *> *Bookmark;
+
+#define UTF8(s) (s).UTF8String, [(s) lengthOfBytesUsingEncoding:NSUTF8StringEncoding]
+
+static NSURL *Destination(NSString *text) {
+    if (!text.length || [text containsString:@"\\"] ||
+        [text rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound) return nil;
+    NSURLComponents *parts = [NSURLComponents componentsWithString:text];
+    NSString *scheme = parts.scheme.lowercaseString;
+    if (!vein_bookmark_destination(UTF8(scheme), parts.host.length > 0,
+                                   parts.user || parts.password, parts.port ? parts.port.longLongValue : -1)) return nil;
+    parts.scheme = scheme;
+    parts.host = parts.host.lowercaseString;
+    if (([scheme isEqual:@"http"] && parts.port.integerValue == 80) ||
+        ([scheme isEqual:@"https"] && parts.port.integerValue == 443)) parts.port = nil;
+    if (!parts.path.length) parts.path = @"/";
+    return [VeinTrust isWebURL:parts.URL] ? parts.URL : nil;
+}
+
+static NSString *Fold(NSString *text) {
+    return [text stringByFoldingWithOptions:NSCaseInsensitiveSearch | NSDiacriticInsensitiveSearch
+                                    locale:NSLocale.currentLocale];
+}
+
+static NSArray<Bookmark> *ReadBookmarks(void) {
+    NSError *error = nil;
+    id records = [VeinProfile objectForKey:Key error:&error];
+    if (error) return nil;
+    if (!records) return @[];
+    if (![records isKindOfClass:NSArray.class]) return nil;
+    for (id row in records) {
+        if (![row isKindOfClass:NSDictionary.class] || ![row[@"title"] isKindOfClass:NSString.class] ||
+            ![row[@"url"] isKindOfClass:NSString.class]) return nil;
+    }
+    return records;
+}
+
+static NSInteger IndexForURL(NSArray<Bookmark> *rows, NSURL *url) {
+    if (url) {
+        for (NSUInteger i = 0; i < rows.count; i++) {
+            if ([rows[i][@"url"] isEqual:url.absoluteString]) return i;
+        }
+    }
+    return -1;
+}
+
+@interface VeinBookmarks () <NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate>
+@end
+
+@implementation VeinBookmarks {
+    __weak VeinBrowser *_browser;
+    __weak WKWebView *_observed;
+    NSButton *_star;
+    NSMenuItem *_bookmarkItem;
+    NSArray<Bookmark> *_rows;
+    NSPanel *_sheet;
+    NSTextField *_message;
+    NSTextField *_title;
+    NSTextField *_url;
+    Bookmark _original;
+    NSSearchField *_search;
+    NSTableView *_table;
+    NSArray<Bookmark> *_results;
+    NSButton *_open, *_newTab, *_edit, *_remove;
+}
+
+VEIN_FEATURE(VeinBookmarks)
+
+- (instancetype)initWithBrowser:(VeinBrowser *)browser {
+    if (!(self = [super init])) return nil;
+    _browser = browser;
+    NSMenu *menu = VeinMenu(browser, @"Bookmarks");
+    _bookmarkItem = VeinAddMenuItem(menu, @"Bookmark This Page…", @"d", NSEventModifierFlagCommand,
+                                    self, @selector(bookmarkPage:));
+    VeinAddMenuItem(menu, @"Show Bookmarks", @"b", NSEventModifierFlagCommand | NSEventModifierFlagOption,
+                    self, @selector(showBookmarks:));
+    _star = [NSButton buttonWithTitle:@"" target:self action:@selector(bookmarkPage:)];
+    _star.imagePosition = NSImageOnly;
+    _star.bezelStyle = NSBezelStyleToolbar;
+    [browser.trailingControls addArrangedSubview:_star];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(reload:)
+                                              name:Changed object:nil];
+    [self reload:nil];
+    return self;
+}
+
+- (void)reload:(NSNotification *)note {
+    _rows = ReadBookmarks();
+    [self refreshStar];
+    if (_table) [self filter];
+}
+
+- (void)didShowWebView:(WKWebView *)view {
+    [self stopObserving];
+    _observed = view;
+    [view addObserver:self forKeyPath:@"URL" options:0 context:NULL];
+    [view addObserver:self forKeyPath:@"loading" options:0 context:NULL];
+    [self refreshStar];
+}
+
+- (void)stopObserving {
+    [_observed removeObserver:self forKeyPath:@"URL"];
+    [_observed removeObserver:self forKeyPath:@"loading"];
+    _observed = nil;
+}
+
+- (void)windowWillClose {
+    [self stopObserving];
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+    if (_sheet) [self dismiss:nil];
+}
+
+- (void)observeValueForKeyPath:(NSString *)key ofObject:(id)object
+                        change:(NSDictionary *)change context:(void *)context {
+    // WebKit can publish URL before updating the current history item.
+    dispatch_async(dispatch_get_main_queue(), ^{ [self refreshStar]; });
+}
+
+- (NSURL *)currentURL {
+    return Destination(_observed.backForwardList.currentItem.URL.absoluteString);
+}
+
+- (void)refreshStar {
+    NSURL *url = [self currentURL];
+    BOOL saved = IndexForURL(_rows, url) >= 0;
+    NSString *label = saved ? @"Edit Bookmark…" : @"Bookmark This Page…";
+    _bookmarkItem.title = label;
+    _star.enabled = url != nil;
+    _star.image = [NSImage imageWithSystemSymbolName:saved ? @"star.fill" : @"star"
+                            accessibilityDescription:label];
+    _star.toolTip = label;
+    _star.accessibilityLabel = label;
+}
+
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    return !_browser.window.attachedSheet && (item != _bookmarkItem || _star.enabled);
+}
+
+- (void)bookmarkPage:(id)sender {
+    NSURL *url = [self currentURL];
+    if (!url || _browser.window.attachedSheet) return;
+    NSInteger index = IndexForURL(_rows, url);
+    [self editBookmark:index < 0 ? nil : _rows[index] page:url];
+}
+
+- (void)editSelected:(id)sender {
+    Bookmark row = [self selected];
+    if (row) [self editBookmark:row page:nil];
+}
+
+- (void)editBookmark:(Bookmark)row page:(NSURL *)page {
+    _table = nil;
+    _original = row;
+    _title = [NSTextField textFieldWithString:row[@"title"] ?: _observed.title ?: @""];
+    _url = [NSTextField textFieldWithString:row[@"url"] ?: page.absoluteString];
+    _title.accessibilityLabel = @"Title";
+    _url.accessibilityLabel = @"URL";
+    _url.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    [_title.widthAnchor constraintEqualToConstant:410].active = YES;
+    NSGridView *grid = [NSGridView gridViewWithViews:@[
+        @[[NSTextField labelWithString:@"Title"], _title],
+        @[[NSTextField labelWithString:@"URL"], _url]
+    ]];
+    grid.rowAlignment = NSGridRowAlignmentFirstBaseline;
+    NSButton *cancel = [NSButton buttonWithTitle:@"Cancel" target:self action:@selector(cancel:)];
+    cancel.keyEquivalent = @"\e";
+    NSButton *save = [NSButton buttonWithTitle:@"Save" target:self action:@selector(save:)];
+    save.keyEquivalent = @"\r";
+    [self present:row ? @"Edit Bookmark" : @"Bookmark This Page" views:@[grid]
+          buttons:@[cancel, save] focus:_title];
+}
+
+- (BOOL)write:(NSArray<Bookmark> *)rows {
+    NSError *error = nil;
+    if (![VeinProfile setObject:rows forKey:Key error:&error]) {
+        _message.stringValue = @"Couldn’t save changes. Try again.";
+        return NO;
+    }
+    [NSNotificationCenter.defaultCenter postNotificationName:Changed object:nil];
+    return YES;
+}
+
+- (void)save:(id)sender {
+    NSCharacterSet *spaces = NSCharacterSet.whitespaceAndNewlineCharacterSet;
+    NSURL *url = Destination([_url.stringValue stringByTrimmingCharactersInSet:spaces]);
+    if (!url) {
+        _message.stringValue = @"Enter an HTTP or HTTPS URL without a username or password.";
+        [_sheet makeFirstResponder:_url];
+        return;
+    }
+    NSMutableArray<Bookmark> *rows = [ReadBookmarks() mutableCopy];
+    if (!rows) {
+        _message.stringValue = @"Couldn’t read bookmarks. Try again.";
+        return;
+    }
+    NSUInteger original = _original ? [rows indexOfObject:_original] : NSNotFound;
+    NSInteger index = vein_bookmark_write_index(rows.count, _original != nil,
+        original == NSNotFound ? -1 : (NSInteger)original, IndexForURL(rows, url));
+    if (index < 0) {
+        _message.stringValue = index == -1 ? @"This URL is already bookmarked."
+                                           : @"This bookmark changed. Cancel and reopen it.";
+        return;
+    }
+    NSString *title = [_title.stringValue stringByTrimmingCharactersInSet:spaces];
+    rows[index] = @{@"title": title.length ? title : url.absoluteString, @"url": url.absoluteString};
+    if ([self write:rows]) [self cancel:nil];
+}
+
+- (void)removeSelected:(id)sender {
+    Bookmark row = [self selected];
+    if (!row) return;
+    NSMutableArray<Bookmark> *rows = [ReadBookmarks() mutableCopy];
+    if (![rows containsObject:row]) {
+        [self reload:nil];
+        _message.stringValue = @"Couldn’t remove that bookmark.";
+        return;
+    }
+    [rows removeObject:row];
+    [self write:rows];
+}
+
+- (void)showBookmarks:(id)sender {
+    if (_browser.window.attachedSheet) return;
+    [self presentList:@""];
+}
+
+- (void)presentList:(NSString *)query {
+    _search = [NSSearchField new];
+    _search.stringValue = query;
+    _search.placeholderString = @"Search by title or URL";
+    _search.accessibilityLabel = @"Search bookmarks";
+    _search.delegate = self;
+    _table = [NSTableView new];
+    _table.dataSource = self;
+    _table.delegate = self;
+    _table.target = self;
+    _table.doubleAction = @selector(openSelected:);
+    _table.accessibilityLabel = @"Bookmarks";
+    for (NSString *key in @[@"title", @"url"]) {
+        NSTableColumn *column = [[NSTableColumn alloc] initWithIdentifier:key];
+        column.title = [key isEqual:@"title"] ? @"Title" : @"URL";
+        column.width = [key isEqual:@"title"] ? 235 : 315;
+        [_table addTableColumn:column];
+    }
+    NSScrollView *scroll = [NSScrollView new];
+    [_search.widthAnchor constraintEqualToConstant:580].active = YES;
+    scroll.documentView = _table;
+    scroll.hasVerticalScroller = YES;
+    scroll.borderType = NSBezelBorder;
+    [scroll.widthAnchor constraintEqualToConstant:580].active = YES;
+    [scroll.heightAnchor constraintEqualToConstant:270].active = YES;
+    _edit = [NSButton buttonWithTitle:@"Edit…" target:self action:@selector(editSelected:)];
+    _remove = [NSButton buttonWithTitle:@"Remove" target:self action:@selector(removeSelected:)];
+    _newTab = [NSButton buttonWithTitle:@"Open in New Tab" target:self action:@selector(openSelected:)];
+    _open = [NSButton buttonWithTitle:@"Open" target:self action:@selector(openSelected:)];
+    _open.keyEquivalent = @"\r";
+    NSButton *done = [NSButton buttonWithTitle:@"Done" target:self action:@selector(dismiss:)];
+    done.keyEquivalent = @"\e";
+    [self present:@"Bookmarks" views:@[_search, scroll]
+          buttons:@[_remove, _edit, done, _newTab, _open] focus:_search];
+    [self reload:nil];
+}
+
+- (void)controlTextDidChange:(NSNotification *)note {
+    [self filter];
+}
+
+- (void)filter {
+    NSString *query = Fold(_search.stringValue);
+    NSMutableArray<Bookmark> *results = [NSMutableArray array];
+    for (Bookmark row in _rows) {
+        NSString *title = Fold(row[@"title"]);
+        NSString *url = Fold(row[@"url"]);
+        if (vein_bookmark_matches(UTF8(title), UTF8(url), UTF8(query))) [results addObject:row];
+    }
+    _results = results;
+    [_table reloadData];
+    if (_results.count) [_table selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
+    _message.stringValue = !_rows ? @"Couldn’t read bookmarks." : _results.count ? @"" :
+        _rows.count ? @"No matching bookmarks." : @"No bookmarks yet. Press ⌘D on a page to add one.";
+    [self updateSelection];
+}
+
+- (NSInteger)numberOfRowsInTableView:(NSTableView *)table {
+    return _results.count;
+}
+
+- (NSView *)tableView:(NSTableView *)table viewForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
+    NSTextField *label = [NSTextField labelWithString:_results[row][column.identifier]];
+    label.lineBreakMode = NSLineBreakByTruncatingTail;
+    return label;
+}
+
+- (Bookmark)selected {
+    NSInteger index = _table.selectedRow;
+    return index >= 0 && index < (NSInteger)_results.count ? _results[index] : nil;
+}
+
+- (void)tableViewSelectionDidChange:(NSNotification *)note {
+    [self updateSelection];
+}
+
+- (void)updateSelection {
+    Bookmark row = [self selected];
+    _edit.enabled = _remove.enabled = row != nil;
+    _open.enabled = _newTab.enabled = Destination(row[@"url"]) != nil;
+}
+
+- (void)openSelected:(id)sender {
+    NSURL *url = Destination([self selected][@"url"]);
+    if (!url) return;
+    [self dismiss:nil];
+    if (sender == _newTab) {
+        VeinTabs *tabs = [_browser featureOfClass:VeinTabs.class];
+        [tabs openRequest:[NSURLRequest requestWithURL:url] background:NO];
+    } else {
+        VeinNavigation *navigation = [_browser featureOfClass:VeinNavigation.class];
+        [navigation openURL:url];
+    }
+}
+
+- (void)present:(NSString *)heading views:(NSArray<NSView *> *)views
+        buttons:(NSArray<NSButton *> *)buttons focus:(NSView *)focus {
+    NSTextField *label = [NSTextField labelWithString:heading];
+    label.font = [NSFont boldSystemFontOfSize:15];
+    _message = [NSTextField labelWithString:@""];
+    NSStackView *actions = [NSStackView stackViewWithViews:buttons];
+    NSStackView *stack = [NSStackView stackViewWithViews:@[label]];
+    stack.orientation = NSUserInterfaceLayoutOrientationVertical;
+    stack.alignment = NSLayoutAttributeLeading;
+    stack.spacing = 12;
+    stack.edgeInsets = NSEdgeInsetsMake(20, 20, 20, 20);
+    for (NSView *view in views) [stack addArrangedSubview:view];
+    [stack addArrangedSubview:_message];
+    [stack addArrangedSubview:actions];
+    if (!_sheet) {
+        _sheet = [[NSPanel alloc] initWithContentRect:NSZeroRect styleMask:NSWindowStyleMaskTitled
+                                              backing:NSBackingStoreBuffered defer:NO];
+    }
+    _sheet.title = heading;
+    [_sheet setContentSize:stack.fittingSize];
+    _sheet.contentView = stack;
+    if (!_sheet.sheetParent) {
+        dispatch_block_t restore = VeinCaptureFocus(_browser);
+        [_browser.window beginSheet:_sheet completionHandler:^(__unused NSModalResponse result) { restore(); }];
+    }
+    [_sheet makeFirstResponder:focus];
+}
+
+- (void)cancel:(id)sender {
+    _original = nil;
+    _title = _url = nil;
+    if (_search) {
+        [self presentList:_search.stringValue];
+    } else {
+        [self dismiss:nil];
+    }
+}
+
+- (void)dismiss:(id)sender {
+    [_sheet.sheetParent endSheet:_sheet];
+    _sheet = nil;
+    _table = nil;
+    _results = nil;
+    _search = nil;
+}
+@end

@@ -1,0 +1,155 @@
+#import "TestApp.h"
+#import "Bookmarks.h"
+#import "Profile.h"
+#import "Tabs.h"
+
+#define Check(condition) do { if (!(condition)) { \
+    fprintf(stderr, "Bookmark check failed at line %d\n", __LINE__); exit(1); \
+} } while (0)
+
+static NSString *const Key = @"bookmarks.items.v1";
+static NSString *const Title = @"Café 東京 🌸 <b>plain text</b>";
+
+static id Find(NSView *view, Class type, NSString *label) {
+    if ([view isKindOfClass:type] && (!label || [view.accessibilityLabel isEqual:label])) return view;
+    for (NSView *child in view.subviews) {
+        id match = Find(child, type, label);
+        if (match) return match;
+    }
+    return nil;
+}
+
+static NSView *Sheet(VeinBrowser *browser) {
+    return browser.window.attachedSheet.contentView;
+}
+
+static void Click(VeinBrowser *browser, NSString *label) {
+    NSButton *button = Find(Sheet(browser), NSButton.class, label);
+    Check(button.enabled);
+    [button performClick:nil];
+}
+
+#define WaitUntil(condition) Wait(__LINE__, ^BOOL{ return (condition); })
+static void Wait(int line, BOOL (^ready)(void)) {
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:6];
+    while (!ready()) {
+        if (deadline.timeIntervalSinceNow <= 0) {
+            fprintf(stderr, "Bookmark timeout at line %d\n", line);
+            exit(1);
+        }
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.03]];
+    }
+}
+
+static NSArray *Bookmarks(void) {
+    NSError *error = nil;
+    NSArray *rows = [NSClassFromString(@"VeinProfile") objectForKey:Key error:&error];
+    Check(!error);
+    return rows;
+}
+
+static void Search(VeinBrowser *browser, NSString *query, NSInteger count) {
+    NSSearchField *field = Find(Sheet(browser), NSSearchField.class, @"Search bookmarks");
+    Check(field);
+    field.stringValue = query;
+    [NSNotificationCenter.defaultCenter postNotificationName:NSControlTextDidChangeNotification object:field];
+    NSTableView *table = Find(Sheet(browser), NSTableView.class, @"Bookmarks");
+    Check(table && table.numberOfRows == count);
+}
+
+void VeinTest(VeinBrowser *browser) {
+    VeinBookmarks *feature = [browser featureOfClass:NSClassFromString(@"VeinBookmarks")];
+    Check(feature);
+    NSDictionary *env = NSProcessInfo.processInfo.environment;
+    NSString *phase = env[@"VEIN_BOOKMARK_PHASE"];
+    NSString *page = env[@"VEIN_FIXTURE_URL"];
+    Check([page hasPrefix:@"http://127.0.0.1:"]);
+    NSString *edited = [page stringByAppendingString:@"#edited"];
+    WKWebView *initial = browser.webView;
+    if ([phase isEqual:@"save"]) {
+        [feature bookmarkPage:nil];
+        Check(!Sheet(browser));
+        [initial loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:page]]];
+        WaitUntil([initial.title isEqual:@"Vein fixture"] && !initial.loading);
+        [feature bookmarkPage:nil];
+        NSTextField *title = Find(Sheet(browser), NSTextField.class, @"Title");
+        NSTextField *url = Find(Sheet(browser), NSTextField.class, @"URL");
+        Check([title.stringValue isEqual:initial.title] && [url.stringValue isEqual:page]);
+        Check(title.window && url.window && title.frame.size.width > 200 && url.frame.size.width > 200);
+        title.stringValue = Title;
+        for (NSString *bad in @[@"javascript:alert(1)", @"file:///tmp/", @"https://", @"http://x@127.0.0.1/"]) {
+            url.stringValue = bad;
+            Click(browser, @"Save");
+            Check(Sheet(browser) && !Bookmarks().count);
+        }
+        url.stringValue = page;
+        // A damaged record must survive an attempted save. The editor stays open.
+        Class profile = NSClassFromString(@"VeinProfile");
+        NSError *error = nil;
+        Check([profile setObject:@[@"malformed"] forKey:Key error:&error]);
+        Click(browser, @"Save");
+        Check([Bookmarks() isEqual:@[@"malformed"]] && [title.stringValue isEqual:Title] && Sheet(browser));
+        Check([profile setObject:nil forKey:Key error:&error]);
+        Click(browser, @"Save");
+        WaitUntil(!Sheet(browser));
+        Check(Find(browser.trailingControls, NSButton.class, @"Edit Bookmark…"));
+        [feature bookmarkPage:nil];
+        title = Find(Sheet(browser), NSTextField.class, @"Title");
+        Check([title.stringValue isEqual:Title]);
+        title.stringValue = @"Updated title";
+        Click(browser, @"Save");
+        WaitUntil(!Sheet(browser));
+        Check(Bookmarks().count == 1 && [Bookmarks()[0][@"title"] isEqual:@"Updated title"]);
+        [feature showBookmarks:nil];
+        Click(browser, @"Edit…");
+        title = Find(Sheet(browser), NSTextField.class, @"Title");
+        url = Find(Sheet(browser), NSTextField.class, @"URL");
+        title.stringValue = Title;
+        url.stringValue = edited;
+        Click(browser, @"Save");
+        Search(browser, @"edited", 1);
+        Check(Find(browser.trailingControls, NSButton.class, @"Bookmark This Page…"));
+        Click(browser, @"Done");
+    } else if ([phase isEqual:@"reopen"]) {
+        [feature showBookmarks:nil];
+        Search(browser, @"missing", 0);
+        Search(browser, @"CAFE 東京", 1);
+        NSTableView *table = Find(Sheet(browser), NSTableView.class, @"Bookmarks");
+        NSTextField *cell = [table viewAtColumn:0 row:0 makeIfNecessary:YES];
+        Check([cell.stringValue isEqual:Title]);
+        Search(browser, @"#EDITED", 1);
+        Click(browser, @"Open");
+        WaitUntil([initial.URL.absoluteString isEqual:edited] && !initial.loading && !Sheet(browser));
+        Check(browser.webView == initial);
+        VeinTabs *tabs = [browser featureOfClass:NSClassFromString(@"VeinTabs")];
+        NSUInteger before = tabs.webViews.count;
+        [feature showBookmarks:nil];
+        Click(browser, @"Open in New Tab");
+        WaitUntil(browser.webView != initial && [browser.webView.URL.absoluteString isEqual:edited] &&
+                   !browser.webView.loading && !Sheet(browser));
+        Check(tabs.webViews.count == before + 1);
+        WKWebView *second = browser.webView;
+        [second loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:page]]];
+        WaitUntil([second.URL.absoluteString isEqual:page] && !second.loading &&
+                  Find(browser.trailingControls, NSButton.class, @"Bookmark This Page…"));
+        [tabs selectWebView:initial];
+        Check(Find(browser.trailingControls, NSButton.class, @"Edit Bookmark…"));
+        [feature showBookmarks:nil];
+        Click(browser, @"Remove");
+        Search(browser, @"", 0);
+        Check(!Bookmarks().count);
+        Click(browser, @"Done");
+    } else {
+        Check([phase isEqual:@"deleted"] && !Bookmarks().count);
+        NSError *error = nil;
+        NSArray *unsafe = @[@{@"title": @"unsupported", @"url": @"javascript:alert(1)"}];
+        Check([NSClassFromString(@"VeinProfile") setObject:unsafe forKey:Key error:&error]);
+        [feature showBookmarks:nil];
+        NSButton *open = Find(Sheet(browser), NSButton.class, @"Open");
+        NSButton *newTab = Find(Sheet(browser), NSButton.class, @"Open in New Tab");
+        Check(open && !open.enabled && newTab && !newTab.enabled);
+        Click(browser, @"Done");
+    }
+    WaitUntil(!Sheet(browser));
+    VeinTestPass(browser);
+}

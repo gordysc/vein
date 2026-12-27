@@ -13,6 +13,7 @@ Package {
                 "native/Navigation.m"
                 "native/Tabs.m"
                 "native/Menus.m"
+                "native/Bookmarks.m"
             ]
             c_flags: ["-fobjc-arc"]
             frameworks: ["AppKit", "WebKit", "Foundation"]
