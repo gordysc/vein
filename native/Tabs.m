@@ -120,6 +120,7 @@ static void ScrollAtEdge(NSView *strip, NSPoint point, NSTimeInterval elapsed, N
             [before addObject:view];
         }
     }
+    __weak WKWebView *selection = tabs.browser.webView;
     NSPoint origin = strip.visibleRect.origin;
     NSPoint point = event.locationInWindow;
     CGFloat grab = [tab convertPoint:point fromView:nil].x;
@@ -180,7 +181,8 @@ static void ScrollAtEdge(NSView *strip, NSPoint point, NSTimeInterval elapsed, N
         }
         tabs.dragging = NO;
         [tabs layoutTabs];
-        if (!dropped) [strip scrollPoint:origin];
+        // If the selected page closed, keep its replacement in view.
+        if (!dropped && selection == tabs.browser.webView) [strip scrollPoint:origin];
     }
 }
 

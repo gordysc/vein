@@ -79,24 +79,30 @@ static void DragToEdge(NSButton *button, BOOL right, CGFloat leftLimit) {
     CHECK(NSContainsRect(strip.visibleRect, tab.frame));
 }
 
-static void CancelDrag(VeinBrowser *browser, VeinTabs *tabs) {
+static void CancelDrag(VeinBrowser *browser, VeinTabs *tabs, BOOL closeSelected) {
     NSWindow *window = browser.window;
     [browser focusAddress];
     NSText *editor = browser.addressField.currentEditor;
     [editor insertText:@"unsent draft"];
     NSString *draft = [editor.string copy];
     NSArray *order = tabs.webViews;
-    WKWebView *background = order[3];
+    // Keep the original selection offscreen. Its replacement should be
+    // revealed only when the selected page itself disappears.
+    NSUInteger closing = closeSelected ? 0 : 1;
+    NSUInteger destination = closeSelected ? 2 : 1;
+    WKWebView *background = order[destination + 2];
     NSView *tab = [tabs accessoriesForWebView:background].superview;
     NSButton *button = (NSButton *)tab.subviews.firstObject;
     NSView *strip = tab.superview;
-    [strip scrollPoint:NSMakePoint(NSWidth(tab.bounds), 0)];
+    [strip scrollPoint:NSMakePoint(destination * NSWidth(tab.bounds), 0)];
     NSPoint start = [button convertPoint:NSMakePoint(50, 10) toView:nil];
     NSPoint left = NSMakePoint(start.x - 2 * NSWidth(tab.bounds), start.y);
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     id token = [center addObserverForName:@"VeinTabsDidChange" object:tabs queue:nil
                               usingBlock:^(__unused NSNotification *note) {
-        if (tabs.webViews[1] == background) [tabs closeWebViewWithoutConfirmation:order[1]];
+        if (tabs.webViews[destination] == background) {
+            [tabs closeWebViewWithoutConfirmation:order[closing]];
+        }
     }];
     NSEvent *escape = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
         timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber context:nil
@@ -107,8 +113,14 @@ static void CancelDrag(VeinBrowser *browser, VeinTabs *tabs) {
     [button mouseDown:Mouse(window, NSEventTypeLeftMouseDown, start)];
     [center removeObserver:token];
     NSMutableArray *expected = [order mutableCopy];
-    [expected removeObjectAtIndex:1];
+    [expected removeObjectAtIndex:closing];
     CHECK([tabs.webViews isEqual:expected]);
+    if (closeSelected) {
+        CHECK(browser.webView == order[1]);
+        NSView *replacement = [tabs accessoriesForWebView:browser.webView].superview;
+        CHECK(NSContainsRect(strip.visibleRect, replacement.frame));
+        return;
+    }
     CHECK(browser.webView == order.firstObject && window.firstResponder == editor);
     CHECK([editor.string isEqual:draft]);
     CHECK(NSMinX(strip.visibleRect) == NSWidth(tab.bounds));
@@ -204,7 +216,11 @@ static void CheckOverflow(VeinBrowser *browser, VeinTabs *tabs) {
     [tabs setPinned:NO forWebView:original[1]];
     [tabs setPinned:NO forWebView:first];
     CHECK([tabs.webViews isEqual:original]);
-    CancelDrag(browser, tabs);
+    CancelDrag(browser, tabs, NO);
+    WKWebView *popup = [tabs openWithConfiguration:first.configuration background:NO];
+    [tabs moveWebView:popup toIndex:0];
+    [window.contentView layoutSubtreeIfNeeded];
+    CancelDrag(browser, tabs, YES);
     DropBackground(browser, tabs);
     for (WKWebView *view in original) if (view != first) [tabs closeWebViewWithoutConfirmation:view];
 }
