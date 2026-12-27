@@ -1,4 +1,5 @@
 #import "Tabs.h"
+#import "Menus.h"
 #import "Trust.h"
 #import <QuartzCore/CALayer.h>
 
@@ -10,9 +11,75 @@ NSNotificationName const VeinTabsDidChangeNotification = @"VeinTabsDidChange";
 static const CGFloat tabWidth = 208;
 static const CGFloat tabHeight = 30;
 
+@interface VeinTabs ()
+@property(nonatomic, readonly, weak) VeinBrowser *browser;
+@end
+
+// Keep window identity through menu tracking without retaining closed
+// browsers or resolving a stale item by title or position.
+@interface VeinWindowItem : NSMenuItem
+@property(nonatomic, weak) VeinBrowser *destination;
+@end
+@implementation VeinWindowItem
+@end
+
+@interface VeinMoveCommands : NSObject <NSMenuDelegate, NSMenuItemValidation>
+@property(nonatomic, weak) VeinTabs *tabs;
+@property(nonatomic, weak) WKWebView *view;
+@end
+
+@implementation VeinMoveCommands
+- (instancetype)initWithMenu:(NSMenu *)menu tabs:(VeinTabs *)tabs view:(WKWebView *)view {
+    if (!(self = [super init])) return nil;
+    _tabs = tabs;
+    _view = view;
+    VeinAddMenuItem(menu, @"Move Tab to New Window", view ? @"" : @"n",
+                    view ? 0 : NSEventModifierFlagOption | NSEventModifierFlagCommand,
+                    self, @selector(moveToNewWindow:));
+    NSString *title = @"Move Tab to Window";
+    NSMenu *windows = [[NSMenu alloc] initWithTitle:title];
+    windows.delegate = self;
+    [menu addItemWithTitle:title action:NULL keyEquivalent:@""].submenu = windows;
+    return self;
+}
+
+- (void)menuNeedsUpdate:(NSMenu *)menu {
+    [menu removeAllItems];
+    for (VeinBrowser *browser in VeinBrowser.regularWindows) {
+        if (browser == _tabs.browser) continue;
+        NSString *title = [NSString stringWithFormat:@"%ld. %@", menu.numberOfItems + 1, browser.window.title];
+        VeinWindowItem *item = [[VeinWindowItem alloc] initWithTitle:title action:@selector(moveToWindow:)
+                                                       keyEquivalent:@""];
+        item.target = self;
+        item.destination = browser;
+        [menu addItem:item];
+    }
+    if (!menu.numberOfItems) [menu addItemWithTitle:@"No Other Windows" action:NULL keyEquivalent:@""];
+}
+
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    VeinBrowser *source = _tabs.browser;
+    if (source.window.miniaturized || (!_view && NSApp.keyWindow && NSApp.keyWindow != source.window) ||
+        ![source canTransferWebView:_view ?: source.webView]) return NO;
+    if (item.action == @selector(moveToNewWindow:)) return YES;
+    VeinBrowser *target = ((VeinWindowItem *)item).destination;
+    return [target canTransferWebView:target.webView];
+}
+
+- (void)moveToNewWindow:(NSMenuItem *)item {
+    if ([self validateMenuItem:item]) [_tabs moveWebView:_view ?: _tabs.browser.webView toBrowser:nil];
+}
+
+- (void)moveToWindow:(VeinWindowItem *)item {
+    VeinBrowser *target = item.destination;
+    if (target && [self validateMenuItem:item]) [_tabs moveWebView:_view ?: _tabs.browser.webView toBrowser:target];
+}
+@end
+
 @interface VeinTabs () <VeinNavigationObserver>
 @property(nonatomic) BOOL dragging;
 - (void)layoutTabs;
+- (NSRange)groupForWebView:(WKWebView *)view;
 @end
 
 @interface VeinTabButton : NSButton
@@ -24,7 +91,7 @@ static const CGFloat tabHeight = 30;
 
 // Scroll in points, then convert the pointer again in the new document
 // coordinates. A stationary pointer at either edge keeps moving the strip.
-static void ScrollAtEdge(NSView *strip, NSPoint point, NSTimeInterval elapsed) {
+static void ScrollAtEdge(NSView *strip, NSPoint point, NSTimeInterval elapsed, NSRange group) {
     NSRect visible = strip.visibleRect;
     CGFloat x = [strip convertPoint:point fromView:nil].x;
     // Use elapsed time when layout costs a frame, but limit a stall to
@@ -32,8 +99,10 @@ static void ScrollAtEdge(NSView *strip, NSPoint point, NSTimeInterval elapsed) {
     CGFloat step = 720 * MIN(elapsed, 0.1);
     if (x <= NSMinX(visible) + 16) step = -step;
     else if (x < NSMaxX(visible) - 16) return;
-    CGFloat end = NSWidth(strip.bounds) - NSWidth(visible);
-    [strip scrollPoint:NSMakePoint(MAX(0, MIN(end, NSMinX(visible) + step)), 0)];
+    CGFloat left = NSMinX(visible);
+    CGFloat limit = step < 0 ? group.location * tabWidth : NSMaxRange(group) * tabWidth - NSWidth(visible);
+    if (step < 0 ? left <= limit : left >= limit) return;
+    [strip scrollPoint:NSMakePoint(step < 0 ? MAX(limit, left + step) : MIN(limit, left + step), 0)];
 }
 
 - (void)mouseDown:(NSEvent *)event {
@@ -84,12 +153,15 @@ static void ScrollAtEdge(NSView *strip, NSPoint point, NSTimeInterval elapsed) {
             tab.layer.zPosition = 1;
             tab.layer.backgroundColor = NSColor.windowBackgroundColor.CGColor;
         }
-        if (scroll && !dropped) ScrollAtEdge(strip, point, elapsed);
+        NSRange group = [tabs groupForWebView:self.view];
+        if (!group.length) break;
+        if (scroll && !dropped) ScrollAtEdge(strip, point, elapsed, group);
         CGFloat x = [strip convertPoint:point fromView:nil].x - grab;
+        x = MAX(group.location * tabWidth, MIN(x, (NSMaxRange(group) - 1) * tabWidth));
         NSUInteger target = vein_tab_destination(tabs.webViews.count, lround(x / tabWidth));
         [tabs moveWebView:self.view toIndex:target];
         if (tab.superview != strip) break;
-        [tab setFrameOrigin:NSMakePoint(MAX(0, MIN(x, NSWidth(strip.bounds) - tabWidth)), 0)];
+        [tab setFrameOrigin:NSMakePoint(x, 0)];
         if (dropped) break;
     }
 
@@ -120,15 +192,21 @@ static void ScrollAtEdge(NSView *strip, NSPoint point, NSTimeInterval elapsed) {
 @end
 
 // Tie observations and controls to the live view, never to a strip index.
-@interface VeinTab : NSStackView
+@interface VeinTab : NSStackView <NSMenuItemValidation>
 @property(nonatomic, readonly) WKWebView *view;
 @property(nonatomic, readonly) NSStackView *accessories;
 @property(nonatomic, readonly) VeinTabButton *button;
+@property(nonatomic, readonly) VeinMoveCommands *moves;
+@property(nonatomic) NSURL *deferredURL;
+@property(nonatomic, copy) NSString *siteHost;
+@property(nonatomic) BOOL pinned;
 @property(nonatomic) BOOL confirming;
 @end
 
 @implementation VeinTab {
     NSButton *_close;
+    NSMenuItem *_pinItem;
+    NSMenuItem *_closePinned;
 }
 
 - (instancetype)initWithView:(WKWebView *)view tabs:(VeinTabs *)tabs {
@@ -155,6 +233,13 @@ static void ScrollAtEdge(NSView *strip, NSPoint point, NSTimeInterval elapsed) {
         item.target = self;
         item.tag = _button.menu.numberOfItems == 1 ? -1 : 1;
     }
+    _pinItem = VeinAddMenuItem(_button.menu, @"Pin Tab", @"", 0, self, @selector(togglePin:));
+    _closePinned = VeinAddMenuItem(_button.menu, @"Close Pinned Tab", @"", 0, self, @selector(closeTab:));
+    _closePinned.hidden = YES;
+    if (!tabs.browser.privateBrowsing) {
+        [_button.menu addItem:NSMenuItem.separatorItem];
+        _moves = [[VeinMoveCommands alloc] initWithMenu:_button.menu tabs:tabs view:view];
+    }
     _accessories = [NSStackView new];
     _close = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"xmark"
                                              accessibilityDescription:@"Close Tab"]
@@ -177,18 +262,59 @@ static void ScrollAtEdge(NSView *strip, NSPoint point, NSTimeInterval elapsed) {
     }
 }
 
+- (void)setPinned:(BOOL)pinned {
+    _pinned = pinned;
+    _pinItem.title = pinned ? @"Unpin Tab" : @"Pin Tab";
+    _closePinned.hidden = !pinned;
+    if (pinned && self.window.firstResponder == _close) [self.window makeFirstResponder:_button];
+    _close.hidden = pinned;
+    _button.image = pinned ? [NSImage imageWithSystemSymbolName:@"pin.fill" accessibilityDescription:nil] : nil;
+    _button.imagePosition = pinned ? NSImageLeading : NSNoImage;
+    [self refresh];
+}
+
+- (NSString *)displayTitle {
+    if (_deferredURL) return [NSString stringWithFormat:@"%@ (Not loaded)", _deferredURL.host];
+    if (_view.title.length) return _view.title;
+    NSString *host = _pinned ? _siteHost : (_view.URL.host ?: _siteHost);
+    return host.length ? host : @"New Tab";
+}
+
 - (void)refresh {
-    NSString *title = _view.title.length ? _view.title : _view.URL.host;
-    if (!title.length) title = @"New Tab";
+    NSString *title = self.displayTitle;
     _button.title = _view.loading ? [@"… " stringByAppendingString:title] : title;
-    _button.toolTip = title;
-    _button.accessibilityLabel = _view.loading ? [@"Loading " stringByAppendingString:title] : title;
-    _close.accessibilityLabel = [@"Close Tab, " stringByAppendingString:title];
+    NSString *label = _deferredURL ? [@"Not loaded, " stringByAppendingString:_deferredURL.absoluteString] : title;
+    _close.accessibilityLabel = [@"Close Tab, " stringByAppendingString:label];
+    _button.toolTip = label;
+    if (_view.loading) label = [@"Loading " stringByAppendingString:label];
+    if (_pinned) {
+        label = [@"Pinned, " stringByAppendingString:label];
+        if (!_deferredURL && _siteHost.length && ![_siteHost isEqual:title]) {
+            label = [label stringByAppendingFormat:@", %@", _siteHost];
+        }
+        _button.toolTip = label;
+    }
+    _button.accessibilityLabel = label;
+}
+
+// Consume before calling WebKit. Loading and URL observations can run
+// synchronously, including when a different navigation wins the race.
+- (void)consumeDeferredURL {
+    NSURL *url = _deferredURL;
+    if (!url) return;
+    _deferredURL = nil;
+    if (!_view.loading && !_view.URL) {
+        self.siteHost = url.host;
+        [_view loadRequest:[NSURLRequest requestWithURL:url]];
+    }
+    [self refresh];
+    [NSNotificationCenter.defaultCenter postNotificationName:VeinTabsDidChangeNotification object:_button.tabs];
 }
 
 - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
                        change:(NSDictionary *)change context:(void *)context {
-    if (object == _view) [self refresh];
+    if (object == _view && _deferredURL && (_view.loading || _view.URL)) [self consumeDeferredURL];
+    else if (object == _view) [self refresh];
     else [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
 }
 
@@ -198,6 +324,17 @@ static void ScrollAtEdge(NSView *strip, NSPoint point, NSTimeInterval elapsed) {
 
 - (void)closeTab:(id)sender {
     [_button.tabs closeWebView:_view];
+}
+
+- (void)togglePin:(id)sender {
+    [_button.tabs setPinned:!_pinned forWebView:_view];
+}
+
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (item.action != @selector(moveTab:)) return YES;
+    NSRange group = [_button.tabs groupForWebView:_view];
+    NSInteger index = [_button.tabs.webViews indexOfObjectIdenticalTo:_view];
+    return index != NSNotFound && NSLocationInRange(index + item.tag, group);
 }
 
 - (void)moveTab:(NSMenuItem *)sender {
@@ -210,7 +347,7 @@ static void ScrollAtEdge(NSView *strip, NSPoint point, NSTimeInterval elapsed) {
 @end
 
 @implementation VeinTabs {
-    __weak VeinBrowser *_browser;
+    VeinMoveCommands *_moves;
     NSMutableArray<VeinTab *> *_tabs;
     NSView *_strip;
 }
@@ -221,6 +358,9 @@ VEIN_FEATURE(VeinTabs)
     self = [super init];
     if (!self) return nil;
     _browser = browser;
+    if (!browser.privateBrowsing) {
+        _moves = [[VeinMoveCommands alloc] initWithMenu:VeinMenu(browser, @"Window") tabs:self view:nil];
+    }
     _tabs = [NSMutableArray array];
     _strip = [NSView new];
     NSScrollView *scroll = [NSScrollView new];
@@ -257,6 +397,48 @@ VEIN_FEATURE(VeinTabs)
     return [self tabForView:view].accessories;
 }
 
+- (NSString *)titleForWebView:(WKWebView *)view {
+    return [self tabForView:view].displayTitle ?: @"New Tab";
+}
+
+- (NSURL *)deferredURLForWebView:(WKWebView *)view {
+    return [self tabForView:view].deferredURL;
+}
+
+- (NSUInteger)pinnedCount {
+    NSUInteger count = 0;
+    while (count < _tabs.count && _tabs[count].pinned) ++count;
+    return count;
+}
+
+- (BOOL)isPinnedWebView:(WKWebView *)view {
+    return [self tabForView:view].pinned;
+}
+
+- (NSRange)groupForWebView:(WKWebView *)view {
+    VeinTab *tab = [self tabForView:view];
+    if (!tab) return NSMakeRange(0, 0);
+    NSUInteger pins = self.pinnedCount;
+    return tab.pinned ? NSMakeRange(0, pins) : NSMakeRange(pins, _tabs.count - pins);
+}
+
+- (void)placeTab:(VeinTab *)tab pinned:(BOOL)pinned {
+    [_tabs removeObjectIdenticalTo:tab];
+    [_tabs insertObject:tab atIndex:self.pinnedCount];
+    tab.pinned = pinned;
+}
+
+- (void)setPinned:(BOOL)pinned forWebView:(WKWebView *)view {
+    VeinTab *tab = [self tabForView:view];
+    if (!tab || tab.pinned == pinned) return;
+    [self placeTab:tab pinned:pinned];
+    [self tabsChanged];
+    NSResponder *focus = _browser.window.firstResponder;
+    if ([focus isKindOfClass:NSView.class] && [(NSView *)focus isDescendantOf:tab]) {
+        [tab scrollRectToVisible:tab.bounds];
+    }
+}
+
 - (void)layoutTabs {
     [_strip setFrameSize:NSMakeSize(tabWidth * _tabs.count, tabHeight)];
     CGFloat x = 0;
@@ -286,12 +468,35 @@ VEIN_FEATURE(VeinTabs)
 
 - (void)didShowWebView:(WKWebView *)view {
     // The browser creates the initial view before asking for a startup page.
-    if (![self tabForView:view]) {
+    VeinTab *tab = [self tabForView:view];
+    if (!tab) {
         [self appendView:view background:NO];
         [self tabsChanged];
     } else {
+        [tab consumeDeferredURL];
         [self layoutTabs];
     }
+}
+
+- (NSArray<WKWebView *> *)restoreURLs:(NSArray<NSURL *> *)urls
+                         pinnedCount:(NSUInteger)count reusing:(WKWebView *)initial {
+    NSMutableArray *views = [NSMutableArray arrayWithCapacity:urls.count];
+    for (NSURL *url in urls) {
+        VeinTab *tab = initial ? [self tabForView:initial] : nil;
+        if (!tab) {
+            [self appendView:[_browser newWebView] background:YES];
+            tab = _tabs.lastObject;
+        }
+        initial = nil;
+        tab.deferredURL = url;
+        BOOL pinned = views.count < count;
+        if (tab.pinned != pinned) [self placeTab:tab pinned:pinned];
+        else [tab refresh];
+        [views addObject:tab.view];
+    }
+    // Lay out the strip and rebuild menus just once, even at the session limit.
+    [self tabsChanged];
+    return views;
 }
 
 - (void)newTab:(id)sender {
@@ -323,6 +528,22 @@ VEIN_FEATURE(VeinTabs)
     return view;
 }
 
+// Keep a destination for the first load even if it fails. Once there's
+// a document, its title must never be paired with a provisional host.
+- (void)webView:(WKWebView *)view willAllowNavigationAction:(WKNavigationAction *)action {
+    if (view.backForwardList.currentItem || view.title.length) return;
+    VeinTab *tab = [self tabForView:view];
+    tab.siteHost = action.request.URL.host;
+    if (tab.pinned) [tab refresh];
+}
+
+- (void)webView:(WKWebView *)view didCommitNavigation:(WKNavigation *)navigation {
+    VeinTab *tab = [self tabForView:view];
+    VeinTrust *trust = [_browser featureOfClass:VeinTrust.class];
+    tab.siteHost = [trust committedURLForWebView:view].host;
+    if (tab.pinned) [tab refresh];
+}
+
 - (BOOL)webView:(WKWebView *)view handleModifiedClick:(WKNavigationAction *)action {
     // WebKit reports a button mask (left 1, right 2, middle 4). A new-window
     // action can replay in its destination view and must not open another tab.
@@ -335,8 +556,11 @@ VEIN_FEATURE(VeinTabs)
 }
 
 - (void)selectWebView:(WKWebView *)view {
-    if (![self tabForView:view]) return;
+    VeinTab *tab = [self tabForView:view];
+    if (!tab) return;
     if (_browser.webView == view) {
+        // Restore can select the already-visible startup placeholder.
+        [tab consumeDeferredURL];
         [self layoutTabs];
         return;
     }
@@ -348,11 +572,57 @@ VEIN_FEATURE(VeinTabs)
 }
 
 - (void)moveWebView:(WKWebView *)view toIndex:(NSUInteger)index {
+    NSRange group = [self groupForWebView:view];
+    if (!group.length || index >= _tabs.count) return;
+    index = MAX(group.location, MIN(index, NSMaxRange(group) - 1));
     VeinTab *tab = [self tabForView:view];
-    if (!tab || index >= _tabs.count || _tabs[index] == tab) return;
+    if (_tabs[index] == tab) return;
     [_tabs removeObjectIdenticalTo:tab];
     [_tabs insertObject:tab atIndex:index];
     [self tabsChanged];
+}
+
+- (BOOL)canTransferWebView:(WKWebView *)view {
+    VeinTab *tab = [self tabForView:view];
+    return tab && !tab.confirming;
+}
+
+- (BOOL)moveWebView:(WKWebView *)view toBrowser:(VeinBrowser *)destination {
+    VeinBrowser *source = _browser;
+    if (![source canTransferWebView:view] || destination == source) return NO;
+    WKWebView *placeholder = nil;
+    if (!destination) {
+        destination = [VeinBrowser new];
+        placeholder = destination.webView;
+        [destination showWindow:nil];
+    } else {
+        if (![destination canTransferWebView:destination.webView]) return NO;
+        if (destination.window.miniaturized) [destination.window deminiaturize:nil];
+        if (![VeinBrowser.regularWindows containsObject:destination]) return NO;
+        [destination showWindow:nil];
+    }
+    // Bringing a window forward can synchronously close it or change
+    // either selection. Recheck ownership before detaching anything.
+    VeinTabs *target = [destination featureOfClass:VeinTabs.class];
+    VeinTab *tab = [self tabForView:view];
+    if (!target || !tab) return NO;
+    return [source transferWebView:view toBrowser:destination updateTabs:^{
+        NSUInteger index = [self->_tabs indexOfObjectIdenticalTo:tab];
+        [tab removeFromSuperview];
+        [self->_tabs removeObjectAtIndex:index];
+        tab.button.tabs = target;
+        tab.moves.tabs = target;
+        [target->_tabs insertObject:tab atIndex:tab.pinned ? target.pinnedCount : target->_tabs.count];
+        [target->_strip addSubview:tab];
+        if (!source.webView) {
+            if (self->_tabs.count) [self selectWebView:self->_tabs[MIN(index, self->_tabs.count - 1)].view];
+            else [self insertRequest:nil background:NO];
+        }
+        [target selectWebView:view];
+        if (placeholder) [destination closeWebView:placeholder];
+        [self tabsChanged];
+        [target tabsChanged];
+    }];
 }
 
 - (void)closeWebView:(WKWebView *)view {

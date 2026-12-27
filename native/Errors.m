@@ -1,3 +1,4 @@
+#import "Editing.h"
 #import "Navigation.h"
 #import "Trust.h"
 
@@ -221,18 +222,20 @@ VEIN_FEATURE(VeinErrors)
     }
     // Follow the retained document, even if didFinish clears the load before
     // this runs. Page scripts changing history must never dismiss our panel.
-    WKWebView *view = object;
+    VeinWebView *view = object;
     VeinLoad *load = [self.loads objectForKey:view];
     VeinRecoveryDocument *document = [self.documents objectForKey:view];
     dispatch_async(dispatch_get_main_queue(), ^{
+        // The document can move while WebKit updates its history cursor.
+        VeinErrors *owner = [view.browser featureOfClass:VeinErrors.class];
         WKBackForwardListItem *item = view.backForwardList.currentItem;
-        if (!document.live || [self.documents objectForKey:view] != document) return;
-        VeinLoad *current = [self.loads objectForKey:view];
+        if (!document.live || [owner.documents objectForKey:view] != document) return;
+        VeinLoad *current = [owner.loads objectForKey:view];
         if ((current && current != load) || ![item.URL isEqual:view.URL]) return;
         // A committed page can push a route while subresources still load.
         // Remember its previous entry until we know this is a local change.
         if (view.loading) {
-            if (!current.navigation || current.previous == document || [self.pending objectForKey:view]) return;
+            if (!current.navigation || current.previous == document || [owner.pending objectForKey:view]) return;
             if (item != document.item) current.beforeTraversal = document.item;
         }
         document.item = item;
@@ -335,10 +338,22 @@ VEIN_FEATURE(VeinErrors)
     [self.loads removeObjectForKey:view];
 }
 
-- (void)willCloseWebView:(WKWebView *)view {
+- (void)stopObserving:(WKWebView *)view {
     [NSNotificationCenter.defaultCenter removeObserver:self name:VeinNavigationRequested object:view];
     [view removeObserver:self forKeyPath:@"URL" context:FailureURLContext];
     [view removeObserver:self forKeyPath:@"loading" context:FailureURLContext];
+}
+
+- (void)transferWebView:(WKWebView *)view toFeature:(VeinErrors *)destination {
+    [self stopObserving:view];
+    VeinMoveRecord(self.documents, destination.documents, view);
+    VeinMoveRecord(self.pending, destination.pending, view);
+    VeinMoveRecord(self.loads, destination.loads, view);
+    [destination configureWebView:view];
+}
+
+- (void)willCloseWebView:(WKWebView *)view {
+    [self stopObserving:view];
     [self.documents removeObjectForKey:view];
     [self.pending removeObjectForKey:view];
     [self clear:view];

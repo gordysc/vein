@@ -214,6 +214,12 @@ void VeinTest(VeinBrowser *browser) {
     Request(a, camera, YES); Expect(WKPermissionDecisionDeny);
     video = AVAuthorizationStatusAuthorized;
     a.cameraCaptureState = WKMediaCaptureStateActive;
+    CHECK(![permissions canTransferWebView:(id)a]);
+    a.cameraCaptureState = WKMediaCaptureStateNone;
+    CHECK([permissions canTransferWebView:(id)a]);
+    Request(a, camera, YES); Expect(WKPermissionDecisionGrant);
+    CHECK(![permissions canTransferWebView:(id)a]);
+    a.cameraCaptureState = WKMediaCaptureStateActive;
     NSButton *stop = host.trailingControls.arrangedSubviews.firstObject;
     CHECK(!stop.hidden && [stop.title containsString:@"camera"]);
     [stop performClick:nil];

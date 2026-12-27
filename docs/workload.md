@@ -102,3 +102,24 @@ entire batch. If a median exceeds a limit, report the failure and repeat
 on the same idle setup to investigate variation. Keep the original result.
 If the OS, WebKit or guest resources change, repeat V1 on the new setup
 and agree on new limits before measuring V2 there.
+
+## Deferred restore comparison (#81)
+
+On 2026-12-27 the same focused guest configuration and toolchain ran the
+command above on the clean V2 checkout
+`838e2f03423add0c8f7b0ef057db153c38c98b4b`, tree
+`8bb26be4b22baafd3183c5d8bfc8b9108fc3a1e2`. This included multi-window
+recovery, tab moves and tab search. Both workload tests passed.
+
+| Run | Launch ms | Restore ms | Switch median ms | Switch p95 ms | Peak MiB | Restored MiB | Closed MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1369.87 | 1460.81 | 6.68 | 7.85 | 103.27 | 85.64 | 84.31 |
+| 2 | 1401.65 | 1518.50 | 6.54 | 7.37 | 104.06 | 85.39 | 84.09 |
+| 3 | 1354.86 | 1450.67 | 6.65 | 7.64 | 104.52 | 85.25 | 83.95 |
+| Median | 1369.87 | 1460.81 | 6.65 | 7.64 | 104.06 | 85.39 | 84.09 |
+
+All seven medians were within the V1-based limits. The selected report
+was usable 441.68 ms sooner at the median. Median Vein RSS after restore
+fell by 9.44 MiB. Launch and median switch time rose by 10.01 ms and
+0.11 ms respectively. The switch sequence covers already loaded tabs.
+These measurements exclude WebKit helper processes.

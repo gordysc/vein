@@ -67,6 +67,7 @@ static BOOL SystemAllows(AVAuthorizationStatus status) {
 // Only the selected tab may request or retain access.
 @property(nonatomic, weak) WKWebView *owner;
 @property(nonatomic) Devices granted;
+@property(nonatomic) Devices starting;
 @property(nonatomic) NSAlert *prompt;
 @property(nonatomic, copy) void (^reply)(WKPermissionDecision);
 @end
@@ -284,7 +285,7 @@ invalid:
     }
     self.owner = view;
     if (decision == Grant) {
-        self.granted |= devices;
+        [self grant:devices];
         reply(WKPermissionDecisionGrant);
         return;
     }
@@ -318,11 +319,16 @@ invalid:
         BOOL allow = choice & 1;
         NSError *error = nil;
         if ((choice & 2) && ![self remember:allow devices:decision origin:key error:&error]) allow = NO;
-        if (allow) self.granted |= devices;
+        if (allow) [self grant:devices];
         if (!self.granted) self.owner = nil;
         finish(allow ? WKPermissionDecisionGrant : WKPermissionDecisionDeny);
         if (error) [self.browser.window presentError:error];
     }];
+}
+
+- (void)grant:(Devices)devices {
+    self.granted |= devices;
+    self.starting |= devices & ~ActiveDevices(self.owner);
 }
 
 - (void)stopCapture:(id)sender {
@@ -337,7 +343,7 @@ invalid:
     WKWebView *view = self.owner;
     Devices granted = self.granted;
     self.owner = nil;
-    self.granted = 0;
+    self.granted = self.starting = 0;
     NSAlert *prompt = self.prompt;
     void (^finish)(WKPermissionDecision) = self.reply;
     self.prompt = nil;
@@ -376,6 +382,7 @@ static char CaptureObserver;
 
 - (void)refreshCapture:(WKWebView *)view {
     Devices active = ActiveDevices(view);
+    if (view == self.owner) self.starting &= ~active;
     // A delayed start after Stop, a switch or revocation must not restore capture.
     Devices allowed = view == self.owner ? self.granted : 0;
     if (view == self.browser.webView) {
@@ -423,10 +430,25 @@ static char CaptureObserver;
     [self invalidateDocument:view];
 }
 
-- (void)willCloseWebView:(WKWebView *)view {
-    [self invalidateDocument:view];
+- (BOOL)canTransferWebView:(WKWebView *)view {
+    // Include the interval between permission grant and the first KVO update.
+    return !ActiveDevices(view) && !(self.owner == view && (self.starting || self.prompt));
+}
+
+- (void)stopObserving:(WKWebView *)view {
     [view removeObserver:self forKeyPath:@"cameraCaptureState" context:&CaptureObserver];
     [view removeObserver:self forKeyPath:@"microphoneCaptureState" context:&CaptureObserver];
+}
+
+- (void)transferWebView:(WKWebView *)view toFeature:(VeinPermissions *)destination {
+    [self stopObserving:view];
+    VeinMoveRecord(self.documents, destination.documents, view);
+    [destination configureWebView:view];
+}
+
+- (void)willCloseWebView:(WKWebView *)view {
+    [self invalidateDocument:view];
+    [self stopObserving:view];
 }
 
 - (void)windowWillClose {

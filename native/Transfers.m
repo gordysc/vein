@@ -306,6 +306,14 @@ VEIN_FEATURE(VeinTransfers)
     [panel cancel:nil];
 }
 
+- (void)transferWebView:(WKWebView *)view toFeature:(VeinTransfers *)destination {
+    // Downloads stay on their original shelf. Moving must not rearm prompts.
+    if ([self.prompted containsObject:view]) {
+        [destination.prompted addObject:view];
+        [self.prompted removeObject:view];
+    }
+}
+
 - (void)willCloseWebView:(WKWebView *)view {
     [self willHideWebView:view];
 }

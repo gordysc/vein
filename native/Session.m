@@ -1,4 +1,5 @@
 #import "Session.h"
+#import "Editing.h"
 #import "Links.h"
 #import "Menus.h"
 #import "Navigation.h"
@@ -62,11 +63,17 @@ static NSDictionary *ReadSnapshot(void) {
     if (![snapshot[@"version"] isEqual:@2] || snapshot.count != 3 ||
         ![windows isKindOfClass:NSArray.class] || windows.count > remaining) return nil;
     for (NSDictionary *window in windows) {
-        if (![window isKindOfClass:NSDictionary.class] || window.count != 2 ||
+        if (![window isKindOfClass:NSDictionary.class] || window.count != (window[@"pinned"] ? 3 : 2) ||
             !IsInteger(window[@"selected"])) return nil;
         NSArray *tabs = window[@"tabs"];
         if (![tabs isKindOfClass:NSArray.class] || tabs.count > remaining ||
             [window[@"selected"] unsignedIntegerValue] >= tabs.count) return nil;
+        // Pinned indexes must describe a leading group in the saved order.
+        NSArray *pins = window[@"pinned"];
+        if (pins && (![pins isKindOfClass:NSArray.class] || pins.count > tabs.count)) return nil;
+        for (NSUInteger i = 0; i < pins.count; ++i) {
+            if (!IsInteger(pins[i]) || ![pins[i] isEqual:@(i)]) return nil;
+        }
         remaining -= tabs.count;
         for (NSString *text in tabs) {
             if (!Destination(text)) return nil;
@@ -199,13 +206,32 @@ VEIN_FEATURE(VeinSession)
                         change:(NSDictionary *)change context:(void *)context {
     if ([keyPath isEqual:@"estimatedProgress"] && ![_committedLoads objectForKey:object]) return;
     // Wait for WebKit to finish updating the back-forward list.
-    dispatch_async(dispatch_get_main_queue(), ^{ [self refreshDestination:object]; });
+    VeinWebView *view = object;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        VeinSession *session = [view.browser featureOfClass:VeinSession.class];
+        [session refreshDestination:view];
+    });
 }
 
-- (void)willCloseWebView:(WKWebView *)view {
+- (void)stopObserving:(WKWebView *)view {
     for (NSString *key in @[@"URL", @"loading", @"estimatedProgress"]) {
         [view removeObserver:self forKeyPath:key];
     }
+}
+
+- (void)transferWebView:(WKWebView *)view toFeature:(VeinSession *)destination {
+    [self stopObserving:view];
+    WKNavigation *navigation = [_pending objectForKey:view];
+    if (navigation) VeinMoveRecord(_provisional, destination->_provisional, navigation);
+    VeinMoveRecord(_pending, destination->_pending, view);
+    VeinMoveRecord(_allowed, destination->_allowed, view);
+    VeinMoveRecord(_committedLoads, destination->_committedLoads, view);
+    VeinMoveRecord(_committed, destination->_committed, view);
+    [destination configureWebView:view];
+}
+
+- (void)willCloseWebView:(WKWebView *)view {
+    [self stopObserving:view];
     // Back and Forward can move the history cursor before commit. Keep the
     // pending guard in place until we have captured the closed destination.
     [self refreshDestination:view];
@@ -249,9 +275,11 @@ VEIN_FEATURE(VeinSession)
     [_provisional removeObjectForKey:navigation];
     // WebKit resets the history cursor after returning from this callback.
     dispatch_async(dispatch_get_main_queue(), ^{
-        if ([self->_pending objectForKey:view] != navigation) return;
-        [self->_pending removeObjectForKey:view];
-        [self refreshDestination:view];
+        VeinBrowser *owner = ((VeinWebView *)view).browser;
+        VeinSession *session = [owner featureOfClass:VeinSession.class];
+        if (!session || [session->_pending objectForKey:view] != navigation) return;
+        [session->_pending removeObjectForKey:view];
+        [session refreshDestination:view];
     });
 }
 
@@ -316,13 +344,18 @@ VEIN_FEATURE(VeinSession)
 - (NSDictionary *)windowRecord {
     NSMutableArray *tabs = [NSMutableArray array];
     NSUInteger selected = 0;
-    for (WKWebView *view in self.tabs.webViews) {
+    NSUInteger pins = self.tabs.pinnedCount;
+    NSUInteger pinnedCount = 0;
+    NSArray *views = self.tabs.webViews;
+    for (NSUInteger i = 0; i < views.count; ++i) {
+        WKWebView *view = views[i];
         NSString *text = [_committed objectForKey:view];
         if (!text.length || !view.configuration.websiteDataStore.isPersistent) continue;
+        if (i < pins) ++pinnedCount;
         if (view == _browser.webView) selected = tabs.count;
         [tabs addObject:text];
     }
-    return tabs.count ? @{@"selected": @(selected), @"tabs": tabs} : nil;
+    return tabs.count ? @{@"selected": @(selected), @"tabs": tabs, @"pinnedCount": @(pinnedCount)} : nil;
 }
 
 // Reserve a selection in each eligible window first. Spend the remaining
@@ -338,8 +371,17 @@ VEIN_FEATURE(VeinSession)
         NSUInteger reserved = count - i - 1;
         NSUInteger length = MIN(tabs.count, remaining - reserved);
         NSUInteger offset = vein_session_offset(selected, length);
-        [result addObject:@{@"selected": @(selected - offset),
-                            @"tabs": [tabs subarrayWithRange:NSMakeRange(offset, length)]}];
+        NSRange range = NSMakeRange(offset, length);
+        NSRange pins = NSMakeRange(0, [window[@"pinnedCount"] unsignedIntegerValue]);
+        NSUInteger countPinned = NSIntersectionRange(range, pins).length;
+        NSMutableDictionary *record = [@{@"selected": @(selected - offset),
+                                          @"tabs": [tabs subarrayWithRange:range]} mutableCopy];
+        if (countPinned) {
+            NSMutableArray *indexes = [NSMutableArray array];
+            for (NSUInteger j = 0; j < countPinned; ++j) [indexes addObject:@(j)];
+            record[@"pinned"] = indexes;
+        }
+        [result addObject:record];
         remaining -= length;
     }
     return result;
@@ -487,19 +529,14 @@ VEIN_FEATURE(VeinSession)
     BOOL select = initial && initial == _browser.webView;
     NSArray *tabs = window[@"tabs"];
     NSUInteger selected = [window[@"selected"] unsignedIntegerValue];
-    WKWebView *selection = nil;
+    NSMutableArray *urls = [NSMutableArray arrayWithCapacity:tabs.count];
+    for (NSString *text in tabs) [urls addObject:Destination(text)];
+    NSArray *views = [self.tabs restoreURLs:urls pinnedCount:[window[@"pinned"] count] reusing:initial];
+    // Keep recovery eligibility separate from the live strip. Clearing
+    // recovery forgets these records without closing open, unloaded tabs.
     for (NSUInteger i = 0; i < tabs.count; ++i) {
-        NSURLRequest *request = [NSURLRequest requestWithURL:Destination(tabs[i])];
-        WKWebView *view;
-        if (initial && i == 0) {
-            view = initial;
-            [view loadRequest:request];
-        } else {
-            view = [self.tabs openRequest:request background:YES];
-        }
-        [_committed setObject:tabs[i] forKey:view];
-        if (i == selected) selection = view;
+        [_committed setObject:tabs[i] forKey:views[i]];
     }
-    if (select) [self.tabs selectWebView:selection];
+    if (select) [self.tabs selectWebView:views[selected]];
 }
 @end

@@ -1,0 +1,24 @@
+namespace vein.bookmark_html
+
+test "bookmark tags respect quoted values and exact attribute names" {
+    let span: [u64; 3] = [0, 0, 0]
+    let source = "<a icon='>' data-href='x' HREF = \"url\">text</a>"
+    assert tag(source, mut span) == 7
+    assert span[0] == source.len() - 8
+    assert span[2] == 3 && source.byte(span[1]) == 'u'
+    assert tag("<a href=first href=second>", mut span) == 0
+    assert tag("<a href='truncated>", mut span) == 0
+    assert tag("<DL", mut span) == 0
+    assert tag("<DL>", mut span) == 3
+    assert tag("</dL>", mut span) == 4
+}
+
+test "bookmark comments and script text cannot contribute links" {
+    let span: [u64; 3] = [0, 0, 0]
+    let code = "<sCRipt> <dt><a href='bad'> </script >"
+    assert tag(code, mut span) == 1 && span[0] == code.len()
+    let comment = "<!-- <a href='bad'> -->"
+    assert tag(comment, mut span) == 1 && span[0] == comment.len()
+    assert tag("<script>unterminated", mut span) == 0
+    assert tag("<!--", mut span) == 0
+}

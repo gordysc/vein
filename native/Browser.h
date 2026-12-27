@@ -39,6 +39,11 @@ extern NSNotificationName const VeinOpenBrowsersDidChangeNotification;
 - (WKWebView *)newWebViewWithConfiguration:(WKWebViewConfiguration *)configuration;
 - (void)showWebView:(WKWebView *)view;
 - (void)closeWebView:(WKWebView *)view;
+// For VeinTabs. The synchronous update installs the tab in its new strip
+// and selects it after all per-view state has changed hands.
+- (BOOL)canTransferWebView:(WKWebView *)view;
+- (BOOL)transferWebView:(WKWebView *)view toBrowser:(VeinBrowser *)destination
+             updateTabs:(dispatch_block_t)update;
 - (void)loadStartPage:(WKWebView *)view;
 - (BOOL)isStartPage:(nullable NSURL *)url;
 @end
@@ -53,6 +58,10 @@ extern NSNotificationName const VeinOpenBrowsersDidChangeNotification;
 - (void)willHideWebView:(WKWebView *)view;
 - (void)didShowWebView:(WKWebView *)view;
 - (void)willCloseWebView:(WKWebView *)view;
+// A move runs neither configureWebView: nor willCloseWebView:. Transfer
+// observers and state to the same feature in the destination window.
+- (BOOL)canTransferWebView:(WKWebView *)view;
+- (void)transferWebView:(WKWebView *)view toFeature:(id)destination;
 // Return YES to take responsibility for the initial or submitted load.
 - (BOOL)openInitialPage;
 - (BOOL)submitAddress:(NSString *)address;
@@ -67,6 +76,14 @@ extern NSNotificationName const VeinOpenBrowsersDidChangeNotification;
 // Pure lookup. Never load a tab or post notifications here. Announce
 // independent changes separately with VeinTabsDidChangeNotification.
 - (nullable NSURL *)deferredURLForWebView:(WKWebView *)view;
+@end
+
+void VeinMoveRecord(NSMapTable *from, NSMapTable *to, id key);
+
+// A popup may share its opener's content controller across windows.
+// Look up the receiving feature on each message, including background tabs.
+@interface VeinScriptHandler : NSObject <WKScriptMessageHandler, WKScriptMessageHandlerWithReply>
+- (instancetype)initWithFeatureClass:(Class)feature;
 @end
 
 // Use inside @implementation. Registration order is unspecified.

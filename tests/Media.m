@@ -124,16 +124,36 @@ void VeinTest(VeinBrowser *browser) {
     check(evaluate(view, @"!window.webkit?.messageHandlers?.veinMedia"),
           @"isolated media bridge");
     WKWebView *other = [tabs openRequest:nil background:NO];
+    NSRect frame = browser.window.frame;
+    [browser.window setContentSize:browser.window.contentMinSize];
+    WKWebView *extra = [tabs openRequest:nil background:YES];
+    [tabs setPinned:YES forWebView:view];
+    [browser.window.contentView layoutSubtreeIfNeeded];
+    NSView *row = strip.superview.superview;
+    check(NSWidth(row.visibleRect) < NSWidth(row.bounds), @"overflowing tab strip");
+    check([tabs accessoriesForWebView:view] == strip && !NSIsEmptyRect(speaker.visibleRect),
+          @"pinned tab keeps its speaker in a narrow window");
+    [tabs closeWebViewWithoutConfirmation:extra];
     [speaker performClick:nil];
     until(@"mute background tab", ^BOOL{
         return evaluate(view, @"sound.muted && !sound.paused") && [speaker.accessibilityLabel isEqual:@"Unmute Tab"];
     });
     check(browser.webView == other, @"mute without selecting");
+    VeinBrowser *destination = [VeinBrowser openRegularWindow];
+    check([tabs moveWebView:view toBrowser:destination], @"move background player");
+    check(speaker.window == destination.window && destination.webView == view &&
+          [speaker.accessibilityLabel isEqual:@"Unmute Tab"], @"speaker follows muted player");
+    [[destination featureOfClass:VeinTabs.class] setPinned:NO forWebView:view];
+    check(!speaker.hidden && [speaker.accessibilityLabel isEqual:@"Unmute Tab"], @"unpin preserves mute");
+    [browser.window setFrame:frame display:YES];
     evaluate(view, @"sound.muted = false; true");
     until(@"keep tab muted on page volume changes", ^BOOL{ return evaluate(view, @"sound.muted"); });
     [speaker performClick:nil];
     until(@"restore only tab-muted audio", ^BOOL{ return evaluate(view, @"!sound.muted && silent.muted"); });
-    [tabs selectWebView:view];
+    VeinTabs *moved = [destination featureOfClass:NSClassFromString(@"VeinTabs")];
+    check([moved moveWebView:view toBrowser:browser], @"return playing tab");
+    [destination.window close];
+    check(speaker.window == browser.window && browser.webView == view, @"player survives old window close");
     evaluate(view, @"sound.pause(); sound.currentTime = 2; true");
     until(@"pause and seek audio", ^BOOL{
         return speaker.hidden && evaluate(view, @"sound.paused && !sound.seeking && sound.currentTime >= 1.9");
@@ -160,6 +180,7 @@ void VeinTest(VeinBrowser *browser) {
 
     stage = "escape";
     enter(view);
+    check(![tabs moveWebView:view toBrowser:nil], @"cannot move a full-screen presentation");
     until(@"same-document history update", ^BOOL{ return [view.URL.fragment isEqual:@"watch"]; });
     check(view.fullscreenState == WKFullscreenStateInFullscreen, @"keep full screen on replaceState");
     [NSApp sendEvent:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
@@ -267,5 +288,26 @@ void VeinTest(VeinBrowser *browser) {
     restored(view, browser);
     check(browser.webView == other && !view.window, @"restore surviving tab");
     until(@"stop audio on close", ^BOOL{ return evaluate(view, @"sound.paused"); });
+    // Retain only the view while WebKit completes a delayed exit. Its
+    // script message handler no longer keeps the window features alive.
+    __weak id observer;
+    responsive = NO;
+    @autoreleasepool {
+        VeinBrowser *closing = [VeinBrowser openRegularWindow];
+        check([tabs moveWebView:other toBrowser:closing], @"move last player");
+        observer = [closing featureOfClass:NSClassFromString(@"VeinMedia")];
+        enter(other);
+        [other evaluateJavaScript:@"{const end = performance.now() + 1500; while (performance.now() < end) {}}"
+                completionHandler:^(__unused id result, NSError *error) {
+            check(!error, @"window close script finished");
+            responsive = YES;
+        }];
+        [closing.window close];
+        check(!closing.webView && !responsive, @"close during a blocked transition");
+    }
+    check(observer != nil, @"keep the full-screen observer through teardown");
+    until(@"closed window exits full screen", ^BOOL{
+        return responsive && other.fullscreenState == WKFullscreenStateNotInFullscreen && !other.window;
+    });
     VeinTestPass(browser);
 }
