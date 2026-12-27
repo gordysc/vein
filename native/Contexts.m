@@ -88,6 +88,7 @@ typedef void (^LeaveCompletion)(BOOL);
     NSAlert *_sheet;
     __weak WKWebView *_owner;
     BOOL _closing;
+    BOOL _confirmingClose;
 }
 
 VEIN_FEATURE(VeinContexts)
@@ -323,7 +324,9 @@ VEIN_FEATURE(VeinContexts)
     NSAlert *alert = [NSAlert new];
     BOOL navigating = [action isEqual:@"Leave"];
     alert.messageText = navigating ? @"Leave this page?" : [action stringByAppendingString:@"?"];
-    alert.informativeText = @"Changes you made to a form may not be saved.";
+    alert.informativeText = [action isEqual:@"Quit Vein"]
+        ? @"Changes you made to forms in any window may not be saved."
+        : @"Changes you made to a form may not be saved.";
     [alert addButtonWithTitle:@"Cancel"];
     [alert addButtonWithTitle:action];
     if (navigating) {
@@ -472,31 +475,41 @@ static BOOL isFragmentLink(WKWebView *view, WKNavigationAction *action) {
 }
 
 - (BOOL)windowShouldClose {
+    if (_confirmingClose) return NO;
     if (_closing || !self.hasEdits) return YES;
+    _confirmingClose = YES;
     [self confirmLeaving:nil action:@"Close Window" completion:^(BOOL allow) {
-        if (allow) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                self->_closing = YES;
-                [self->_browser.window performClose:nil];
-                self->_closing = NO;
-            });
+        if (!allow) {
+            self->_confirmingClose = NO;
+            return;
         }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self->_confirmingClose = NO;
+            if (self->_closing) return;
+            self->_closing = YES;
+            [self->_browser.window performClose:nil];
+            self->_closing = NO;
+        });
     }];
     return NO;
 }
 
 - (NSApplicationTerminateReply)confirmQuit:(void (^)(BOOL))reply {
-    for (NSWindow *window in NSApp.windows) {
-        if (![window.windowController isKindOfClass:VeinBrowser.class]) continue;
-        VeinBrowser *browser = (VeinBrowser *)window.windowController;
+    // Check every window before presenting one app-wide decision. Otherwise
+    // a frontmost edit can mask another window's pending confirmation.
+    VeinContexts *owner = nil;
+    for (VeinBrowser *browser in VeinBrowser.openBrowsers) {
         VeinContexts *contexts = [browser featureOfClass:VeinContexts.class];
-        if (!browser.webView || !contexts.hasEdits) continue;
+        if (!contexts) continue;
+        if (contexts->_confirmingClose) return NSTerminateCancel;
+        if (!contexts.hasEdits) continue;
         if (contexts.busy) return NSTerminateCancel;
-        [window makeKeyAndOrderFront:nil];
-        [contexts confirmLeaving:nil action:@"Quit Vein" completion:reply];
-        return NSTerminateLater;
+        if (!owner) owner = contexts;
     }
-    return NSTerminateNow;
+    if (!owner) return NSTerminateNow;
+    [owner->_browser.window makeKeyAndOrderFront:nil];
+    [owner confirmLeaving:nil action:@"Quit Vein" completion:reply];
+    return NSTerminateLater;
 }
 
 - (id<WKUIDelegate>)handlerFor:(SEL)selector {

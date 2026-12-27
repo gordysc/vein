@@ -3,12 +3,6 @@
 
 extern bool vein_accept_link(const uint8_t *, size_t);
 
-// These selectors are supplied together by the private-window feature.
-@interface VeinBrowser (LinkWindows)
-- (BOOL)privateBrowsing;
-+ (VeinBrowser *)openWindowWithPrivateDataStore:(WKWebsiteDataStore *)store;
-@end
-
 static NSURLRequest *LinkRequest(NSString *text) {
     NSURL *url = [NSURL URLWithString:text encodingInvalidCharacters:NO];
     if (!url) return nil;
@@ -17,9 +11,9 @@ static NSURLRequest *LinkRequest(NSString *text) {
     return [NSURLRequest requestWithURL:url];
 }
 
-// Main thread only. A nil table means AppKit is still launching. An empty
-// table means the last normal window closed while private windows remained.
-static NSHashTable<VeinBrowser *> *normalWindows;
+// Before the first regular window, queue Launch Services events. Later,
+// an empty list means the last regular window has closed.
+static BOOL started;
 static NSMutableArray<NSURLRequest *> *pending;
 
 @implementation VeinLinks {
@@ -35,28 +29,28 @@ VEIN_FEATURE(VeinLinks)
     }
     if (!requests.count) return;
 
-    VeinBrowser *browser = normalWindows.anyObject;
+    VeinBrowser *browser = VeinBrowser.regularWindows.firstObject;
     if (browser) {
         VeinTabs *tabs = [browser featureOfClass:VeinTabs.class];
         for (NSURLRequest *request in requests) [tabs openRequest:request background:NO];
         [browser.window makeKeyAndOrderFront:nil];
         [browser.window makeFirstResponder:browser.webView];
-    } else if (!normalWindows) {
+    } else if (!started) {
         if (!pending) pending = [NSMutableArray array];
         [pending addObjectsFromArray:requests];
-    } else if ([VeinBrowser respondsToSelector:@selector(openWindowWithPrivateDataStore:)]) {
+    } else {
         pending = requests;
-        [VeinBrowser openWindowWithPrivateDataStore:nil];
+        [VeinBrowser openRegularWindow];
     }
 }
 
 - (instancetype)initWithBrowser:(VeinBrowser *)browser {
     self = [super init];
     if (!self) return nil;
-    if ([browser respondsToSelector:@selector(privateBrowsing)] && browser.privateBrowsing) return self;
+    if (browser.privateBrowsing) return self;
     _browser = browser;
-    if (!normalWindows) {
-        normalWindows = [NSHashTable weakObjectsHashTable];
+    if (!started) {
+        started = YES;
         // Launch Services sends URLs via the app delegate. A direct launch
         // can instead supply absolute URL arguments. Never submit as text.
         NSArray *args = NSProcessInfo.processInfo.arguments;
@@ -67,12 +61,7 @@ VEIN_FEATURE(VeinLinks)
             [pending addObject:request];
         }
     }
-    [normalWindows addObject:browser];
     return self;
-}
-
-- (void)windowWillClose {
-    if (_browser) [normalWindows removeObject:_browser];
 }
 
 - (BOOL)hasPendingExternalURLs {

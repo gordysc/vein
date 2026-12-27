@@ -27,7 +27,7 @@ static NSMenu *addMenu(NSString *title) {
     NSMenu *app = addMenu(@"Vein");
     [app addItemWithTitle:@"Quit Vein" action:@selector(terminate:) keyEquivalent:@"q"];
 
-    [VeinBrowser openWindowWithPrivateDataStore:nil];
+    [VeinBrowser openRegularWindow];
     [NSApp activate];
 }
 
@@ -39,10 +39,8 @@ static NSMenu *addMenu(NSString *title) {
     [NSRunLoop.mainRunLoop performInModes:@[NSRunLoopCommonModes] block:^{
         @autoreleasepool {
             [VeinSession prepareForQuit];
-            for (NSWindow *window in NSApp.windows) {
-                if (![window.windowController isKindOfClass:VeinBrowser.class]) continue;
-                VeinBrowser *browser = (VeinBrowser *)window.windowController;
-                if (browser.webView) [window close];
+            for (VeinBrowser *browser in VeinBrowser.openBrowsers) {
+                [browser.window close];
             }
         }
         NSTimer *timer = [NSTimer timerWithTimeInterval:grace repeats:NO block:^(NSTimer *timer) {
@@ -57,10 +55,7 @@ static NSMenu *addMenu(NSString *title) {
     // Quit bypasses NSWindowDelegate's windowShouldClose:. Honor synchronous
     // vetoes first, then let one feature handle any app-wide confirmation.
     id<VeinFeature> confirmation = nil;
-    for (NSWindow *window in sender.windows) {
-        if (![window.windowController isKindOfClass:VeinBrowser.class]) continue;
-        VeinBrowser *browser = (VeinBrowser *)window.windowController;
-        if (!browser.webView) continue; // Already torn down after Close Window.
+    for (VeinBrowser *browser in VeinBrowser.openBrowsers) {
         for (id<VeinFeature> feature in browser.features) {
             if ([feature respondsToSelector:@selector(confirmQuit:)]) {
                 if (!confirmation) confirmation = feature;
