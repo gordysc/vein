@@ -51,13 +51,29 @@ static void Load(WKWebView *view, NSString *path) {
     [view loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:[origin stringByAppendingString:path]]]];
 }
 
+// Wait past the address update that navigation queues on a URL change.
+static void ChangeFragment(WKWebView *page, NSString *fragment) {
+    Evaluate(page, [NSString stringWithFormat:@"history.replaceState({}, '', '#%@')", fragment]);
+    WAIT([page.URL.fragment isEqual:fragment]);
+    __block BOOL synced = NO;
+    dispatch_async(dispatch_get_main_queue(), ^{ synced = YES; });
+    WAIT(synced);
+}
+
 static void CheckFocus(VeinBrowser *browser) {
     NSWindow *window = browser.window;
     NSTextField *address = browser.addressField;
     Shortcut(window, @"l", NSEventModifierFlagCommand);
     CHECK(address.currentEditor && [address.accessibilityLabel isEqual:@"Address"]);
     CHECK(address.focusRingType != NSFocusRingTypeNone);
-    address.currentEditor.string = @"exam";
+    dispatch_block_t unedited = VeinCaptureFocus(browser);
+    CHECK([window makeFirstResponder:browser.webView]);
+    unedited();
+    ChangeFragment(browser.webView, @"unedited");
+    CHECK([address.currentEditor.string isEqual:browser.webView.URL.absoluteString]);
+
+    [address.currentEditor selectAll:nil];
+    [address.currentEditor insertText:@"exam"];
     address.currentEditor.selectedRange = NSMakeRange(1, 3);
     dispatch_block_t restore = VeinCaptureFocus(browser);
     // A transient panel can bind Escape locally without intercepting page keys.
@@ -74,10 +90,24 @@ static void CheckFocus(VeinBrowser *browser) {
     CHECK([dialog performKeyEquivalent:Key(dialog, @"\x1b", 0, 53)]);
     CHECK(!dialog.visible);
     restore();
+    ChangeFragment(browser.webView, @"restored");
     CHECK([address.currentEditor.string isEqual:@"exam"]);
     CHECK(address.currentEditor && NSEqualRanges(address.currentEditor.selectedRange, NSMakeRange(1, 3)));
 
+    // A separate panel can leave the browser window's first responder intact.
+    dispatch_block_t retained = VeinCaptureFocus(browser);
+    retained();
+    ChangeFragment(browser.webView, @"retained");
+    CHECK([address.currentEditor.string isEqual:@"exam"]);
+
+    Shortcut(window, @"l", NSEventModifierFlagCommand);
+    ChangeFragment(browser.webView, @"reselected");
+    CHECK([address.currentEditor.string isEqual:@"exam"]);
+    CHECK(NSEqualRanges(address.currentEditor.selectedRange, NSMakeRange(0, 4)));
+    address.currentEditor.selectedRange = NSMakeRange(1, 3);
+
     // Use another text field in the same window to exercise shared field editors.
+    restore = VeinCaptureFocus(browser);
     NSTextField *panel = [NSTextField textFieldWithString:@"Find"];
     [browser.bottomRows addArrangedSubview:panel];
     CHECK([window makeFirstResponder:panel]);
@@ -230,9 +260,20 @@ void VeinTest(VeinBrowser *browser) {
     WKWebView *form = [tabs openRequest:[NSURLRequest requestWithURL:first.URL] background:NO];
     WAIT(!form.loading && [form.title isEqual:@"First"]);
     WAIT([browser.addressField.stringValue isEqual:form.URL.absoluteString]);
+    // Home intentionally discards a draft. Back must resume updating the
+    // focused field, even if no other control took focus in between.
+    Shortcut(window, @"l", cmd);
+    [browser.addressField.currentEditor insertText:@"discard on Home"];
+    CHECK([NSApp sendAction:@selector(home:) to:browser from:nil]);
+    WAIT(!form.loading && [browser isStartPage:form.URL]);
+    CHECK(browser.addressField.currentEditor && !browser.addressField.stringValue.length);
+    Shortcut(window, @"[", cmd);
+    WAIT(!form.loading && [form.title isEqual:@"First"]);
+    WAIT([browser.addressField.currentEditor.string isEqual:form.URL.absoluteString]);
+
     CheckFocus(browser);
     [browser focusAddress];
-    browser.addressField.currentEditor.string = @"draft for the form";
+    [browser.addressField.currentEditor insertText:@"draft for the form"];
     dispatch_block_t lateRestore = VeinCaptureFocus(browser);
     [tabs closeWebViewWithoutConfirmation:form];
     lateRestore();
