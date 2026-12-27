@@ -226,6 +226,19 @@ VEIN_FEATURE(VeinNavigation)
     [view stopLoading];
 }
 
+- (WKBackForwardListItem *)documentItemForWebView:(WKWebView *)view {
+    VeinAddress *address = [self.addresses objectForKey:view];
+    if (address.decidingTraversal) return nil;
+    WKBackForwardListItem *item = view.backForwardList.currentItem;
+    NSURL *reported = view.URL;
+    // A retained page can still replace its own URL while the cursor
+    // points at a failed traversal. Follow the page's entry in that case.
+    if (![reported isEqual:item.URL] && [reported isEqual:address.item.URL]) item = address.item;
+    // replaceState may change the URL of an existing item in place.
+    if (item == address.interruptedItem && [reported isEqual:address.interruptedURL]) return nil;
+    return [reported isEqual:item.URL] && SameOrigin(reported, address.committed) ? item : nil;
+}
+
 - (void)sync {
     WKWebView *view = self.observedView;
     if (!view || view != self.browser.webView) return;
@@ -250,16 +263,8 @@ VEIN_FEATURE(VeinNavigation)
     // A no-content response can leave URL or the list cursor pointing at
     // an uncommitted destination. Only follow same-document changes here.
     // A new document (including a change of origin) must commit first.
-    WKBackForwardListItem *item = view.backForwardList.currentItem;
-    NSURL *reported = view.URL;
-    // A retained page can still replace its own URL while the cursor
-    // points at a failed traversal. Follow the page's entry in that case.
-    if (![reported isEqual:item.URL] && [reported isEqual:address.item.URL]) item = address.item;
-    // replaceState may change the URL of an existing item in place.
-    BOOL interrupted = item == address.interruptedItem && [reported isEqual:address.interruptedURL];
-    BOOL followsDocument = !interrupted && [reported isEqual:item.URL] &&
-        SameOrigin(reported, address.committed);
-    if (!address.decidingTraversal && (!view.loading || address.loadingDocument) && followsDocument) {
+    WKBackForwardListItem *item = [self documentItemForWebView:view];
+    if (item && (!view.loading || address.loadingDocument)) {
         // WebKit can advance both URL and currentItem before deciding
         // whether the traversal needs a new document. Remember the URL
         // we would otherwise lose while following pushState and hashes.
@@ -267,8 +272,8 @@ VEIN_FEATURE(VeinNavigation)
             if (view.loading) address.beforeTraversal = address.committed;
             address.item = item;
         }
-        if (![reported isEqual:address.committed]) address.failed = NO;
-        address.committed = reported;
+        if (![item.URL isEqual:address.committed]) address.failed = NO;
+        address.committed = item.URL;
         // A submitted fragment can take effect while subresources are
         // loading. Follow the document again, but retain the request in
         // case this is an idle notification before its provisional start.
@@ -430,7 +435,10 @@ VEIN_FEATURE(VeinNavigation)
 }
 
 - (void)willCloseWebView:(WKWebView *)view {
-    [self.addresses removeObjectForKey:view];
+    // Session can capture the closed tab after us in the same callback pass.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self.addresses removeObjectForKey:view];
+    });
 }
 
 - (void)windowWillClose {

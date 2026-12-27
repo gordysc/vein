@@ -1,5 +1,10 @@
 #import "TestApp.h"
+#import "Bookmarks.h"
+#import "HistoryCursor.h"
 #import "Navigation.h"
+#import "Profile.h"
+#import "Session.h"
+#import "Tabs.h"
 
 #define CHECK(condition) do { if (!(condition)) { \
     fprintf(stderr, "History check failed at line %d: %s\n", __LINE__, #condition); exit(1); \
@@ -20,6 +25,134 @@ static void WaitAt(int line, BOOL (^ready)(void)) {
 static BOOL Signal(NSString *name) {
     NSString *directory = NSProcessInfo.processInfo.environment[@"VEIN_NAV_SIGNALS"];
     return [NSFileManager.defaultManager fileExistsAtPath:[directory stringByAppendingPathComponent:name]];
+}
+
+static void Release(NSString *name) {
+    NSString *directory = NSProcessInfo.processInfo.environment[@"VEIN_NAV_SIGNALS"];
+    CHECK([NSFileManager.defaultManager createFileAtPath:[directory stringByAppendingPathComponent:name]
+                                               contents:nil attributes:nil]);
+}
+
+static NSView *Find(NSView *root, NSString *name) {
+    if ([root.identifier isEqual:name]) return root;
+    if ([root isKindOfClass:NSButton.class] && [[(NSButton *)root title] isEqual:name]) return root;
+    for (NSView *child in root.subviews) {
+        NSView *found = Find(child, name);
+        if (found) return found;
+    }
+    return nil;
+}
+
+static void CheckPage(VeinBrowser *browser, NSString *origin, NSString *url) {
+    VeinNavigation *nav = [browser featureOfClass:VeinNavigation.class];
+    NSTextField *site = (NSTextField *)Find(browser.topRows, @"VeinOrigin");
+    CHECK(site && !site.hidden && [site.stringValue isEqual:[origin stringByAppendingString:@"  ·  Not secure"]]);
+    CHECK([nav.visibleDocumentURL.absoluteString isEqual:url]);
+    __block NSString *location;
+    [browser.webView evaluateJavaScript:@"location.href" completionHandler:^(id value, NSError *error) {
+        CHECK(!error);
+        location = value;
+    }];
+    Wait(^BOOL{ return location != nil; });
+    CHECK([location isEqual:url]);
+    NSDictionary *snapshot = [VeinProfile objectForKey:@"session.snapshot" error:NULL];
+    NSDictionary *record = snapshot[@"windows"] ? [snapshot[@"windows"] firstObject] : snapshot;
+    CHECK([record[@"tabs"][[record[@"selected"] unsignedIntegerValue]] isEqual:url]);
+}
+
+static void CheckCopy(VeinBrowser *browser, NSString *expected) {
+    [browser focusAddress];
+    // Use the normal Copy command but keep it on a disposable pasteboard.
+    NSPasteboard *board = [NSPasteboard pasteboardWithUniqueName];
+    Method general = class_getClassMethod(NSPasteboard.class, @selector(generalPasteboard));
+    IMP replacement = imp_implementationWithBlock(^NSPasteboard *(__unused id receiver) { return board; });
+    IMP original = method_setImplementation(general, replacement);
+    CHECK([NSApp sendAction:@selector(copy:) to:nil from:nil]);
+    imp_removeBlock(method_setImplementation(general, original));
+    CHECK([[board stringForType:NSPasteboardTypeString] isEqual:expected]);
+    [board releaseGlobally];
+    [browser.window makeFirstResponder:browser.webView];
+}
+
+static void CheckOverlap(VeinBrowser *browser, NSString *base, NSString *other) {
+    WKWebView *view = browser.webView;
+    VeinNavigation *nav = [browser featureOfClass:VeinNavigation.class];
+    VeinTabs *tabs = [browser featureOfClass:VeinTabs.class];
+    NSString *page = [base stringByAppendingString:@"/page"];
+    NSString *route = [base stringByAppendingString:@"/page#updated"];
+    NSString *redirect = [base stringByAppendingString:@"/cross"];
+    NSString *final = [other stringByAppendingString:@"/page-final"];
+    CHECK([nav openURL:[NSURL URLWithString:page]]);
+    Wait(^BOOL{ return !view.loading && [browser.addressField.stringValue isEqual:page]; });
+    [view evaluateJavaScript:@"history.pushState({}, '', '/pushed'); history.replaceState({}, '', '/page#updated')"
+           completionHandler:nil];
+    Wait(^BOOL{ return [browser.addressField.stringValue isEqual:route]; });
+    [nav goBack:nil];
+    Wait(^BOOL{ return [browser.addressField.stringValue isEqual:page]; });
+    CheckPage(browser, base, page);
+    [nav goForward:nil];
+    Wait(^BOOL{ return [browser.addressField.stringValue isEqual:route]; });
+    CheckCopy(browser, route);
+
+    // Replace a real, stalled POST with a redirect. Keep the final response
+    // gated until the pending address and the retained document are checked.
+    [view evaluateJavaScript:@"document.forms[0].submit()" completionHandler:nil];
+    Wait(^BOOL{ return Signal(@"submit") && nav.canStop; });
+    CHECK([nav openURL:[NSURL URLWithString:redirect]]);
+    Wait(^BOOL{ return Signal(@"submit.closed") && Signal(@"redirected") && nav.canStop; });
+    CHECK([browser.addressField.stringValue isEqual:redirect]);
+    CheckCopy(browser, redirect);
+    CheckPage(browser, base, route);
+    VeinBookmarks *bookmarks = [browser featureOfClass:VeinBookmarks.class];
+    [bookmarks bookmarkPage:nil];
+    NSButton *save = (NSButton *)Find(browser.window.attachedSheet.contentView, @"Save");
+    CHECK(save.enabled);
+    [save performClick:nil];
+    Wait(^BOOL{ return !browser.window.attachedSheet; });
+    NSArray *rows = [VeinProfile objectForKey:@"bookmarks.items.v1" error:NULL];
+    CHECK(rows.count == 1 && [rows.firstObject[@"url"] isEqual:route]);
+    [browser focusAddress];
+    [browser.addressField.currentEditor insertText:@"unfinished address"];
+    Release(@"commit");
+    Wait(^BOOL{ return !view.loading && [nav.visibleDocumentURL.absoluteString isEqual:final]; });
+    CHECK([browser.addressField.currentEditor.string isEqual:@"unfinished address"]);
+    CheckPage(browser, other, final);
+    [browser.window makeFirstResponder:view];
+    Wait(^BOOL{ return [browser.addressField.stringValue isEqual:final]; });
+    CheckCopy(browser, final);
+
+    // Switch tabs before WebKit delivers the cancellation and new start.
+    NSString *second = [base stringByAppendingString:@"/p-second"];
+    WKWebView *background = [tabs openRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:second]]
+                                   background:YES];
+    Wait(^BOOL{ return !background.loading && [background.URL.absoluteString isEqual:second]; });
+    CHECK([nav openURL:[NSURL URLWithString:[base stringByAppendingString:@"/stop"]]]);
+    Wait(^BOOL{ return Signal(@"stop") && nav.canStop; });
+    NSString *pending = [base stringByAppendingString:@"/pending"];
+    CHECK([nav openURL:[NSURL URLWithString:pending]]);
+    [tabs selectWebView:background];
+    Wait(^BOOL{ return Signal(@"stop.closed") && Signal(@"pending"); });
+    CHECK(browser.webView == background && [browser.addressField.stringValue isEqual:second]);
+    CheckPage(browser, base, second);
+    [tabs selectWebView:view];
+    CHECK(nav.canStop && [browser.addressField.stringValue isEqual:pending]);
+    CheckPage(browser, other, final);
+    [nav stop:nil];
+    Wait(^BOOL{ return Signal(@"pending.closed") && !view.loading &&
+                       [browser.addressField.stringValue isEqual:final]; });
+    CHECK(!view.hidden && !browser.window.attachedSheet);
+
+    NSString *retry = [base stringByAppendingString:@"/page-retry"];
+    CHECK([nav openURL:[NSURL URLWithString:retry]]);
+    Wait(^BOOL{ return Signal(@"offline") && view.hidden && !view.loading &&
+                       [browser.addressField.stringValue isEqual:final]; });
+    CheckPage(browser, other, final);
+    NSTextField *failed = (NSTextField *)Find(view.superview, @"VeinFailureDestination");
+    CHECK([failed.stringValue isEqual:retry]);
+    Release(@"online");
+    [(NSButton *)Find(view.superview, @"Retry") performClick:nil];
+    Wait(^BOOL{ return !view.hidden && !view.loading && [browser.addressField.stringValue isEqual:retry]; });
+    CheckPage(browser, base, retry);
 }
 
 void VeinTest(VeinBrowser *browser) {
@@ -111,5 +244,22 @@ void VeinTest(VeinBrowser *browser) {
     CHECK([view goToBackForwardListItem:drop]);
     Wait(^BOOL{ return Signal(@"dropped") && stillHere(); });
     CHECK([view.title hasPrefix:@"/p10-"]);
+
+    // Some WebKit versions report the interrupted destination from both
+    // getters. Closing the tab must still save the page the user saw.
+    VeinTabs *tabs = [browser featureOfClass:VeinTabs.class];
+    VeinSession *session = [browser featureOfClass:VeinSession.class];
+    Wait(^BOOL{ return view.hidden; });
+    WithHistoryCursor(view.backForwardList, drop, ^{
+        WithReportedValue(view, @selector(URL), drop.URL, ^{
+            [tabs closeWebViewWithoutConfirmation:view];
+        });
+    });
+    CHECK(session.canReopenClosedTab);
+    [session reopenClosedTab:nil];
+    WKWebView *reopened = browser.webView;
+    Wait(^BOOL{ return reopened.hidden || (!reopened.loading && [reopened.title hasPrefix:@"/p10-"]); });
+    CHECK(!reopened.hidden && [reopened.URL.absoluteString isEqual:expected]);
+    CheckOverlap(browser, base, other);
     VeinTestPass(browser);
 }

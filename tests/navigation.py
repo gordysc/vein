@@ -15,6 +15,27 @@ class Pages(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def do_POST(self):
+        self.connection.settimeout(20)
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        with (self.server.signals / "posts").open("a") as log:
+            print(self.path, file=log)
+        if self.path != "/submit":
+            return self.send_error(404)
+        self.stall()
+
+    def stall(self):
+        # Don't send headers. Only the client can end this pending load.
+        name = self.server.signals / self.path[1:]
+        name.touch()
+        self.connection.settimeout(20)
+        try:
+            if self.connection.recv(1):
+                return
+        except ConnectionResetError:
+            pass
+        name.with_suffix(".closed").touch()
+
     def do_GET(self):
         revisit = self.path in self.server.visited
         self.server.visited.add(self.path)
@@ -25,23 +46,25 @@ class Pages(BaseHTTPRequestHandler):
         if self.path == "/drop":
             self.close_connection = True
             return
-        if self.path == "/redirect":
+        if self.path in ("/redirect", "/cross"):
             self.send_response(302)
-            self.send_header("Location", "/b")
+            self.send_header("Location", "/b" if self.path == "/redirect" else self.server.other + "/page-final")
             self.end_headers()
             return
-        if self.path in ("/stop", "/superseded", "/image") or (self.path in ("/once", "/prior") and revisit):
-            # Don't send headers. Only the client can end this pending load.
-            name = self.server.signals / self.path[1:]
-            name.touch()
-            self.connection.settimeout(20)
-            try:
-                if self.connection.recv(1):
+        if self.path == "/page-final":
+            (self.server.signals / "redirected").touch()
+            deadline = time.monotonic() + 15
+            while not (self.server.signals / "commit").exists():
+                if time.monotonic() >= deadline:
                     return
-            except ConnectionResetError:
-                pass
-            name.with_suffix(".closed").touch()
+                time.sleep(0.01)
+        if self.path == "/page-retry" and not (self.server.signals / "online").exists():
+            (self.server.signals / "offline").touch()
+            self.close_connection = True
             return
+        if self.path in ("/stop", "/superseded", "/image", "/pending") or (
+                self.path in ("/once", "/prior") and revisit):
+            return self.stall()
         if self.path not in ("/a", "/b", "/c", "/once", "/oncedrop", "/busy") and not self.path.startswith("/p"):
             self.send_error(404)
             return
@@ -59,6 +82,8 @@ class Pages(BaseHTTPRequestHandler):
                 '<a href="/redirect">Follow link</a>').encode()
         if self.path == "/busy":
             body += b'<img src="/image">'
+        if self.path == "/page":
+            body += b'<form method="post" action="/submit"><input name="sample" value="1"></form>'
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
         self.send_header("Cache-Control", "no-store")
@@ -68,9 +93,10 @@ class Pages(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def origin(directory):
+def origin(directory, other=None):
     with ThreadingHTTPServer(("127.0.0.1", 0), Pages) as server:
         server.back = False
+        server.other = other
         server.signals = Path(directory)
         server.visited = set()
         server.visits = 0
@@ -83,6 +109,10 @@ def origin(directory):
             thread.join()
 
 
-with tempfile.TemporaryDirectory() as directory, origin(directory) as base, origin(directory) as other:
+with tempfile.TemporaryDirectory() as directory, origin(directory) as other, origin(directory, other) as base:
     env = dict(os.environ, VEIN_NAV_URL=base, VEIN_NAV_OTHER=other, VEIN_NAV_SIGNALS=directory)
-    sys.exit(subprocess.call(sys.argv[1:], env=env))
+    result = subprocess.call(sys.argv[1:], env=env)
+    posts = Path(directory) / "posts"
+    if not result and posts.exists() and posts.read_text().splitlines() != ["/submit"]:
+        sys.exit("Expected exactly one form submission")
+    sys.exit(result)
