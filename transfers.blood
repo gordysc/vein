@@ -1,4 +1,4 @@
-namespace vein
+namespace vein.transfers
 
 @export("vein_upload_allowed")
 pub fn upload_allowed(confirmed: bool, multiple: bool, count: u64) -> bool {
@@ -27,6 +27,13 @@ pub fn safe_download_name(bytes: [u8]) -> bool {
 pub fn download_response(status: i64, can_show: bool, disposition: [u8]) -> bool {
     status >= 200 && status < 300 && status != 204 && status != 205
         && (!can_show || std.bytes.cmp(disposition, "attachment") is .Equal)
+}
+
+// Replaying a form or an authenticated URL can have side effects. Retry
+// only a fresh web GET in the same browsing session.
+@export("vein_download_retry")
+pub fn download_retry(method: [u8], has_credentials: bool) -> bool {
+    !has_credentials && std.bytes.cmp(method, "GET") is .Equal
 }
 
 // Mirrors VeinTransferState. Only a fresh attempt may leave the failed state.

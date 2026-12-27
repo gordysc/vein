@@ -1,0 +1,412 @@
+#import "Transfers.h"
+#import "Menus.h"
+#import <sys/stat.h>
+
+extern bool vein_upload_allowed(bool confirmed, bool multiple, uint64_t count);
+extern bool vein_safe_download_name(const char *bytes, size_t length);
+extern bool vein_download_response(int64_t status, bool canShow, const char *disposition, size_t length);
+extern bool vein_download_retry(const char *method, size_t length, bool hasCredentials);
+extern uint8_t vein_transfer_state(uint8_t current, uint8_t requested);
+
+typedef NS_ENUM(uint8_t, VeinTransferState) {
+    VeinDownloading = 1, VeinCancelled, VeinFailed, VeinCompleted
+};
+
+static NSString *Source(NSURL *url) {
+    NSURLComponents *parts = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
+    if (!parts.encodedHost.length) return @"";
+    NSString *port = parts.port ? [@":" stringByAppendingString:parts.port.stringValue] : @"";
+    return [NSString stringWithFormat:@"%@://%@%@", parts.scheme, parts.encodedHost, port];
+}
+
+@interface VeinTransfer : NSObject <WKDownloadDelegate>
+@property(nonatomic, weak) VeinTransfers *owner;
+@property(nonatomic) WKDownload *download;
+@property(nonatomic) WKWebsiteDataStore *store;
+@property(nonatomic) NSURL *retryURL;
+@property(nonatomic) WKWebView *retryView;
+@property(nonatomic) NSString *source;
+@property(nonatomic) NSURL *destination;
+@property(nonatomic) NSURL *stagingDirectory;
+@property(nonatomic) VeinTransferState state;
+@property(nonatomic) NSStackView *row;
+@property(nonatomic) NSTextField *title;
+@property(nonatomic) NSTextField *detail;
+@property(nonatomic) NSButton *button;
+@property(nonatomic) NSTimer *timer;
+- (instancetype)initWithOwner:(VeinTransfers *)owner view:(WKWebView *)view download:(WKDownload *)download;
+- (void)cancel;
+@end
+
+@interface VeinTransfers ()
+@property(nonatomic, weak) VeinBrowser *browser;
+@property(nonatomic, weak) WKWebView *uploadView;
+@property(nonatomic) NSSavePanel *picker;
+@property(nonatomic) NSMutableArray<VeinTransfer *> *items;
+@property(nonatomic) NSStackView *shelf;
+@property(nonatomic) NSStackView *rows;
+@property(nonatomic, copy) dispatch_block_t restoreFocus;
+@end
+
+@implementation VeinTransfers
+VEIN_FEATURE(VeinTransfers)
+
+- (instancetype)initWithBrowser:(VeinBrowser *)browser {
+    if ((self = [super init])) {
+        _browser = browser;
+        _items = [NSMutableArray array];
+        VeinAddMenuItem(VeinMenu(browser, @"View"), @"Show Downloads", @"l",
+                        NSEventModifierFlagOption | NSEventModifierFlagCommand,
+                        self, @selector(showDownloads:));
+    }
+    return self;
+}
+
+- (void)showDownloads:(id)sender {
+    if (!self.shelf) {
+        NSButton *close = [NSButton buttonWithTitle:@"Hide Downloads" target:self action:@selector(hideDownloads:)];
+        NSScrollView *scroll = [NSScrollView new];
+        scroll.hasVerticalScroller = YES;
+        scroll.autohidesScrollers = YES;
+        self.rows = [NSStackView new];
+        self.rows.orientation = NSUserInterfaceLayoutOrientationVertical;
+        self.rows.alignment = NSLayoutAttributeWidth;
+        self.rows.translatesAutoresizingMaskIntoConstraints = NO;
+        scroll.documentView = self.rows;
+        self.shelf = [NSStackView stackViewWithViews:@[scroll, close]];
+        self.shelf.edgeInsets = NSEdgeInsetsMake(6, 10, 6, 10);
+        [self.browser.bottomRows addArrangedSubview:self.shelf];
+        [NSLayoutConstraint activateConstraints:@[
+            [self.shelf.widthAnchor constraintEqualToAnchor:self.browser.bottomRows.widthAnchor],
+            [scroll.heightAnchor constraintEqualToConstant:90],
+            [self.rows.topAnchor constraintEqualToAnchor:scroll.contentView.topAnchor],
+            [self.rows.leadingAnchor constraintEqualToAnchor:scroll.contentView.leadingAnchor],
+            [self.rows.widthAnchor constraintEqualToAnchor:scroll.contentView.widthAnchor],
+        ]];
+        [self.rows addArrangedSubview:[NSTextField labelWithString:@"No downloads in this window"]];
+    }
+    self.shelf.hidden = NO;
+    if (sender) {
+        if (!self.restoreFocus) self.restoreFocus = VeinCaptureFocus(self.browser);
+        NSButton *button = self.items.lastObject.button;
+        if (!button || button.hidden) button = self.shelf.arrangedSubviews.lastObject;
+        [self.browser.window makeFirstResponder:button];
+    }
+}
+
+- (void)hideDownloads:(id)sender {
+    self.shelf.hidden = YES;
+    if (self.restoreFocus) self.restoreFocus();
+    else [self.browser.window makeFirstResponder:self.browser.webView];
+    self.restoreFocus = nil;
+}
+
+- (void)presentPicker:(NSSavePanel *)picker completion:(void (^)(BOOL))completion {
+    self.picker = picker;
+    [picker beginSheetModalForWindow:self.browser.window completionHandler:^(NSModalResponse result) {
+        BOOL confirmed = self.browser && self.picker == picker && result == NSModalResponseOK;
+        if (self.picker == picker) {
+            self.picker = nil;
+            self.uploadView = nil;
+        }
+        completion(confirmed);
+    }];
+}
+
+- (void)webView:(WKWebView *)view runOpenPanelWithParameters:(WKOpenPanelParameters *)parameters
+        initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(NSArray<NSURL *> *))completion {
+    WKSecurityOrigin *origin = frame.securityOrigin;
+    if (view != self.browser.webView || self.picker || self.browser.window.attachedSheet ||
+        !origin.host.length || !([origin.protocol isEqual:@"http"] || [origin.protocol isEqual:@"https"])) {
+        completion(nil);
+        return;
+    }
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    panel.canChooseFiles = YES;
+    panel.canChooseDirectories = NO;
+    panel.allowsMultipleSelection = parameters.allowsMultipleSelection;
+    NSString *port = origin.port ? [NSString stringWithFormat:@":%ld", (long)origin.port] : @"";
+    panel.message = [NSString stringWithFormat:@"Choose files to share with %@://%@%@",
+                     origin.protocol, origin.host, port];
+    self.uploadView = view;
+    [self presentPicker:panel completion:^(BOOL confirmed) {
+        NSArray *urls = confirmed ? panel.URLs : nil;
+        completion(vein_upload_allowed(confirmed, parameters.allowsMultipleSelection, urls.count) ? urls : nil);
+    }];
+}
+
+- (void)chooseDestinationForName:(NSString *)name source:(NSString *)source completion:(void (^)(NSURL *))completion {
+    if (!self.browser || self.picker || self.browser.window.attachedSheet) {
+        completion(nil);
+        return;
+    }
+    NSSavePanel *panel = [NSSavePanel savePanel];
+    panel.message = [NSString stringWithFormat:@"Download from %@", source];
+    panel.nameFieldStringValue = name;
+    panel.extensionHidden = NO;
+    [self presentPicker:panel completion:^(BOOL confirmed) {
+        completion(confirmed ? panel.URL : nil);
+    }];
+}
+
+- (void)confirmReplacement:(NSURL *)destination completion:(void (^)(BOOL))completion {
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = [NSString stringWithFormat:@"Replace “%@”?", destination.lastPathComponent];
+    alert.informativeText = @"A file exists at the destination. Replacing it will discard its contents.";
+    [alert addButtonWithTitle:@"Cancel"];
+    [alert addButtonWithTitle:@"Replace"];
+    [alert beginSheetModalForWindow:self.browser.window completionHandler:^(NSModalResponse result) {
+        completion(result == NSAlertSecondButtonReturn);
+    }];
+}
+
+- (void)willHideWebView:(WKWebView *)view {
+    if (view != self.uploadView) return;
+    NSSavePanel *panel = self.picker;
+    self.picker = nil;
+    self.uploadView = nil;
+    [panel cancel:nil];
+}
+
+- (void)willCloseWebView:(WKWebView *)view {
+    [self willHideWebView:view];
+}
+
+- (void)webView:(WKWebView *)view didCommitNavigation:(WKNavigation *)navigation {
+    [self willHideWebView:view];
+}
+
+- (void)windowWillClose {
+    [self.picker cancel:nil];
+    for (VeinTransfer *item in self.items) [item cancel];
+    [self.items removeAllObjects];
+    [self.shelf removeFromSuperview];
+    self.shelf = nil;
+    self.rows = nil;
+    self.restoreFocus = nil;
+    self.browser = nil;
+}
+
+- (BOOL)webView:(WKWebView *)view shouldDownloadAction:(WKNavigationAction *)action {
+    return action.shouldPerformDownload && [VeinTrust isWebURL:action.request.URL];
+}
+
+- (BOOL)webView:(WKWebView *)view shouldDownloadResponse:(WKNavigationResponse *)navigation {
+    if (![navigation.response isKindOfClass:NSHTTPURLResponse.class] ||
+        ![VeinTrust isWebURL:navigation.response.URL]) return NO;
+    NSHTTPURLResponse *response = (id)navigation.response;
+    NSString *header = [response valueForHTTPHeaderField:@"Content-Disposition"];
+    NSString *kind = [[header componentsSeparatedByString:@";"].firstObject.lowercaseString
+                      stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+    return vein_download_response(response.statusCode, navigation.canShowMIMEType,
+                                  kind.UTF8String, [kind lengthOfBytesUsingEncoding:NSUTF8StringEncoding]);
+}
+
+- (void)addDownload:(WKDownload *)download from:(WKWebView *)view {
+    if (!self.browser) {
+        [download cancel:nil];
+        return;
+    }
+    [self showDownloads:nil];
+    if (!self.items.count) [self.rows.arrangedSubviews.firstObject removeFromSuperview];
+    VeinTransfer *item = [[VeinTransfer alloc] initWithOwner:self view:view download:download];
+    [self.items addObject:item];
+    [self.rows insertArrangedSubview:item.row atIndex:0];
+    [self.rows layoutSubtreeIfNeeded];
+    [item.row scrollRectToVisible:item.row.bounds];
+}
+
+- (void)webView:(WKWebView *)view navigationAction:(WKNavigationAction *)action didBecomeDownload:(WKDownload *)download {
+    [self addDownload:download from:view];
+}
+
+- (void)webView:(WKWebView *)view navigationResponse:(WKNavigationResponse *)response didBecomeDownload:(WKDownload *)download {
+    [self addDownload:download from:view];
+}
+@end
+
+@implementation VeinTransfer
+
+- (instancetype)initWithOwner:(VeinTransfers *)owner view:(WKWebView *)view download:(WKDownload *)download {
+    if ((self = [super init])) {
+        _owner = owner;
+        _store = view.configuration.websiteDataStore;
+        NSURLRequest *request = download.originalRequest;
+        _source = Source(request.URL);
+        // A retry is a new GET. Never resubmit a form, body or captured headers.
+        NSString *method = request.HTTPMethod;
+        if ([VeinTrust isWebURL:request.URL] &&
+            vein_download_retry(method.UTF8String, [method lengthOfBytesUsingEncoding:NSUTF8StringEncoding],
+                                request.URL.user || request.URL.password)) {
+            _retryURL = request.URL;
+        }
+        _title = [NSTextField labelWithString:@""];
+        _detail = [NSTextField labelWithString:_source];
+        _detail.textColor = NSColor.secondaryLabelColor;
+        for (NSTextField *label in @[_title, _detail]) {
+            label.lineBreakMode = NSLineBreakByTruncatingMiddle;
+            [label setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
+                                           forOrientation:NSLayoutConstraintOrientationHorizontal];
+        }
+        NSStackView *labels = [NSStackView stackViewWithViews:@[_title, _detail]];
+        labels.orientation = NSUserInterfaceLayoutOrientationVertical;
+        labels.alignment = NSLayoutAttributeLeading;
+        labels.spacing = 2;
+        _button = [NSButton buttonWithTitle:@"Cancel" target:self action:@selector(performAction:)];
+        _row = [NSStackView stackViewWithViews:@[labels, _button]];
+        _state = VeinDownloading;
+        [self attachDownload:download];
+    }
+    return self;
+}
+
+- (void)updateProgress {
+    NSProgress *progress = self.download.progress;
+    NSString *amount = [NSByteCountFormatter stringFromByteCount:progress.completedUnitCount
+                                                      countStyle:NSByteCountFormatterCountStyleFile];
+    if (progress.totalUnitCount > 0) {
+        amount = [amount stringByAppendingFormat:@" of %@",
+                  [NSByteCountFormatter stringFromByteCount:progress.totalUnitCount
+                                                 countStyle:NSByteCountFormatterCountStyleFile]];
+    }
+    self.title.stringValue = [NSString stringWithFormat:@"%@ — Downloading %@",
+                              self.destination.lastPathComponent ?: @"File", amount];
+}
+
+- (void)attachDownload:(WKDownload *)download {
+    self.download = download;
+    download.delegate = self;
+    [self updateProgress];
+    __weak VeinTransfer *weakSelf = self;
+    self.timer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *timer) {
+        [weakSelf updateProgress];
+    }];
+}
+
+- (void)end:(VeinTransferState)state reason:(NSString *)reason {
+    if (vein_transfer_state(self.state, state) != state || self.state == state) return;
+    self.state = state;
+    [self.timer invalidate];
+    self.download.delegate = nil;
+    self.download = nil;
+    self.retryView = nil;
+    if (self.stagingDirectory) {
+        [NSFileManager.defaultManager removeItemAtURL:self.stagingDirectory error:nil];
+        self.stagingDirectory = nil;
+    }
+    NSString *name = self.destination.lastPathComponent ?: @"File";
+    self.title.stringValue = [NSString stringWithFormat:@"%@ — %@", name, reason];
+    self.title.toolTip = self.title.stringValue;
+    self.button.hidden = state == VeinCancelled || (state == VeinFailed && !self.retryURL);
+    self.button.title = state == VeinCompleted ? @"Show in Finder" : @"Retry";
+    if (state != VeinFailed) {
+        self.store = nil;
+        self.retryURL = nil;
+    }
+}
+
+- (void)cancel {
+    if (self.state != VeinDownloading) return;
+    WKDownload *download = self.download;
+    [self end:VeinCancelled reason:@"Cancelled"];
+    [download cancel:nil];
+}
+
+- (void)performAction:(id)sender {
+    if (self.state == VeinDownloading) {
+        [self cancel];
+    } else if (self.state == VeinCompleted) {
+        [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[self.destination]];
+    } else if (self.state == VeinFailed && self.retryURL) {
+        // A different tab may have a different nonpersistent data store.
+        // Use the original store without retaining the closed tab or its page.
+        WKWebViewConfiguration *config = [WKWebViewConfiguration new];
+        config.websiteDataStore = self.store;
+        self.retryView = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:config];
+        self.state = vein_transfer_state(self.state, VeinDownloading);
+        self.button.title = @"Cancel";
+        self.title.stringValue = @"Retrying…";
+        self.title.toolTip = nil;
+        self.destination = nil;
+        self.detail.stringValue = Source(self.retryURL);
+        self.detail.toolTip = nil;
+        [self.retryView startDownloadUsingRequest:[NSURLRequest requestWithURL:self.retryURL]
+                      completionHandler:^(WKDownload *download) {
+            if (self.state == VeinDownloading) [self attachDownload:download];
+            else [download cancel:nil];
+        }];
+    }
+}
+
+- (void)download:(WKDownload *)download willPerformHTTPRedirection:(NSHTTPURLResponse *)response
+      newRequest:(NSURLRequest *)request decisionHandler:(void (^)(WKDownloadRedirectPolicy))decision {
+    BOOL allow = download == self.download && [VeinTrust isWebURL:request.URL];
+    decision(allow ? WKDownloadRedirectPolicyAllow : WKDownloadRedirectPolicyCancel);
+    if (!allow && download == self.download) [self end:VeinFailed reason:@"Failed — blocked redirect"];
+}
+
+- (void)download:(WKDownload *)download decideDestinationUsingResponse:(NSURLResponse *)response
+        suggestedFilename:(NSString *)name completionHandler:(void (^)(NSURL *))completion {
+    if (download != self.download) {
+        completion(nil);
+        return;
+    }
+    if (![VeinTrust isWebURL:response.URL] || ![response isKindOfClass:NSHTTPURLResponse.class] ||
+        !vein_download_response(((NSHTTPURLResponse *)response).statusCode, false, NULL, 0)) {
+        [self end:VeinFailed reason:@"Failed — invalid download response"];
+        completion(nil);
+        return;
+    }
+    self.source = Source(response.URL);
+    self.detail.stringValue = self.source;
+    if (!vein_safe_download_name(name.UTF8String, [name lengthOfBytesUsingEncoding:NSUTF8StringEncoding])) {
+        name = @"Download";
+    }
+    [self.owner chooseDestinationForName:name source:self.source completion:^(NSURL *url) {
+        if (download != self.download || !url) {
+            if (download == self.download) [self end:VeinCancelled reason:@"Cancelled"];
+            completion(nil);
+            return;
+        }
+        self.destination = url;
+        self.detail.stringValue = [NSString stringWithFormat:@"%@ → %@", self.source, url.path];
+        self.detail.toolTip = self.detail.stringValue;
+        [self updateProgress];
+
+        // WebKit requires a nonexistent path. Stage on this same volume so
+        // publishing is atomic and interrupted downloads leave the old file intact.
+        NSString *folder = [@".vein-" stringByAppendingString:NSUUID.UUID.UUIDString];
+        NSURL *directory = [url.URLByDeletingLastPathComponent URLByAppendingPathComponent:folder isDirectory:YES];
+        if (!url.isFileURL || mkdir(directory.fileSystemRepresentation, 0700) != 0) {
+            [self end:VeinFailed reason:@"Failed — cannot write to folder"];
+            completion(nil);
+            return;
+        }
+        self.stagingDirectory = directory;
+        completion([directory URLByAppendingPathComponent:@"payload" isDirectory:NO]);
+    }];
+}
+
+- (void)download:(WKDownload *)download didFailWithError:(NSError *)error resumeData:(NSData *)data {
+    if (download == self.download) [self end:VeinFailed reason:[@"Failed — " stringByAppendingString:error.localizedDescription]];
+}
+
+- (void)downloadDidFinish:(WKDownload *)download {
+    if (download != self.download) return;
+    NSURL *file = [self.stagingDirectory URLByAppendingPathComponent:@"payload" isDirectory:NO];
+    if (renamex_np(file.fileSystemRepresentation, self.destination.fileSystemRepresentation, RENAME_EXCL) == 0) {
+        [self end:VeinCompleted reason:@"Completed"];
+    } else if (errno == EEXIST) {
+        // The name may have appeared after the save panel closed.
+        [self.owner confirmReplacement:self.destination completion:^(BOOL replace) {
+            if (download != self.download) return;
+            if (!replace) [self end:VeinCancelled reason:@"Cancelled"];
+            else if (rename(file.fileSystemRepresentation, self.destination.fileSystemRepresentation) == 0)
+                [self end:VeinCompleted reason:@"Completed"];
+            else [self end:VeinFailed reason:@"Failed — cannot replace file"];
+        }];
+    } else {
+        [self end:VeinFailed reason:@"Failed — cannot save file"];
+    }
+}
+@end

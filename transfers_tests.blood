@@ -1,4 +1,4 @@
-namespace vein
+namespace vein.transfers
 
 test "an upload requires a confirmed selection respecting the page limit" {
     assert !upload_allowed(false, true, 2)
@@ -39,4 +39,10 @@ test "interruption can retry and late callbacks cannot undo cancellation or comp
     assert transfer_state(stopped, failed_download) == cancelled
     assert transfer_state(stopped, completed_download) == cancelled
     assert transfer_state(completed_download, cancelled) == completed_download
+}
+
+test "a retry cannot submit a form or replay URL credentials" {
+    assert download_retry("GET", false)
+    assert !download_retry("POST", false)
+    assert !download_retry("GET", true)
 }
