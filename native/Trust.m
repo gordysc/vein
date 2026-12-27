@@ -17,21 +17,20 @@ static Disposition policy(NSURL *url, BOOL subframe, BOOL start) {
 
 // Keep the encoded host (including IDNA and IPv6 brackets). Never format
 // the authority from a page title, an unparsed URL or its decoded userinfo.
-static NSString *siteName(NSURL *url) {
+static NSString *origin(NSURL *url) {
     NSURLComponents *parts = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
     BOOL http = [parts.scheme.lowercaseString isEqual:@"http"];
     NSString *port = @"";
     if (parts.port && parts.port.integerValue != (http ? 80 : 443)) {
         port = [@":" stringByAppendingString:parts.port.stringValue];
     }
-    return [NSString stringWithFormat:@"%@://%@%@%@", parts.scheme.lowercaseString,
-            parts.encodedHost, port, http ? @"  ·  Not secure" : @""];
+    return [NSString stringWithFormat:@"%@://%@%@", parts.scheme.lowercaseString, parts.encodedHost, port];
 }
 
 @interface VeinSite : NSObject
 @property NSURL *url;
 @property WKNavigation *navigation;
-@property BOOL blocked;
+@property NSString *warning;
 @property BOOL hasDocument;
 @end
 @implementation VeinSite
@@ -42,6 +41,7 @@ static NSString *siteName(NSURL *url) {
     NSMapTable<WKWebView *, VeinSite *> *_sites;
     NSTextField *_identity;
     NSStackView *_warning;
+    NSTextField *_message;
 }
 VEIN_FEATURE(VeinTrust)
 
@@ -58,10 +58,11 @@ VEIN_FEATURE(VeinTrust)
         _identity.hidden = YES;
         [browser.topRows addArrangedSubview:_identity];
 
-        NSTextField *message = [NSTextField wrappingLabelWithString:
-            @"Connection blocked. Vein couldn’t verify the certificate or establish a secure connection."];
+        _message = [NSTextField wrappingLabelWithString:@""];
+        _message.lineBreakMode = NSLineBreakByCharWrapping;
         NSButton *back = [NSButton buttonWithTitle:@"Go Back" target:self action:@selector(returnToSafety:)];
-        _warning = [NSStackView stackViewWithViews:@[message, back]];
+        _warning = [NSStackView stackViewWithViews:@[_message, back]];
+        _warning.edgeInsets = NSEdgeInsetsMake(6, 12, 6, 12);
         _warning.identifier = @"VeinConnectionBlocked";
         _warning.hidden = YES;
         [browser.topRows addArrangedSubview:_warning];
@@ -83,9 +84,12 @@ VEIN_FEATURE(VeinTrust)
 
 - (void)didShowWebView:(WKWebView *)view {
     VeinSite *site = [_sites objectForKey:view];
-    _identity.stringValue = site.url ? siteName(site.url) : @"";
+    NSString *name = site.url ? origin(site.url) : @"";
+    if ([site.url.scheme.lowercaseString isEqual:@"http"]) name = [name stringByAppendingString:@"  ·  Not secure"];
+    _identity.stringValue = name;
     _identity.hidden = !site.url;
-    _warning.hidden = !site.blocked;
+    _message.stringValue = site.warning ?: @"";
+    _warning.hidden = !site.warning;
 }
 
 - (void)refresh:(WKWebView *)view {
@@ -95,7 +99,7 @@ VEIN_FEATURE(VeinTrust)
 - (void)returnToSafety:(id)sender {
     WKWebView *view = _browser.webView;
     VeinSite *site = [_sites objectForKey:view];
-    site.blocked = NO;
+    site.warning = nil;
     [self refresh:view];
     // A provisional failure leaves the preceding document in place.
     if (!site.hasDocument) [_browser loadStartPage:view];
@@ -193,7 +197,7 @@ VEIN_FEATURE(VeinTrust)
 - (void)webView:(WKWebView *)view didStartProvisionalNavigation:(WKNavigation *)navigation {
     VeinSite *site = [_sites objectForKey:view];
     site.navigation = navigation;
-    site.blocked = NO;
+    site.warning = nil;
     [self refresh:view];
     for (id<VeinNavigationObserver> observer in [self observersFor:_cmd]) {
         [observer webView:view didStartProvisionalNavigation:navigation];
@@ -213,7 +217,7 @@ VEIN_FEATURE(VeinTrust)
     parts.password = nil;
     site.url = [VeinTrust isWebURL:parts.URL] ? parts.URL : nil;
     site.hasDocument = YES;
-    site.blocked = NO;
+    site.warning = nil;
     [self refresh:view];
     for (id<VeinNavigationObserver> observer in [self observersFor:_cmd]) {
         [observer webView:view didCommitNavigation:navigation];
@@ -226,24 +230,31 @@ VEIN_FEATURE(VeinTrust)
     }
 }
 
-- (void)webView:(WKWebView *)view didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+- (void)handleFailure:(NSError *)error inView:(WKWebView *)view navigation:(WKNavigation *)navigation
+          provisional:(BOOL)provisional {
     VeinSite *site = [_sites objectForKey:view];
-    if (site.navigation == navigation && [VeinTrust isCertificateError:error]) {
-        site.blocked = YES;
-        [self refresh:view];
-    }
+    if (site.navigation != navigation || ![VeinTrust isCertificateError:error]) return;
+
+    NSURL *failed = error.userInfo[NSURLErrorFailingURLErrorKey];
+    NSString *target = [VeinTrust isWebURL:failed] ? origin(failed) : @"this site";
+    BOOL serverCertificate = error.code <= NSURLErrorServerCertificateHasBadDate &&
+                             error.code >= NSURLErrorServerCertificateNotYetValid;
+    site.warning = serverCertificate
+        ? [NSString stringWithFormat:@"Connection blocked. Vein couldn’t verify the certificate for %@.", target]
+        : [NSString stringWithFormat:@"Connection blocked. Vein couldn’t establish a secure connection to %@.", target];
+    if (!provisional) site.hasDocument = NO;
+    [self refresh:view];
+}
+
+- (void)webView:(WKWebView *)view didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    [self handleFailure:error inView:view navigation:navigation provisional:YES];
     for (id<VeinNavigationObserver> observer in [self observersFor:_cmd]) {
         [observer webView:view didFailProvisionalNavigation:navigation withError:error];
     }
 }
 
 - (void)webView:(WKWebView *)view didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
-    VeinSite *site = [_sites objectForKey:view];
-    if (site.navigation == navigation && [VeinTrust isCertificateError:error]) {
-        site.blocked = YES;
-        site.hasDocument = NO;
-        [self refresh:view];
-    }
+    [self handleFailure:error inView:view navigation:navigation provisional:NO];
     for (id<VeinNavigationObserver> observer in [self observersFor:_cmd]) {
         [observer webView:view didFailNavigation:navigation withError:error];
     }

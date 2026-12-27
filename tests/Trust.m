@@ -59,6 +59,7 @@ void VeinTest(VeinBrowser *browser) {
     NSURL *final = [NSURL URLWithString:env[@"VEIN_TRUST_FINAL"]];
     CHECK([http.host isEqual:@"127.0.0.1"] && [https.host isEqual:@"127.0.0.1"]);
     CHECK(![http.port isEqual:final.port]);
+    NSString *secureOrigin = [NSString stringWithFormat:@"https://127.0.0.1:%@", https.port];
     __block NSInteger step = 0;
     __block BOOL checked = NO;
     [NSTimer scheduledTimerWithTimeInterval:0.025 repeats:YES block:^(NSTimer *timer) {
@@ -94,7 +95,8 @@ void VeinTest(VeinBrowser *browser) {
             case 2:
                 if (!checked) return;
                 CHECK([view.URL.port isEqual:final.port]);
-                [view loadRequest:[NSURLRequest requestWithURL:https]];
+                [browser.window setContentSize:browser.window.contentMinSize];
+                [view loadRequest:[NSURLRequest requestWithURL:[https URLByAppendingPathComponent:@"private-path"]]];
                 break;
             case 3: {
                 CHECK(![view.title isEqual:@"TLS site"]);
@@ -104,6 +106,10 @@ void VeinTest(VeinBrowser *browser) {
                 CHECK(warning.arrangedSubviews.count == 2);
                 NSTextField *message = (id)warning.arrangedSubviews.firstObject;
                 CHECK([message.stringValue containsString:@"certificate"]);
+                CHECK([message.stringValue containsString:secureOrigin]);
+                CHECK(![message.stringValue containsString:@"private-path"]);
+                [browser.window.contentView layoutSubtreeIfNeeded];
+                CHECK(warning.frame.size.height > 0 && view.frame.size.height > 0);
                 NSButton *back = (id)warning.arrangedSubviews.lastObject;
                 CHECK([back.title isEqual:@"Go Back"]);
                 [back performClick:nil];
@@ -116,8 +122,7 @@ void VeinTest(VeinBrowser *browser) {
             case 4: {
                 if (![view.title isEqual:@"TLS site"]) return;
                 CHECK(issuer.verified && view.serverTrust);
-                NSString *origin = [NSString stringWithFormat:@"https://127.0.0.1:%@", https.port];
-                CHECK([identity.stringValue isEqual:origin]);
+                CHECK([identity.stringValue isEqual:secureOrigin]);
                 CHECK([[trust committedURLForWebView:view] isEqual:https]);
                 view.navigationDelegate = trust;
                 [browser loadStartPage:view];
