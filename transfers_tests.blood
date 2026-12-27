@@ -1,0 +1,42 @@
+namespace vein
+
+test "an upload requires a confirmed selection respecting the page limit" {
+    assert !upload_allowed(false, true, 2)
+    assert !upload_allowed(true, false, 0)
+    assert !upload_allowed(true, false, 2)
+    assert upload_allowed(true, false, 1)
+    assert upload_allowed(true, true, 2)
+}
+
+test "a site can suggest only a visible file name, never a path" {
+    assert safe_download_name("report ①.pdf")
+    assert !safe_download_name("")
+    assert !safe_download_name("..")
+    assert !safe_download_name(".profile")
+    assert !safe_download_name("../outside")
+    assert !safe_download_name("/absolute")
+    assert !safe_download_name("one\\two")
+    assert !safe_download_name("one:two")
+    assert !safe_download_name("note\n.txt")
+    assert !safe_download_name("attachment\u{202e}txt.app")
+}
+
+test "handles attachment and unrenderable responses but not error pages" {
+    assert download_response(200, true, "attachment")
+    assert download_response(200, false, "")
+    assert !download_response(200, true, "inline")
+    assert !download_response(404, false, "attachment")
+    assert !download_response(204, false, "")
+}
+
+test "interruption can retry and late callbacks cannot undo cancellation or completion" {
+    let failed = transfer_state(transferring, failed_download)
+    assert failed == failed_download
+    assert transfer_state(failed, transferring) == transferring
+    assert transfer_state(failed, completed_download) == failed
+    let stopped = transfer_state(transferring, cancelled)
+    assert stopped == cancelled
+    assert transfer_state(stopped, failed_download) == cancelled
+    assert transfer_state(stopped, completed_download) == cancelled
+    assert transfer_state(completed_download, cancelled) == completed_download
+}
