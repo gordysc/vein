@@ -8,7 +8,7 @@ NS_ASSUME_NONNULL_BEGIN
 // didFail, webViewWebContentProcessDidTerminate and both didBecomeDownload
 // callbacks, including cancellations and certificate errors. Other delegate
 // methods (especially authentication and policy decisions) are not forwarded.
-@protocol VeinNavigation <VeinFeature, WKNavigationDelegate>
+@protocol VeinNavigationObserver <VeinFeature, WKNavigationDelegate>
 @optional
 // Only for allowed web actions, including nil targetFrame. YES cancels the
 // original action. Unhandled new windows continue to the WKUIDelegate.
