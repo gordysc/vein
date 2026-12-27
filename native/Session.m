@@ -158,7 +158,7 @@ VEIN_FEATURE(VeinSession)
     NSString *previous = [_committed objectForKey:view];
     if (!previous || [_pending objectForKey:view]) return;
     NSURL *url = view.backForwardList.currentItem.URL;
-    if (!url || [previous isEqual:url.absoluteString]) return;
+    if (![url isEqual:view.URL] || [previous isEqual:url.absoluteString]) return;
     // Keep GET eligibility across a temporarily unsavable history item.
     NSString *text = Destination(url.absoluteString) ? url.absoluteString : @"";
     [_committed setObject:text forKey:view];
@@ -173,8 +173,8 @@ VEIN_FEATURE(VeinSession)
 
 - (void)willCloseWebView:(WKWebView *)view {
     [view removeObserver:self forKeyPath:@"URL"];
-    // Take the last history item even when view.URL is a provisional target.
-    [_pending removeObjectForKey:view];
+    // Back and Forward can move the history cursor before commit. Keep the
+    // pending guard in place until we have captured the closed destination.
     [self refreshDestination:view];
     NSString *text = [_committed objectForKey:view];
     if (!_finished && text.length && view.configuration.websiteDataStore.isPersistent) {
@@ -182,6 +182,7 @@ VEIN_FEATURE(VeinSession)
         if (_closed.count > vein_closed_limit()) [_closed removeObjectAtIndex:0];
     }
     [_committed removeObjectForKey:view];
+    [_pending removeObjectForKey:view];
     [_allowed removeObjectForKey:view];
 }
 
@@ -211,9 +212,12 @@ VEIN_FEATURE(VeinSession)
 - (void)webView:(WKWebView *)view didFailProvisionalNavigation:(WKNavigation *)navigation
        withError:(NSError *)error {
     [_provisional removeObjectForKey:navigation];
-    if ([_pending objectForKey:view] != navigation) return;
-    [_pending removeObjectForKey:view];
-    [self refreshDestination:view];
+    // WebKit resets the history cursor after returning from this callback.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if ([self->_pending objectForKey:view] != navigation) return;
+        [self->_pending removeObjectForKey:view];
+        [self refreshDestination:view];
+    });
 }
 
 - (void)webView:(WKWebView *)view didReceiveServerRedirectForProvisionalNavigation:(WKNavigation *)navigation {

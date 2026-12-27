@@ -12,7 +12,7 @@ from pathlib import Path
 
 class Pages(BaseHTTPRequestHandler):
     requests = []
-    release_image = threading.Event()
+    release = threading.Event()
 
     def log_message(self, *args):
         pass
@@ -23,8 +23,12 @@ class Pages(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.requests.append((self.command, self.path))
+        if self.path == "/history" and self.requests.count(("GET", "/history")) > 1:
+            (self.server.home / "back-pending").touch()
+            self.release.wait(30)
+            return
         if self.path == "/slow-image":
-            self.release_image.wait(30)
+            self.release.wait(30)
             return
         if self.path == "/offline" and self.requests.count(("GET", "/offline")) > 1:
             return
@@ -66,7 +70,7 @@ def exercise(home, origin):
         return plistlib.loads(profile.read_bytes())["records"]
 
     launch("navigations")
-    Pages.release_image.set()
+    Pages.release.set()
     assert ("GET", "/slow-image") in Pages.requests
     assert [method for method, path in Pages.requests if path == "/result303"] == ["GET"]
     assert [method for method, path in Pages.requests if path == "/result307"] == ["POST"]
@@ -116,8 +120,9 @@ with tempfile.TemporaryDirectory() as root, ThreadingHTTPServer(("127.0.0.1", 0)
     thread = threading.Thread(target=server.serve_forever, args=(0.05,))
     thread.start()
     try:
-        exercise(Path(root), f"http://127.0.0.1:{server.server_port}")
+        server.home = Path(root)
+        exercise(server.home, f"http://127.0.0.1:{server.server_port}")
     finally:
-        Pages.release_image.set()
+        Pages.release.set()
         server.shutdown()
         thread.join()

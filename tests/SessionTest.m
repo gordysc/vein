@@ -83,9 +83,43 @@ static BOOL Saved(NSString *path) {
     return [Snapshot()[@"tabs"] containsObject:Request(path).URL.absoluteString];
 }
 
+static void CheckPendingBack(VeinBrowser *browser, VeinTabs *tabs, VeinSession *session) {
+    NSString *home = NSProcessInfo.processInfo.environment[@"VEIN_TEST_HOME"];
+    NSString *pending = [home stringByAppendingPathComponent:@"back-pending"];
+    WKWebView *view = [tabs openRequest:Request(@"/history") background:NO];
+    WAIT(Loaded(view, @"/history"));
+    WKBackForwardListItem *target = view.backForwardList.currentItem;
+    // Evict the target from WebKit's page cache so Back needs a response.
+    for (NSUInteger i = 0; i < 10; i++) {
+        NSString *path = [NSString stringWithFormat:@"/step%lu", i];
+        [view loadRequest:Request(path)];
+        WAIT(Loaded(view, path));
+    }
+    [view loadRequest:Request(@"/current")];
+    WAIT(Loaded(view, @"/current"));
+    [view goToBackForwardListItem:target];
+    WAIT([NSFileManager.defaultManager fileExistsAtPath:pending]);
+    CHECK(view.loading && Saved(@"/current"));
+    [view stopLoading];
+    WAIT(!view.loading);
+    CHECK(Saved(@"/current") && !Saved(@"/history"));
+
+    CHECK([NSFileManager.defaultManager removeItemAtPath:pending error:NULL]);
+    [view goToBackForwardListItem:target];
+    WAIT([NSFileManager.defaultManager fileExistsAtPath:pending]);
+    CHECK(view.loading && Saved(@"/current"));
+    [tabs closeWebViewWithoutConfirmation:view];
+    [session reopenClosedTab:nil];
+    CHECK(Saved(@"/current"));
+    WAIT(Loaded(browser.webView, @"/current"));
+    [tabs closeWebViewWithoutConfirmation:browser.webView];
+    CHECK([session clearRecoveryData:NULL]);
+}
+
 static void CheckNavigations(VeinBrowser *browser, VeinTabs *tabs, VeinSession *session) {
     WKWebView *view = browser.webView;
     WAIT(!view.loading && [browser isStartPage:view.URL]);
+    CheckPendingBack(browser, tabs, session);
     [view loadRequest:Request(@"/302")];
     WAIT(Loaded(view, @"/result302"));
     CHECK(Saved(@"/result302"));
