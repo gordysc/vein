@@ -6,6 +6,10 @@ NS_ASSUME_NONNULL_BEGIN
 @protocol VeinFeature;
 
 @interface VeinBrowser : NSWindowController
+// Main thread. Pass nil for a normal window. VeinPrivate supplies the shared
+// ephemeral store for private windows before any features are constructed.
++ (instancetype)openWindowWithPrivateDataStore:(nullable WKWebsiteDataStore *)store;
+@property(nonatomic, readonly) BOOL privateBrowsing;
 @property(nonatomic, readonly) NSArray<id<VeinFeature>> *features;
 // Nil before the first view is shown and during teardown.
 @property(nonatomic, readonly, nullable) WKWebView *webView;
@@ -47,6 +51,8 @@ NS_ASSUME_NONNULL_BEGIN
 // If returning NSTerminateLater, reply to NSApp once for the entire app.
 - (NSApplicationTerminateReply)applicationShouldTerminate;
 - (void)windowWillClose;
+// After the window has detached and stopped every web view.
+- (void)didCloseAllWebViews;
 @end
 
 // Use inside @implementation. Registration order is unspecified.
