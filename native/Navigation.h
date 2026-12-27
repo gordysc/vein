@@ -2,6 +2,10 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+// The object is the WKWebView receiving a browser navigation command.
+// Same-document traversals may not reach the navigation delegate.
+FOUNDATION_EXPORT NSNotificationName const VeinNavigationRequested;
+
 // Called only on explicit submission of ordinary terms. Return nil if
 // unavailable (the search feature owns provider feedback).
 @protocol VeinSearchProvider <NSObject>

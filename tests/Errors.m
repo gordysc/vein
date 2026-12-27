@@ -46,12 +46,79 @@ static void Fail(WKWebView *view, WKNavigation *navigation, NSURL *url, NSIntege
     [view.navigationDelegate webView:view didFailProvisionalNavigation:navigation withError:error];
 }
 
+#define Wait(...) WaitAt(__LINE__, __VA_ARGS__)
+static void WaitAt(int line, BOOL (^ready)(void)) {
+    NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:5];
+    while (!ready()) {
+        if (limit.timeIntervalSinceNow <= 0) {
+            fprintf(stderr, "Recovery wait timed out at line %d\n", line);
+            exit(1);
+        }
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+    }
+}
+
+static void CheckHistory(VeinBrowser *browser, NSURL *base) {
+    WKWebView *view = browser.webView;
+    NSURL *drop = [base URLByAppendingPathComponent:@"drop"];
+    Wait(^BOOL{ return !view.loading; });
+    Submit(browser, [base URLByAppendingPathComponent:@"push"]);
+    Wait(^BOOL{ return view.loading && [view.URL.path isEqual:@"/pushed"]; });
+    [view evaluateJavaScript:@"fetch('/release-image')" completionHandler:nil];
+    Wait(^BOOL{ return !view.loading; });
+    WKBackForwardListItem *pushed = view.backForwardList.currentItem;
+    Submit(browser, drop);
+    Wait(^BOOL{ return Panel(view) != nil; });
+    Click(view, @"Back");
+    Check(!Panel(view) && view.backForwardList.currentItem == pushed);
+
+    // Run script in the retained document, just as a timer can after a failure.
+    Submit(browser, drop);
+    Wait(^BOOL{ return Panel(view) != nil; });
+    NSView *panel = Panel(view);
+    for (NSString *method in @[@"replaceState", @"pushState"]) {
+        NSString *script = [NSString stringWithFormat:@"history.%@({}, '', '#%@')", method, method];
+        [view evaluateJavaScript:script completionHandler:nil];
+        Wait(^BOOL{ return [view.URL.fragment isEqual:method]; });
+        Check(view.hidden && Panel(view) == panel);
+    }
+    Click(view, @"Back");
+    Check(!view.hidden && !Panel(view) && [view.URL.fragment isEqual:@"pushState"]);
+}
+
+static void CheckRedirects(VeinBrowser *browser, NSURL *base) {
+    WKWebView *view = browser.webView;
+    for (NSString *status in @[@"303", @"307"]) {
+        Submit(browser, [base URLByAppendingPathComponent:@"form"]);
+        Wait(^BOOL{ return !view.loading && [view.title isEqual:@"Form"]; });
+        NSString *script = [NSString stringWithFormat:
+            @"document.forms[0].action='/%@'; document.forms[0].submit()", status];
+        [view evaluateJavaScript:script completionHandler:nil];
+        BOOL get = [status isEqual:@"303"];
+        Wait(^BOOL{ return !view.loading && [view.title isEqual:get ? @"Redirected GET" : @"Retained POST"]; });
+        [view.navigationDelegate webViewWebContentProcessDidTerminate:view];
+        Click(view, @"Retry");
+        Wait(^BOOL{ return browser.window.attachedSheet || !Panel(view); });
+        if (get) {
+            Check(!browser.window.attachedSheet);
+            Wait(^BOOL{ return !view.loading && [view.title isEqual:@"Redirected GET"]; });
+        } else {
+            NSButton *cancel = (NSButton *)Find(browser.window.attachedSheet.contentView, @"Cancel");
+            Check(cancel.enabled);
+            [cancel performClick:nil];
+            Wait(^BOOL{ return !browser.window.attachedSheet; });
+        }
+    }
+}
+
 void VeinTest(VeinBrowser *browser) {
     WKWebView *view = browser.webView;
     VeinNavigation *controls = [browser featureOfClass:NSClassFromString(@"VeinNavigation")];
     NSURL *base = [NSURL URLWithString:NSProcessInfo.processInfo.environment[@"VEIN_ERRORS_URL"]];
     NSURL *other = [NSURL URLWithString:NSProcessInfo.processInfo.environment[@"VEIN_ERRORS_OTHER"]];
     Check(controls && [base.host isEqual:@"127.0.0.1"] && [other.host isEqual:@"127.0.0.1"]);
+    CheckHistory(browser, base);
+    CheckRedirects(browser, base);
     NSURL *target = [NSURL URLWithString:@"recover?q=%3Cscript%3E&b=2" relativeToURL:base].absoluteURL;
     __block WKNavigation *first;
     __block WKBackForwardListItem *original;
@@ -77,8 +144,9 @@ void VeinTest(VeinBrowser *browser) {
             Fail(view, first, target, NSURLErrorServerCertificateUntrusted);
             Check(!Panel(view) && !view.hidden);
             [browser focusAddress];
-            NSText *editor = browser.addressField.currentEditor;
-            editor.string = @"still typing";
+            NSTextView *editor = (NSTextView *)browser.addressField.currentEditor;
+            [editor selectAll:nil];
+            [editor insertText:@"still typing" replacementRange:editor.selectedRange];
             Fail(view, first, target, NSURLErrorCannotFindHost);
             Check(Find(Panel(view), @"Server not found"));
             Click(view, @"Back");

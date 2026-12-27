@@ -29,7 +29,6 @@ static void *FailureURLContext = &FailureURLContext;
 @property(nonatomic) BOOL history;
 @property(nonatomic) VeinRecoveryDocument *previous;
 @property(nonatomic) WKBackForwardListItem *selected;
-@property(nonatomic) NSURL *selectedURL;
 @property(nonatomic) RetryAction retry;
 @property(nonatomic) BOOL offerBack;
 @end
@@ -58,8 +57,15 @@ VEIN_FEATURE(VeinErrors)
 }
 
 - (void)configureWebView:(WKWebView *)view {
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(navigationRequested:)
+                                               name:VeinNavigationRequested object:view];
     [view addObserver:self forKeyPath:@"URL" options:0 context:FailureURLContext];
     [view addObserver:self forKeyPath:@"loading" options:0 context:FailureURLContext];
+}
+
+- (void)navigationRequested:(NSNotification *)notification {
+    WKWebView *view = notification.object;
+    if ([self.loads objectForKey:view].title) [self clear:view];
 }
 
 - (void)webView:(WKWebView *)view willAllowNavigationAction:(WKNavigationAction *)action {
@@ -83,7 +89,12 @@ VEIN_FEATURE(VeinErrors)
 
 - (void)webView:(WKWebView *)view didReceiveServerRedirectForProvisionalNavigation:(WKNavigation *)navigation {
     VeinLoad *load = [self.loads objectForKey:view];
-    if (load.navigation == navigation) load.destination = view.URL ?: load.destination;
+    if (!load || load.title || load.navigation != navigation) return;
+    // A 303 may turn a POST into GET. A 307 or 308 preserves the method.
+    VeinLoad *redirect = [self.pending objectForKey:view];
+    if (redirect) load.nonGET = redirect.nonGET;
+    load.destination = redirect.destination ?: view.URL ?: load.destination;
+    [self.pending removeObjectForKey:view];
 }
 
 - (void)webView:(WKWebView *)view didCommitNavigation:(WKNavigation *)navigation {
@@ -163,7 +174,6 @@ VEIN_FEATURE(VeinErrors)
     load.title = @(title);
     load.advice = @(vein_failure_text(code, renderer, true));
     load.selected = view.backForwardList.currentItem;
-    load.selectedURL = load.selected.URL;
     BOOL moved = load.history && load.selected && load.selected != load.previous.item;
     load.retry = vein_retry_action(!load.nonGET, provisional, moved);
     load.offerBack = vein_offer_back(!load.nonGET, provisional, load.previous.live);
@@ -177,17 +187,16 @@ VEIN_FEATURE(VeinErrors)
         [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
         return;
     }
-    // Fragment and History API transitions can skip didStartProvisional.
-    // Wait for history to settle and ignore WebKit rolling back a failed URL.
+    // Follow the retained document, even if didFinish clears the load before
+    // this runs. Page scripts changing history must never dismiss our panel.
     WKWebView *view = object;
     VeinLoad *load = [self.loads objectForKey:view];
     VeinRecoveryDocument *document = [self.documents objectForKey:view];
     dispatch_async(dispatch_get_main_queue(), ^{
         WKBackForwardListItem *item = view.backForwardList.currentItem;
         if (!document.live || [self.documents objectForKey:view] != document) return;
-        if ([self.loads objectForKey:view] != load || view.loading || ![item.URL isEqual:view.URL]) return;
-        if (load.title && item == load.selected && [item.URL isEqual:load.selectedURL]) return;
-        if (load.title) [self clear:view];
+        VeinLoad *current = [self.loads objectForKey:view];
+        if ((current && current != load) || view.loading || ![item.URL isEqual:view.URL]) return;
         document.item = item;
     });
 }
@@ -263,6 +272,7 @@ VEIN_FEATURE(VeinErrors)
 }
 
 - (void)willCloseWebView:(WKWebView *)view {
+    [NSNotificationCenter.defaultCenter removeObserver:self name:VeinNavigationRequested object:view];
     [view removeObserver:self forKeyPath:@"URL" context:FailureURLContext];
     [view removeObserver:self forKeyPath:@"loading" context:FailureURLContext];
     [self.documents removeObjectForKey:view];

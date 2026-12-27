@@ -16,6 +16,14 @@ class Handler(BaseHTTPRequestHandler):
     submissions = 0
 
     def do_POST(self):
+        if self.path in ("/303", "/307"):
+            self.send_response(int(self.path[1:]))
+            self.send_header("Location", "/result" + self.path)
+            self.end_headers()
+            return
+        if self.path == "/result/307":
+            self.respond(200, "text/html", b"<!doctype html><title>Retained POST</title>")
+            return
         if self.path == "/success":
             Handler.submissions += 1
             self.respond(200, "text/html", b"<!doctype html><title>Submitted</title>")
@@ -26,6 +34,14 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split("?")[0]
         if path == "/stall":
             done.wait(30)
+            return
+        if path == "/slow-image":
+            release_image.wait(10)
+            self.respond(200, "image/svg+xml", b'<svg xmlns="http://www.w3.org/2000/svg"/>')
+            return
+        if path == "/release-image":
+            release_image.set()
+            self.respond(204, "text/plain", b"")
             return
         if path == "/drop" or (path in ("/h2", "/h8") and offline.exists()):
             self.close_connection = True
@@ -52,6 +68,11 @@ class Handler(BaseHTTPRequestHandler):
             body += b'<form method="post" action="/success"><input name="a" value="1"></form>'
         if path == "/form":
             body = b'<!doctype html><title>Form</title><form method="post" action="/submit"><input name="a" value="1"></form>'
+        if path == "/push":
+            body = (b'<!doctype html><img src="/slow-image">'
+                    b"<script>history.pushState({}, '', '/pushed')</script>")
+        if path == "/result/303":
+            body = b"<!doctype html><title>Redirected GET</title>"
         self.respond(status, "text/html; charset=utf-8", body)
 
     def respond(self, status, mime, body):
@@ -64,6 +85,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 done = threading.Event()
+release_image = threading.Event()
 with tempfile.TemporaryDirectory() as work, serve(Handler) as url, serve(Handler) as other:
     offline = Path(work) / "offline"
     try:
@@ -74,3 +96,4 @@ with tempfile.TemporaryDirectory() as work, serve(Handler) as url, serve(Handler
         sys.exit(result)
     finally:
         done.set()
+        release_image.set()

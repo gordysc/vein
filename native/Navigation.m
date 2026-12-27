@@ -1,6 +1,12 @@
 #import "Navigation.h"
 #import "Trust.h"
 
+NSNotificationName const VeinNavigationRequested = @"VeinNavigationRequested";
+
+static void NavigationRequested(WKWebView *view) {
+    [NSNotificationCenter.defaultCenter postNotificationName:VeinNavigationRequested object:view];
+}
+
 typedef NS_ENUM(uint8_t, AddressKind) {
     Rejected, ExplicitURL, BareHost, SearchTerms
 };
@@ -140,6 +146,7 @@ VEIN_FEATURE(VeinNavigation)
     WKWebView *view = self.browser.webView;
     WKNavigation *request = [view loadRequest:[NSURLRequest requestWithURL:url]];
     if (!request) return NO;
+    NavigationRequested(view);
     VeinAddress *address = [self.addresses objectForKey:view];
     address.request = request;
     address.showingRequest = YES;
@@ -165,9 +172,18 @@ VEIN_FEATURE(VeinNavigation)
 - (BOOL)canReload { return self.controls.reload; }
 - (BOOL)canStop { return self.controls.stop; }
 
-- (void)goBack:(id)sender { if (self.canGoBack) [self.browser.webView goBack]; }
-- (void)goForward:(id)sender { if (self.canGoForward) [self.browser.webView goForward]; }
-- (void)reload:(id)sender { if (self.canReload) [self.browser.webView reload]; }
+- (void)goBack:(id)sender {
+    WKWebView *view = self.browser.webView;
+    if (self.canGoBack && [view goBack]) NavigationRequested(view);
+}
+- (void)goForward:(id)sender {
+    WKWebView *view = self.browser.webView;
+    if (self.canGoForward && [view goForward]) NavigationRequested(view);
+}
+- (void)reload:(id)sender {
+    WKWebView *view = self.browser.webView;
+    if (self.canReload && [view reload]) NavigationRequested(view);
+}
 - (void)stop:(id)sender {
     if (!self.canStop) return;
     WKWebView *view = self.browser.webView;
