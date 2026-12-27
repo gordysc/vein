@@ -74,10 +74,19 @@ VEIN_FEATURE(VeinAddressMatches)
 }
 
 - (void)dismiss {
+    if (!self.list) return;
+    [NSNotificationCenter.defaultCenter removeObserver:self name:NSTextStorageDidProcessEditingNotification object:nil];
     [self.list removeFromSuperview];
     self.list = nil;
     self.selected = nil;
     self.query = nil;
+}
+
+// An input method can replace characters without notifying the control
+// until it commits. Remove stale rows before waiting for the next edit.
+- (void)storageChanged:(NSNotification *)note {
+    NSTextStorage *storage = note.object;
+    if (storage.editedMask & NSTextStorageEditedCharacters) [self dismiss];
 }
 
 - (void)endEditing:(NSNotification *)note { [self dismiss]; }
@@ -139,6 +148,8 @@ VEIN_FEATURE(VeinAddressMatches)
     }
     if (!rows.count) return;
 
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(storageChanged:)
+        name:NSTextStorageDidProcessEditingNotification object:editor.textStorage];
     self.query = editor.string;
     VeinMatchList *list = [VeinMatchList stackViewWithViews:rows];
     self.list = list;

@@ -1,5 +1,6 @@
 #import "TestApp.h"
 #import "Bookmarks.h"
+#import "BookmarkCollection.h"
 #import "History.h"
 #import "Private.h"
 #import "Profile.h"
@@ -94,11 +95,13 @@ static void CheckEditing(VeinBrowser *browser) {
     CHECK(Rows(browser).count == 1 && [Rows(browser).firstObject.accessibilityLabel containsString:@"/0"]);
     [editor doCommandBySelector:@selector(moveDown:)];
     [editor setMarkedText:@"cafe" selectedRange:NSMakeRange(4, 0) replacementRange:NSMakeRange(0, editor.string.length)];
-    CHECK(editor.hasMarkedText && !Rows(browser).count);
+    CHECK(editor.hasMarkedText);
+    CHECK(!Rows(browser).count);
     id<NSTextFieldDelegate> delegate = browser.addressField.delegate;
     CHECK(![delegate control:browser.addressField textView:editor doCommandBySelector:@selector(insertNewline:)]);
     [editor insertText:@"cafe" replacementRange:editor.markedRange];
-    CHECK(!editor.hasMarkedText && Rows(browser).count == 1);
+    CHECK(!editor.hasMarkedText);
+    CHECK(Rows(browser).count == 1);
     CHECK(!requests.count);
 
     CHECK([VeinSearch setProviderIdentifier:@"off" error:NULL]);
@@ -120,6 +123,24 @@ static void CheckEditing(VeinBrowser *browser) {
     CHECK(requests.count == 3 && [requests.lastObject isEqual:@"https://duckduckgo.com/?q=page"]);
     [Edit(browser, @"http://127.0.0.1/page") doCommandBySelector:@selector(insertNewline:)];
     CHECK(requests.count == 4 && [requests.lastObject isEqual:@"http://127.0.0.1/page"]);
+}
+
+static void CheckFolders(VeinBrowser *browser) {
+    NSTextView *editor = Edit(browser, @"extra");
+    CHECK(Rows(browser).count == 1);
+    [editor doCommandBySelector:@selector(moveDown:)];
+    NSArray *before = VeinReadBookmarks();
+    NSMutableArray *moved = [before mutableCopy];
+    [moved addObject:@{@"id": @"folder", @"parent": @"", @"title": @"Extra folder"}];
+    NSMutableDictionary *page = [moved[1] mutableCopy];
+    page[@"parent"] = @"folder";
+    page[@"title"] = @"Moved page";
+    moved[1] = page;
+    CHECK(VeinWriteBookmarks(before, moved, NULL));
+    CHECK(Rows(browser).count == 1 && [Rows(browser).firstObject.accessibilityLabel containsString:@"Moved page"]);
+    CHECK(Rows(browser).firstObject.state && [editor.string isEqual:@"extra"]);
+    CHECK(VeinWriteBookmarks(moved, before, NULL));
+    CHECK(Rows(browser).count == 1 && [Rows(browser).firstObject.accessibilityLabel containsString:@"Saved page"]);
 }
 
 static void CheckChanges(VeinBrowser *browser, VeinBrowser *other) {
@@ -195,6 +216,7 @@ void VeinTest(VeinBrowser *browser) {
 
     [browser.window makeKeyAndOrderFront:nil];
     CheckEditing(browser);
+    CheckFolders(browser);
     CheckChanges(browser, other);
     [other.window close];
     VeinTestPass(browser);
