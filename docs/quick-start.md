@@ -29,8 +29,9 @@ uses the Mac's own WebKit and needs no developer tools or Blood installation.
 
 ## Open a page
 
-Press **Command-L** to focus the address field. Enter `https://example.org`
-and press **Return**. Look for the heading “Example Domain” and check
+Choose **File → Open Location…** (**Command-L**) to focus the address field.
+Enter `https://example.org` and press **Return**.
+Look for the heading “Example Domain” and check
 the address before following a link. A bare domain such as `example.org`
 uses HTTPS. The address field accepts HTTP and HTTPS web addresses. Enter
 `http://` explicitly if the site requires an unencrypted connection.
@@ -42,15 +43,33 @@ you're using a private window.
 
 ## Browsing and shortcuts
 
-| To do this | In Vein |
+| Command | Shortcut |
 | --- | --- |
-| Return to a page or move ahead | Use **Back** or **Forward** in the current tab. |
-| Refresh a page or cancel a load | Choose **Reload** or **Stop**. |
-| Keep several pages open | Open a new tab or Command-click a link to open it in the background. Select a tab to switch pages. |
-| Find words on this page | Open **Find**, enter text and move between matches. **Escape** closes Find. |
-| Read larger text | Adjust the page zoom in the active tab. Reset it to 100% to return to the original size. |
-| Edit text | Click the address field or a form field. Use **Command-A** to select all, **Command-X** to cut, **Command-C** to copy and **Command-V** to paste. |
-| Use a link without leaving the page | Control-click the link to copy its address or open it in another tab. |
+| File → Open Location… | Command-L |
+| View → Move Focus Between Page and Address Bar | F6 |
+| History → Back / Forward | `Command-[` / `Command-]` |
+| View → Reload Page / Stop Loading | Command-R / Command-Period |
+| File → New Tab / Close Tab | Command-T / Command-W |
+| Window → Show Next Tab / Show Previous Tab | Control-Tab / Control-Shift-Tab |
+| Window → Tabs / Show Last Tab | Command-1 through Command-8 / Command-9 |
+| File → Close Window | Command-Shift-W |
+| Edit → Select All / Cut / Copy / Paste | Command-A / Command-X / Command-C / Command-V |
+| Edit → Undo / Redo | Command-Z / Command-Shift-Z |
+
+### Tabs and links
+
+Command-click a link to open it in a background tab. Control-click a link
+for **Copy Link** or **Open Link in New Tab**. Each tab has its own
+**Back** and **Forward** history.
+
+Drag a tab to reorder it, or Control-click it and choose **Move Tab Left**
+or **Move Tab Right**. Closing the last tab opens a fresh start page.
+Use **Close Window** to close the whole window.
+
+### Find and zoom
+
+Open **Find**, enter text and move between matches. **Escape** closes Find.
+Zoom changes only the current tab. Reset to 100% for the original size.
 
 ### Search the web
 
