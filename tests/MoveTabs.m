@@ -60,6 +60,36 @@ static NSMenu *Destinations(NSMenu *menu) {
     return list;
 }
 
+static NSString *Marker(NSString *name) {
+    NSString *home = NSProcessInfo.processInfo.environment[@"VEIN_TEST_HOME"];
+    return [home stringByAppendingPathComponent:name];
+}
+
+static id Control(NSView *view, NSString *identifier) {
+    if ([view.identifier isEqual:identifier] ||
+        ([view isKindOfClass:NSButton.class] && [[(NSButton *)view title] isEqual:identifier])) return view;
+    for (NSView *child in view.subviews) {
+        id match = Control(child, identifier);
+        if (match) return match;
+    }
+    return nil;
+}
+
+static void CheckRetry(VeinBrowser *browser) {
+    VeinTabs *tabs = Tabs(browser);
+    WKWebView *failed = [tabs openRequest:Request(@"retry") background:NO];
+    WAIT(failed.hidden && Control(failed.superview, @"Retry"));
+    CHECK([tabs moveWebView:failed toBrowser:nil]);
+    VeinBrowser *target = (id)failed.window.windowController;
+    NSButton *retry = Control(failed.superview, @"Retry");
+    CHECK(target && target != browser && failed.hidden && retry.window == target.window);
+    CHECK(!Control(browser.window.contentView, @"VeinFailure"));
+    CHECK([NSFileManager.defaultManager createFileAtPath:Marker(@"retry") contents:nil attributes:nil]);
+    [retry performClick:nil];
+    WAIT(!failed.loading && !failed.hidden && [failed.title isEqual:@"/retry"]);
+    [target.window close];
+}
+
 static void Edit(WKWebView *view) {
     [view.window makeFirstResponder:view];
     Evaluate(view, @"entry.focus()");
@@ -132,7 +162,8 @@ static void CheckBackground(VeinBrowser *source, VeinBrowser *target) {
     // A popup and its opener can share the same script message controller.
     WKWebView *background = [tabs openWithConfiguration:first.configuration background:YES];
     [background loadRequest:Request(@"other")];
-    WAIT(!background.loading && [background.title isEqual:@"/other"]);
+    WAIT([NSFileManager.defaultManager fileExistsAtPath:Marker(@"pending")]);
+    CHECK(background.loading);
     VeinBrowser *private = [VeinPrivate openWindow];
     CHECK(![TabMenu(private, private.webView) itemWithTitle:@"Move Tab to Window"]);
     CHECK(![tabs moveWebView:background toBrowser:private]);
@@ -154,7 +185,7 @@ static void CheckBackground(VeinBrowser *source, VeinBrowser *target) {
     CHECK(![tabs moveWebView:background toBrowser:target]);
     [target.window endSheet:sheet];
     WAIT(!target.window.attachedSheet);
-    Activate(source);
+    Activate(target);
     list = Destinations(menu);
     CHECK(list.numberOfItems == 1 && list.itemArray.firstObject.enabled);
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
@@ -170,6 +201,9 @@ static void CheckBackground(VeinBrowser *source, VeinBrowser *target) {
     CHECK(target.webView == background && background.window == target.window);
     CHECK(target.window.firstResponder == background && Tabs(target).webViews.count == 2);
     CHECK(![(VeinSession *)[target featureOfClass:VeinSession.class] canReopenClosedTab]);
+    CHECK(background.loading);
+    Evaluate(first, @"fetch('/release'); void 0");
+    WAIT(!background.loading && [background.title isEqual:@"/other"]);
     Edit(background);
     CheckPrompt(target, background);
     Activate(source);
@@ -220,6 +254,9 @@ void VeinTest(VeinBrowser *browser) {
     CHECK(editor.UIDelegate == [other featureOfClass:NSClassFromString(@"VeinContexts")]);
     VeinTrust *trust = [other featureOfClass:VeinTrust.class];
     CHECK([[trust committedURLForWebView:editor] isEqual:editor.URL]);
+    NSTextField *site = Control(other.topRows, @"VeinOrigin");
+    CHECK(site && !site.hidden && [site.stringValue containsString:editor.URL.host]);
+    CHECK([Control(browser.topRows, @"VeinOrigin") isHidden]);
     CHECK([[NSApp.windowsMenu itemWithTitle:@"Tabs"].submenu numberOfItems] == 1);
     CheckPrompt(other, editor);
     CheckBackground(browser, other);
@@ -228,6 +265,7 @@ void VeinTest(VeinBrowser *browser) {
     Activate(browser);
     [Destinations(NSApp.windowsMenu) performActionForItemAtIndex:0];
     CHECK(other.webView == editor && [browser.webView.title isEqual:@"/source"]);
+    CheckRetry(browser);
     Activate(other);
     CHECK([VeinSession setRestoreOnStartup:YES error:NULL]);
     VeinTestMarkPassed();

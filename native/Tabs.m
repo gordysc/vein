@@ -58,7 +58,7 @@ static const CGFloat tabHeight = 30;
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     VeinBrowser *source = _tabs.browser;
-    if (source.window.miniaturized || (NSApp.keyWindow && NSApp.keyWindow != source.window) ||
+    if (source.window.miniaturized || (!_view && NSApp.keyWindow && NSApp.keyWindow != source.window) ||
         ![source canTransferWebView:_view ?: source.webView]) return NO;
     if (item.action == @selector(moveToNewWindow:)) return YES;
     VeinBrowser *target = ((VeinWindowItem *)item).destination;
@@ -375,7 +375,7 @@ VEIN_FEATURE(VeinTabs)
         if (![destination canTransferWebView:destination.webView]) return NO;
         if (destination.window.miniaturized) [destination.window deminiaturize:nil];
         if (![VeinBrowser.regularWindows containsObject:destination]) return NO;
-        [destination.window makeKeyAndOrderFront:nil];
+        [destination showWindow:nil];
     }
     // Bringing a window forward can synchronously close it or change
     // either selection. Recheck ownership before detaching anything.

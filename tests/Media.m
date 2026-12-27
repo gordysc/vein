@@ -276,5 +276,27 @@ void VeinTest(VeinBrowser *browser) {
     restored(view, browser);
     check(browser.webView == other && !view.window, @"restore surviving tab");
     until(@"stop audio on close", ^BOOL{ return evaluate(view, @"sound.paused"); });
+    stage = "close window during full-screen exit";
+    // Retain only the view while WebKit completes a delayed exit. Its
+    // script message handler no longer keeps the window features alive.
+    __weak id observer;
+    responsive = NO;
+    @autoreleasepool {
+        VeinBrowser *closing = [VeinBrowser openRegularWindow];
+        check([tabs moveWebView:other toBrowser:closing], @"move last player");
+        observer = [closing featureOfClass:NSClassFromString(@"VeinMedia")];
+        enter(other);
+        [other evaluateJavaScript:@"{const end = performance.now() + 1500; while (performance.now() < end) {}}"
+                completionHandler:^(__unused id result, NSError *error) {
+            check(!error, @"window close script finished");
+            responsive = YES;
+        }];
+        [closing.window close];
+        check(!closing.webView && !responsive, @"close during a blocked transition");
+    }
+    check(observer != nil, @"keep the full-screen observer through teardown");
+    until(@"closed window exits full screen", ^BOOL{
+        return responsive && other.fullscreenState == WKFullscreenStateNotInFullscreen && !other.window;
+    });
     VeinTestPass(browser);
 }

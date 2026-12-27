@@ -4,17 +4,27 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 from collections import Counter
 from http.server import BaseHTTPRequestHandler
+from pathlib import Path
 
 from fixtures.serve import serve
 
 
 class Pages(BaseHTTPRequestHandler):
     requests = Counter()
+    release = threading.Event()
 
     def do_GET(self):
         self.requests[self.path] += 1
+        if self.path == "/other":
+            (Path(home) / "pending").touch()
+            self.release.wait(25)
+        elif self.path == "/release":
+            self.release.set()
+        elif self.path == "/retry" and not (Path(home) / "retry").exists():
+            return
         body = (f"<!doctype html><title>{self.path}</title>"
                 '<body style="height:4000px"><form><input id="entry"></form>').encode()
         self.send_response(200)

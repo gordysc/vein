@@ -1,6 +1,9 @@
 #import "Tabs.h"
 #import "Editing.h"
 #import "Trust.h"
+#import <objc/runtime.h>
+
+static char ClosingObserver;
 
 extern uint8_t vein_media_audio(bool muted, bool audible, bool toggle);
 extern uint8_t vein_media_presentation(bool presenting, bool selected, bool webSite, bool dismiss);
@@ -270,6 +273,8 @@ VEIN_FEATURE(VeinMedia)
             [container addSubview:view positioned:NSWindowBelow relativeTo:nil];
         }
     });
+    // The dispatched cleanup now retains us through the last callback.
+    objc_setAssociatedObject(view, &ClosingObserver, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 - (void)webView:(WKWebView *)view didStartProvisionalNavigation:(WKNavigation *)navigation {
@@ -299,6 +304,9 @@ VEIN_FEATURE(VeinMedia)
     if (view.fullscreenState == WKFullscreenStateNotInFullscreen) {
         [view removeObserver:self forKeyPath:@"fullscreenState"];
     } else {
+        // A window can go away before WebKit finishes exiting. Keep the
+        // observer alive with this view until the last state notification.
+        objc_setAssociatedObject(view, &ClosingObserver, self, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [tab.presentation orderOut:nil];
     }
     [view setAllMediaPlaybackSuspended:YES completionHandler:nil];
