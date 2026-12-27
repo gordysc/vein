@@ -1,0 +1,73 @@
+namespace vein.navigation
+
+// Classify once, before Foundation parses the URL. A parse or load failure
+// must never turn a URL into a query. Input is trimmed UTF-8.
+// 0 = reject, 1 = explicit HTTP(S), 2 = bare host, 3 = search terms.
+@export("vein_address_kind")
+pub fn address_kind(input: [u8]) -> u8 {
+    if input.len() == 0 { return 0 }
+    for byte in input {
+        if byte < 32 || byte == 127 { return 0 }
+    }
+    if (input.len() >= 7 && input.eq_ignore_ascii_case(0, 7, "http://")) ||
+       (input.len() >= 8 && input.eq_ignore_ascii_case(0, 8, "https://")) {
+        return 1
+    }
+
+    // Only inspect the authority. Colons in paths and queries are data.
+    let end: u64 = 0
+    while end < input.len() {
+        let c = input[end]
+        if c == '/' || c == '?' || c == '#' || c == ' ' { break }
+        if c == '@' || c == '\\' { return 0 }
+        end += 1
+    }
+    if end == 0 || input[0] == '.' || input.starts_with("~/") { return 0 }
+    let authority = input[..end]
+    if authority[0] == '[' { return 2 }
+    let colon = authority.find_byte(0, end, ':')
+    let host = authority[..colon]
+    let local = host.eq_ignore_ascii_case(0, host.len(), "localhost")
+    let dotted = host.count_byte('.') > 0
+    if colon < end {
+        // Avoid interpreting an opaque scheme such as tel:123 as a host.
+        if !local && !dotted { return 0 }
+        if colon + 1 == end { return 0 }
+        for digit in authority[colon + 1..] {
+            if digit < '0' || digit > '9' { return 0 }
+        }
+    }
+    if local || dotted || (end < input.len() && input[end] == '/') { return 2 }
+    3
+}
+
+test "addresses default to HTTPS and never become search terms" {
+    assert address_kind("hTtPs://example.org:443/one two") == 1
+    assert address_kind("HTTP://[::1]:8080") == 1
+    assert address_kind("http://") == 1
+    assert address_kind("example.org") == 2
+    assert address_kind("example.org/path?q=http://other") == 2
+    assert address_kind("LOCALHOST:8000/") == 2
+    assert address_kind("127.0.0.1:8080") == 2
+    assert address_kind("[::1]:8000") == 2
+    assert address_kind("intranet/docs") == 2
+    assert address_kind("bücher.example") == 2
+    assert address_kind("word") == 3
+    assert address_kind("cats & dogs?") == 3
+}
+
+test "schemes, private paths and malformed addresses stay out of search" {
+    assert address_kind("") == 0
+    assert address_kind("javascript:alert(1)") == 0
+    assert address_kind("file:///tmp/index.html") == 0
+    assert address_kind("data:text/html,hello") == 0
+    assert address_kind("tel:123") == 0
+    assert address_kind("mailto:user@example.org") == 0
+    assert address_kind("ftp://example.org") == 0
+    assert address_kind("example.org:bad") == 0
+    assert address_kind("localhost:") == 0
+    assert address_kind("user@host") == 0
+    assert address_kind("java\nscript:alert(1)") == 0
+    assert address_kind("/tmp/index.html") == 0
+    assert address_kind("~/Documents") == 0
+}
