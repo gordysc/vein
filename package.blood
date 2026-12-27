@@ -9,6 +9,7 @@ Package {
                 "native/App.m"
                 "native/Browser.m"
                 "native/Profile.m"
+                "native/Trust.m"
             ]
             c_flags: ["-fobjc-arc"]
             frameworks: ["AppKit", "WebKit", "Foundation"]
