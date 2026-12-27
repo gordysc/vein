@@ -5,23 +5,46 @@ import subprocess
 import sys
 import tempfile
 import threading
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler
 
 from fixtures.serve import serve
 
 
+release = threading.Event()
+
+
 class Pages(BaseHTTPRequestHandler):
     def do_GET(self):
-        redirects = {"/enter": "/middle", "/middle": "/article"}
+        redirects = {"/enter": "/middle", "/middle": "/meta"}
         if self.path in redirects:
             self.send_response(302)
             self.send_header("Location", redirects[self.path])
             self.end_headers()
             return
 
-        if self.path == "/article":
+        if self.path == "/meta":
+            page = '<meta http-equiv="refresh" content="0;url=/script">'
+        elif self.path == "/script":
+            page = '<script>location.replace("/onload")</script>'
+        elif self.path == "/onload":
+            page = """<body onload="location.replace('/article')">"""
+        elif self.path == "/untitled":
+            page = '<a href="/link">Next</a>'
+        elif self.path == "/long-title":
+            page = "<title>" + "z" * 511 + "🌸x</title>"
+        elif self.path == "/article":
             self.server.visits = getattr(self.server, "visits", 0) + 1
             page = f'<title>Café {self.server.visits}</title><iframe src="/frame"></iframe>'
+        elif self.path == "/committed":
+            page = '<title>Committed</title><img src="/held-image">'
+        elif self.path in ("/held-image", "/provisional"):
+            Path(home, self.path[1:]).touch()
+            release.wait(30)
+            page = "<title>Released</title>"
+        elif self.path == "/release":
+            release.set()
+            page = "<title>Released</title>"
         elif self.path == "/unfinished":
             page = '<title>Unfinished</title><img src="/pending">'
         elif self.path == "/pending":

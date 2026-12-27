@@ -6,34 +6,87 @@
 extern bool vein_history_record(bool persistent, bool finishedCommit, bool webURL, bool credentials);
 extern bool vein_history_matches(const void *title, size_t titleLength, const void *url,
                                  size_t urlLength, const void *query, size_t queryLength);
+extern uint64_t vein_history_prune(uint64_t count);
+extern bool vein_history_redirect(bool automatic, bool replaced, bool changedURL);
 
 static char TitleContext;
 static NSString *const VisitsKey = @"history.visits";
 static NSNotificationName const HistoryChanged = @"VeinHistoryChanged";
+static NSNotificationName const HistoryCleared = @"VeinHistoryCleared";
+
+// All windows share a single profile on the main thread. Only this feature
+// writes the visits key. Publish a new snapshot only after a successful save.
+static NSArray<NSDictionary *> *snapshot;
+
+static NSString *PageTitle(NSString *title) {
+    if (title.length > 512) {
+        NSUInteger end = [title rangeOfComposedCharacterSequenceAtIndex:512].location;
+        title = [title substringToIndex:end];
+    }
+    return [title stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+}
 
 static NSArray<NSDictionary *> *ReadVisits(void) {
+    if (snapshot) return snapshot;
     NSError *error = nil;
     id visits = [VeinProfile objectForKey:VisitsKey error:&error];
-    if (error) return nil;
-    if (!visits) return @[];
-    if (![visits isKindOfClass:NSArray.class]) return nil;
+    if (error || (visits && ![visits isKindOfClass:NSArray.class])) return nil;
+    NSMutableArray *valid = [NSMutableArray array];
     for (NSDictionary *visit in visits) {
         if (![visit isKindOfClass:NSDictionary.class] ||
             ![visit[@"id"] isKindOfClass:NSString.class] ||
             ![visit[@"title"] isKindOfClass:NSString.class] ||
             ![visit[@"time"] isKindOfClass:NSDate.class] ||
-            ![visit[@"url"] isKindOfClass:NSString.class]) return nil;
+            ![visit[@"url"] isKindOfClass:NSString.class]) continue;
         NSURL *url = [NSURL URLWithString:visit[@"url"]];
-        if (![VeinTrust isWebURL:url] || url.user || url.password) return nil;
+        if (![VeinTrust isWebURL:url] || url.user || url.password) continue;
+        [valid addObject:visit];
     }
-    return visits;
+    [valid removeObjectsInRange:NSMakeRange(0, vein_history_prune(valid.count))];
+    snapshot = [valid copy];
+    return snapshot;
 }
 
 static BOOL WriteVisits(NSArray *visits, NSError **error) {
     if (![VeinProfile setObject:visits.count ? visits : nil forKey:VisitsKey error:error]) return NO;
+    snapshot = [visits copy] ?: @[];
+    if (!visits) [NSNotificationCenter.defaultCenter postNotificationName:HistoryCleared object:nil];
     [NSNotificationCenter.defaultCenter postNotificationName:HistoryChanged object:nil];
     return YES;
 }
+
+// A nil title deletes the visit. A late title must never recreate a deleted
+// or expired visit, even when another tab visited the same URL.
+static BOOL UpdateVisit(NSString *visitID, NSString *title) {
+    NSArray *visits = ReadVisits();
+    if (!visits) return NO;
+    for (NSUInteger i = visits.count; i > 0; i--) {
+        NSDictionary *visit = visits[i - 1];
+        if (![visit[@"id"] isEqual:visitID]) continue;
+        NSMutableArray *updated = [visits mutableCopy];
+        if (title) {
+            NSMutableDictionary *row = [visit mutableCopy];
+            row[@"title"] = title;
+            updated[i - 1] = [row copy];
+        } else {
+            [updated removeObjectAtIndex:i - 1];
+        }
+        return WriteVisits(updated, NULL);
+    }
+    return YES;
+}
+
+@interface VeinHistoryPage : NSObject
+@property(nonatomic) WKNavigation *provisional;
+@property(nonatomic) WKNavigation *commit;
+@property(nonatomic) WKBackForwardListItem *item;
+@property(nonatomic) NSString *visitID;
+@property(nonatomic) NSURL *url;
+@property(nonatomic) BOOL automatic;
+@property(nonatomic) BOOL waitingForTitle;
+@end
+@implementation VeinHistoryPage
+@end
 
 static NSData *Fold(NSString *text) {
     NSString *folded = [text stringByFoldingWithOptions:NSCaseInsensitiveSearch | NSDiacriticInsensitiveSearch
@@ -43,8 +96,7 @@ static NSData *Fold(NSString *text) {
 
 @interface VeinHistory () <NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate>
 @property(nonatomic, weak) VeinBrowser *browser;
-@property(nonatomic) NSMapTable<WKWebView *, WKNavigation *> *commits;
-@property(nonatomic) NSMapTable<WKWebView *, NSString *> *pendingTitles;
+@property(nonatomic) NSMapTable<WKWebView *, VeinHistoryPage *> *pages;
 @property(nonatomic) NSPanel *sheet;
 @property(nonatomic) NSURL *destination;
 @property(nonatomic) NSSearchField *search;
@@ -62,8 +114,9 @@ VEIN_FEATURE(VeinHistory)
 - (instancetype)initWithBrowser:(VeinBrowser *)browser {
     if ((self = [super init])) {
         _browser = browser;
-        _commits = [NSMapTable weakToStrongObjectsMapTable];
-        _pendingTitles = [NSMapTable weakToStrongObjectsMapTable];
+        _pages = [NSMapTable weakToStrongObjectsMapTable];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(resetTracking:)
+                                                   name:HistoryCleared object:nil];
         VeinAddMenuItem(VeinMenu(browser, @"History"), @"Show All History", @"y",
                         NSEventModifierFlagCommand, self, @selector(showHistory:));
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refresh:)
@@ -73,53 +126,93 @@ VEIN_FEATURE(VeinHistory)
 }
 
 - (void)stopWaitingForTitle:(WKWebView *)view {
-    if ([self.pendingTitles objectForKey:view]) {
+    VeinHistoryPage *page = [self.pages objectForKey:view];
+    if (page.waitingForTitle) {
         [view removeObserver:self forKeyPath:@"title" context:&TitleContext];
-        [self.pendingTitles removeObjectForKey:view];
+        page.waitingForTitle = NO;
     }
-}
-
-- (void)webView:(WKWebView *)view didCommitNavigation:(WKNavigation *)navigation {
-    [self stopWaitingForTitle:view];
-    if (navigation) [self.commits setObject:navigation forKey:view];
-    else [self.commits removeObjectForKey:view];
-}
-
-- (void)webView:(WKWebView *)view didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
-    if ([self.commits objectForKey:view] == navigation) [self.commits removeObjectForKey:view];
 }
 
 - (void)willCloseWebView:(WKWebView *)view {
     [self stopWaitingForTitle:view];
-    [self.commits removeObjectForKey:view];
+    [self.pages removeObjectForKey:view];
+}
+
+// Clearing also invalidates provisional and committed loads that have yet
+// to finish. A fresh provisional navigation is required to start recording.
+- (void)resetTracking:(NSNotification *)notification {
+    for (WKWebView *view in self.pages.keyEnumerator.allObjects) [self willCloseWebView:view];
+}
+
+- (void)webView:(WKWebView *)view willAllowNavigationAction:(WKNavigationAction *)action {
+    VeinHistoryPage *page = [self.pages objectForKey:view];
+    page.automatic = action.navigationType == WKNavigationTypeOther && [view.URL isEqual:page.url] &&
+                     ![action.request.URL isEqual:page.url];
+}
+
+- (void)webView:(WKWebView *)view didStartProvisionalNavigation:(WKNavigation *)navigation {
+    if (!view.configuration.websiteDataStore.isPersistent) return;
+    VeinHistoryPage *page = [self.pages objectForKey:view];
+    if (!page) {
+        page = [VeinHistoryPage new];
+        [self.pages setObject:page forKey:view];
+    }
+    page.provisional = navigation;
+}
+
+- (void)webView:(WKWebView *)view didCommitNavigation:(WKNavigation *)navigation {
+    VeinHistoryPage *page = [self.pages objectForKey:view];
+    if (!navigation || page.provisional != navigation) return;
+    [self stopWaitingForTitle:view];
+    VeinTrust *trust = [self.browser featureOfClass:VeinTrust.class];
+    NSURL *url = [trust committedURLForWebView:view];
+    WKBackForwardListItem *item = view.backForwardList.currentItem;
+    if (page.visitID && url && vein_history_redirect(page.automatic, item && item == page.item,
+                                                     ![url isEqual:page.url])) {
+        if (!UpdateVisit(page.visitID, nil)) self.status.stringValue = @"Couldn’t remove a redirect.";
+    }
+    page.automatic = NO;
+    page.provisional = nil;
+    page.commit = navigation;
+    page.item = item;
+    page.url = url;
+    page.visitID = nil;
+}
+
+- (void)webView:(WKWebView *)view didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    VeinHistoryPage *page = [self.pages objectForKey:view];
+    if (page.commit == navigation) page.commit = nil;
 }
 
 - (void)webView:(WKWebView *)view didFinishNavigation:(WKNavigation *)navigation {
-    BOOL finished = navigation && [self.commits objectForKey:view] == navigation;
-    if (finished) [self.commits removeObjectForKey:view];
-    VeinTrust *trust = [self.browser featureOfClass:VeinTrust.class];
-    NSURL *url = [trust committedURLForWebView:view];
+    VeinHistoryPage *page = [self.pages objectForKey:view];
+    BOOL finished = navigation && page.commit == navigation;
+    if (finished) page.commit = nil;
+    NSURL *url = page.url;
     if (!vein_history_record(view.configuration.websiteDataStore.isPersistent, finished,
                              [VeinTrust isWebURL:url], url.user || url.password)) return;
 
-    NSString *title = [view.title stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    // WebKit can use the original address as the title for an untitled page.
-    BOOL hasCredentials = view.URL.user || view.URL.password;
-    BOOL waitForTitle = !title.length && !hasCredentials;
-    if (!title.length || hasCredentials) title = url.absoluteString;
+    // Avoid using WebKit's title fallback for a credential-bearing address
+    // or a title that already belongs to a different same-document route.
+    BOOL sameURL = [view.URL isEqual:url];
+    NSString *title = sameURL ? PageTitle(view.title) : nil;
     NSDictionary *visit = @{@"id": NSUUID.UUID.UUIDString, @"time": NSDate.date,
-                            @"url": url.absoluteString, @"title": title};
-    NSArray *visits = ReadVisits();
-    if (!visits || !WriteVisits([visits arrayByAddingObject:visit], NULL)) {
+                            @"url": url.absoluteString, @"title": title.length ? title : url.absoluteString};
+    NSMutableArray *visits = [ReadVisits() mutableCopy];
+    [visits addObject:visit];
+    [visits removeObjectsInRange:NSMakeRange(0, vein_history_prune(visits.count))];
+    if (!visits || !WriteVisits(visits, NULL)) {
         self.status.stringValue = @"Couldn’t save this visit.";
-    } else if (waitForTitle) {
-        [self.pendingTitles setObject:visit[@"id"] forKey:view];
+        return;
+    }
+    page.visitID = visit[@"id"];
+    if (sameURL && !title.length) {
+        page.waitingForTitle = YES;
         [view addObserver:self forKeyPath:@"title" options:0 context:&TitleContext];
     }
 }
 
-// Short pages can finish before WebKit publishes their title. Only update
-// the original row, and never recreate a visit deleted in the meantime.
+// Short pages can finish before WebKit publishes their title.
 - (void)observeValueForKeyPath:(NSString *)path ofObject:(id)object
                         change:(NSDictionary *)change context:(void *)context {
     if (context != &TitleContext) {
@@ -127,19 +220,11 @@ VEIN_FEATURE(VeinHistory)
         return;
     }
     WKWebView *view = object;
-    NSString *title = [view.title stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    VeinHistoryPage *page = [self.pages objectForKey:view];
+    NSString *title = PageTitle(view.title);
     if (!title.length) return;
-    NSString *visitID = [self.pendingTitles objectForKey:view];
     [self stopWaitingForTitle:view];
-    if (view.URL.user || view.URL.password) return;
-    NSMutableArray *visits = [ReadVisits() mutableCopy];
-    if (!visits || !visitID) return;
-    NSUInteger index = [[visits valueForKey:@"id"] indexOfObject:visitID];
-    if (index == NSNotFound) return;
-    NSMutableDictionary *visit = [visits[index] mutableCopy];
-    visit[@"title"] = title;
-    visits[index] = visit;
-    WriteVisits(visits, NULL);
+    if ([view.URL isEqual:page.url]) UpdateVisit(page.visitID, title);
 }
 
 + (BOOL)clearHistoryWithError:(NSError **)error {
@@ -180,8 +265,9 @@ VEIN_FEATURE(VeinHistory)
         [self.table deselectAll:nil];
     }
     [self updateActions];
-    self.status.stringValue = !self.visits ? @"Couldn’t read history." : matches.count ? @"" :
-        query.length ? @"No matching visits" : @"No history yet";
+    if (!self.visits) self.status.stringValue = @"Couldn’t read history.";
+    else if (!matches.count) self.status.stringValue = query.length ? @"No matching visits" : @"No history yet";
+    else self.status.stringValue = @"Vein keeps the 1,000 most recent visits.";
 }
 
 - (NSInteger)numberOfRowsInTableView:(NSTableView *)tableView {
@@ -212,18 +298,11 @@ VEIN_FEATURE(VeinHistory)
 - (void)deleteVisit:(id)sender {
     NSString *selectedID = self.selection[@"id"];
     if (!selectedID) return;
-    // Re-read before writing. Other tabs and windows can visit the same URL
-    // while the sheet is open. Only remove the selected visit.
-    NSMutableArray *visits = [ReadVisits() mutableCopy];
-    NSUInteger index = [[visits valueForKey:@"id"] indexOfObject:selectedID];
-    if (!visits) {
-        self.status.stringValue = @"Couldn’t read history.";
-    } else if (index == NSNotFound) {
-        [self refresh:nil];
-    } else {
-        [visits removeObjectAtIndex:index];
-        if (!WriteVisits(visits, NULL)) self.status.stringValue = @"Couldn’t delete this visit.";
-    }
+    if (!UpdateVisit(selectedID, nil)) self.status.stringValue = @"Couldn’t delete this visit.";
+}
+
+- (void)doubleClick:(NSTableView *)table {
+    if (table.clickedRow >= 0) [self openVisit:table];
 }
 
 - (void)openVisit:(id)sender {
@@ -257,12 +336,13 @@ VEIN_FEATURE(VeinHistory)
         column.title = @{@"title": @"Title", @"url": @"Destination", @"time": @"Visited"}[key];
         column.width = [key isEqual:@"url"] ? 310 : 195;
         column.minWidth = 100;
+        column.editable = NO;
         [self.table addTableColumn:column];
     }
     self.table.dataSource = self;
     self.table.delegate = self;
     self.table.target = self;
-    self.table.doubleAction = @selector(openVisit:);
+    self.table.doubleAction = @selector(doubleClick:);
     NSScrollView *scroll = [NSScrollView new];
     scroll.hasVerticalScroller = YES;
     scroll.hasHorizontalScroller = YES;
@@ -309,7 +389,8 @@ VEIN_FEATURE(VeinHistory)
         self.results = nil;
         if (url) {
             VeinNavigation *navigation = [self.browser featureOfClass:VeinNavigation.class];
-            [navigation openURL:url];
+            if ([navigation openURL:url]) [self.browser.window makeFirstResponder:self.browser.webView];
+            else restoreFocus();
         } else {
             restoreFocus();
         }
@@ -318,7 +399,6 @@ VEIN_FEATURE(VeinHistory)
 
 - (void)windowWillClose {
     [self dismiss:nil];
-    for (WKWebView *view in self.pendingTitles.keyEnumerator.allObjects) [self stopWaitingForTitle:view];
-    [self.commits removeAllObjects];
+    [self resetTracking:nil];
 }
 @end

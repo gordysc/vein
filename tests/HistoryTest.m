@@ -73,6 +73,9 @@ static void CheckSheet(VeinBrowser *browser, BOOL restart) {
     CHECK(Visits().count == 2 && [[profile objectForKey:key error:NULL] isEqual:bookmarks]);
     if (restart) {
         [table selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
+        CHECK(!table.tableColumns[0].editable && table.clickedRow == -1);
+        CHECK([NSApp sendAction:table.doubleAction to:table.target from:table]);
+        CHECK(browser.window.attachedSheet);
         Click(content, @"Open");
     } else {
         Click(content, @"Done");
@@ -91,13 +94,78 @@ static void Wait(int line, BOOL (^ready)(void)) {
 }
 #define WAIT(condition) Wait(__LINE__, ^BOOL { return (condition); })
 
+static void CheckRetentionAndTitles(WKWebView *view) {
+    NSMutableArray *seed = [NSMutableArray array];
+    for (int i = 0; i < 1000; i++) {
+        [seed addObject:@{@"id": @(i).stringValue, @"time": NSDate.date, @"title": @"Old",
+                          @"url": URL(@"old").absoluteString}];
+    }
+    [seed addObject:@{@"invalid": @"row"}];
+    CHECK([NSClassFromString(@"VeinProfile") setObject:seed forKey:@"history.visits" error:NULL]);
+    [view loadRequest:[NSURLRequest requestWithURL:URL(@"long-title")]];
+    WAIT(!view.loading && [Visits().lastObject[@"title"] hasPrefix:@"zz"]);
+    CHECK([Visits().lastObject[@"title"] length] == 511);
+    CHECK(Visits().count == 1000 && [Visits().firstObject[@"id"] isEqual:@"1"]);
+    Class history = NSClassFromString(@"VeinHistory");
+    CHECK([history clearHistoryWithError:NULL]);
+
+    [view loadRequest:[NSURLRequest requestWithURL:URL(@"untitled")]];
+    WAIT(!view.loading && Visits().count == 1);
+    [view evaluateJavaScript:@"history.pushState({}, '', '/route2'); document.title = 'Route two'"
+           completionHandler:nil];
+    WAIT([view.title isEqual:@"Route two"]);
+    CHECK([Visits().firstObject[@"title"] isEqual:URL(@"untitled").absoluteString]);
+
+    [view evaluateJavaScript:@"document.querySelector('a').click()" completionHandler:nil];
+    WAIT(!view.loading && Visits().count == 2 && [view.URL isEqual:URL(@"link")]);
+    [view loadRequest:[NSURLRequest requestWithURL:URL(@"link")]];
+    WAIT(!view.loading && Visits().count == 3);
+    CHECK([Visits()[1][@"url"] isEqual:Visits()[2][@"url"]]);
+    [view goBack];
+    WAIT(!view.loading && Visits().count == 4);
+    CHECK([history clearHistoryWithError:NULL]);
+}
+
+static void CheckLateTitleAfterDeletion(VeinBrowser *browser) {
+    WKWebView *view = browser.webView;
+    [view loadRequest:[NSURLRequest requestWithURL:URL(@"untitled")]];
+    WAIT(!view.loading && Visits().count == 1);
+    [[browser featureOfClass:NSClassFromString(@"VeinHistory")] showHistory:nil];
+    NSView *content = browser.window.attachedSheet.contentView;
+    NSTableView *table = Find(content, NSTableView.class, nil);
+    [table selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
+    Click(content, @"Delete Visit");
+    [view evaluateJavaScript:@"document.title = 'Late title'" completionHandler:nil];
+    WAIT([view.title isEqual:@"Late title"]);
+    CHECK(!Visits().count && !table.numberOfRows);
+    Click(content, @"Done");
+    WAIT(!browser.window.attachedSheet);
+}
+
+static void CheckClearDuringLoad(VeinBrowser *browser) {
+    WKWebView *view = browser.webView;
+    WKWebView *other = [browser newWebView];
+    [view loadRequest:[NSURLRequest requestWithURL:URL(@"committed")]];
+    [other loadRequest:[NSURLRequest requestWithURL:URL(@"provisional")]];
+    NSString *home = NSProcessInfo.processInfo.environment[@"VEIN_TEST_HOME"];
+    WAIT([NSFileManager.defaultManager fileExistsAtPath:[home stringByAppendingPathComponent:@"provisional"]]);
+    WAIT([view.title isEqual:@"Committed"] && view.loading && other.loading);
+    CHECK([NSClassFromString(@"VeinHistory") clearHistoryWithError:NULL]);
+    [view evaluateJavaScript:@"fetch('/release'); void 0" completionHandler:nil];
+    WAIT(!view.loading && !other.loading && [other.title isEqual:@"Released"]);
+    CHECK(!Visits().count);
+    [browser closeWebView:other];
+}
+
 void VeinTest(VeinBrowser *browser) {
     WKWebView *view = browser.webView;
     WAIT(!view.loading && [browser isStartPage:view.URL]);
     if ([NSProcessInfo.processInfo.environment[@"HISTORY_PHASE"] isEqual:@"restart"]) {
+        [browser focusAddress];
         CheckSheet(browser, YES);
         WAIT(!view.loading && Visits().count == 3 && [Visits().lastObject[@"title"] isEqual:@"Café 3"]);
         CHECK([view.URL isEqual:URL(@"article")]);
+        WAIT(!browser.addressField.currentEditor && [browser.addressField.stringValue isEqual:view.URL.absoluteString]);
 
         Class history = NSClassFromString(@"VeinHistory");
         [[browser featureOfClass:history] showHistory:nil];
@@ -110,6 +178,9 @@ void VeinTest(VeinBrowser *browser) {
         Click(content, @"Done");
     } else {
         CHECK(!Visits().count);
+        CheckRetentionAndTitles(view);
+        CheckLateTitleAfterDeletion(browser);
+        CheckClearDuringLoad(browser);
         NSURLComponents *components = [NSURLComponents componentsWithURL:URL(@"userinfo") resolvingAgainstBaseURL:NO];
         components.user = @"placeholder";
         [view loadRequest:[NSURLRequest requestWithURL:components.URL]];

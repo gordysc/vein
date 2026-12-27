@@ -30,3 +30,30 @@ test "history matches a substring in either field and shows all visits for an em
     assert !history_matches("news", "https://example.test", "archive")
     assert !history_matches("news", "https://example.test", "shttp")
 }
+
+// Keep the same bound when opening an older profile and appending a visit.
+@export("vein_history_prune")
+pub fn history_prune(count: u64) -> u64 {
+    if count > 1000 { count - 1000 } else { 0 }
+}
+
+// WebKit reuses the current back/forward item for meta refresh and
+// location.replace. It can reuse it for reloads and repeat visits too.
+@export("vein_history_redirect")
+pub fn history_redirect(automatic: bool, replaced: bool, changed_url: bool) -> bool {
+    automatic && replaced && changed_url
+}
+
+test "history keeps the newest thousand visits" {
+    assert history_prune(0) == 0
+    assert history_prune(1000) == 0
+    assert history_prune(1001) == 1
+    assert history_prune(8000) == 7000
+}
+
+test "history only discards a prior visit on automatic replacement by another URL" {
+    assert history_redirect(true, true, true)
+    assert !history_redirect(false, true, true)
+    assert !history_redirect(true, false, true)
+    assert !history_redirect(true, true, false)
+}
