@@ -75,10 +75,15 @@ void VeinTest(VeinBrowser *browser) {
             Check(!Panel(view) && !view.hidden);
             Fail(view, first, target, NSURLErrorServerCertificateUntrusted);
             Check(!Panel(view) && !view.hidden);
+            [browser focusAddress];
+            NSText *editor = browser.addressField.currentEditor;
+            editor.string = @"still typing";
             Fail(view, first, target, NSURLErrorCannotFindHost);
             Check(Find(Panel(view), @"Server not found"));
             Click(view, @"Back");
             Check(!Panel(view) && !view.hidden && view.backForwardList.currentItem == original);
+            Check(browser.addressField.currentEditor == editor && [editor.string isEqual:@"still typing"]);
+            [browser.window makeFirstResponder:view];
             Fail(view, first, target, NSURLErrorTimedOut);
             Check(Find(Panel(view), @"The request timed out"));
             Click(view, @"Back");
@@ -93,7 +98,8 @@ void VeinTest(VeinBrowser *browser) {
             break;
         }
         case 2:
-            if (![view.title isEqualToString:@"Recovered 1"]) return;
+            if (![view.title isEqualToString:@"Recovered 1"] ||
+                ![browser.addressField.stringValue isEqual:target.absoluteString]) return;
             Check(!Panel(view) && !view.hidden && [view.URL isEqual:target]);
             Check(view.backForwardList.backItem == original);
             [view.navigationDelegate webViewWebContentProcessDidTerminate:view];

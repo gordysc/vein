@@ -1,19 +1,18 @@
 import io
 import os
-import tempfile
-import wave
-from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import wave
+from http.server import BaseHTTPRequestHandler
+from pathlib import Path
+
+from fixtures.serve import serve
 
 
 class Handler(BaseHTTPRequestHandler):
     visits = 0
-
-    def log_message(self, *args):
-        pass
 
     def do_POST(self):
         self.close_connection = True
@@ -58,15 +57,10 @@ class Handler(BaseHTTPRequestHandler):
 
 
 done = threading.Event()
-with tempfile.TemporaryDirectory() as work, ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+with tempfile.TemporaryDirectory() as work, serve(Handler) as url:
     offline = Path(work) / "offline"
-    thread = threading.Thread(target=server.serve_forever)
-    thread.start()
     try:
-        url = f"http://127.0.0.1:{server.server_port}/"
-        sys.exit(subprocess.call(["bash", "tests/support/run-app.sh", sys.argv[1], "tests/Errors.m"],
-                                 env=dict(os.environ, VEIN_ERRORS_URL=url, VEIN_ERRORS_OFFLINE=str(offline))))
+        env = dict(os.environ, VEIN_ERRORS_URL=url, VEIN_ERRORS_OFFLINE=str(offline))
+        sys.exit(subprocess.call(sys.argv[1:], env=env))
     finally:
         done.set()
-        server.shutdown()
-        thread.join()

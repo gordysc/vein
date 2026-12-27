@@ -135,7 +135,8 @@ VEIN_FEATURE(VeinErrors)
     load.advice = @(vein_failure_text(code, renderer, true));
     load.selected = view.backForwardList.currentItem;
     load.selectedURL = load.selected.URL;
-    load.retry = vein_retry_action(!load.nonGET, provisional, load.history && load.selected != load.previous);
+    BOOL moved = load.history && load.selected && load.selected != load.previous;
+    load.retry = vein_retry_action(!load.nonGET, provisional, moved);
     [self.loads setObject:load forKey:view];
     if (view == self.browser.webView) [self didShowWebView:view];
 }
@@ -189,12 +190,10 @@ VEIN_FEATURE(VeinErrors)
 }
 
 - (void)clear:(WKWebView *)view {
-    if ([self.loads objectForKey:view].title) {
-        if (view == self.browser.webView) {
-            BOOL editing = self.browser.addressField.currentEditor != nil;
-            [self willHideWebView:view];
-            if (!editing) [view.window makeFirstResponder:view];
-        }
+    if (view == self.browser.webView && self.panel) {
+        BOOL editing = self.browser.addressField.currentEditor != nil;
+        [self willHideWebView:view];
+        if (!editing) [view.window makeFirstResponder:view];
     }
     [self.loads removeObjectForKey:view];
 }
