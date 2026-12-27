@@ -1,0 +1,40 @@
+namespace engine
+
+extern service Engine {
+    fn show(html: [u8]) -> i32 = "engine_show";
+}
+
+// WebKit can report an empty or provisional title before the page is ready.
+@export("engine_title_changed")
+pub fn title_changed(title: [u8]) -> i32 {
+    if (title.to_str() ?? "") == "Vein · ready" { 1 } else { 0 }
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    let html = r#"<!doctype html>
+        <meta charset="utf-8">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'">
+        <title>Loading</title>
+        <h1>Vein</h1>
+        <script>
+          addEventListener("load", () => {
+            const heading = document.querySelector("h1");
+            if (heading.offsetHeight > 0) document.title = heading.innerText + " · ready";
+          });
+        </script>"#
+
+    provide { Engine, std.sys.Host } {
+        if Engine.show(html) != 1 {
+            std.sys.Stdio.eprintln("WebKit did not render the page and report the expected title")
+            return 1
+        }
+        std.sys.Stdio.write_out("PASS: title received, view rendered and closed\n")?
+        0
+    }
+}
+
+test "only the title generated after layout completes the proof" {
+    assert title_changed("") == 0
+    assert title_changed("Loading") == 0
+    assert title_changed("Vein · ready") == 1
+}
