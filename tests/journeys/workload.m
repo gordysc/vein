@@ -99,13 +99,16 @@ static void browse(VeinBrowser *browser, VeinTabs *tabs) {
 
 static void restore(VeinBrowser *browser, VeinTabs *tabs) {
     begin(@"restore 30 tabs and use tab 30");
-    waitFor(^BOOL{ return tabs.webViews.count == 30; });
-    require(browser.webView == tabs.webViews.lastObject, "wrong restored selection");
-    loaded(browser.webView, page(30), page(30).path);
-    probe(browser, browser.webView, 30, 0);
-    startup("restore");
-    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1]];
-    memory("restored");
+    // Release the driver's strip snapshots before measuring closed tabs.
+    @autoreleasepool {
+        waitFor(^BOOL{ return tabs.webViews.count == 30; });
+        require(browser.webView == tabs.webViews.lastObject, "wrong restored selection");
+        loaded(browser.webView, page(30), page(30).path);
+        probe(browser, browser.webView, 30, 0);
+        startup("restore");
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1]];
+        memory("restored");
+    }
     for (int i = 1; i < 30; i++) @autoreleasepool {
         begin([NSString stringWithFormat:@"close restored tab %d", i]);
         closeTab(tabs, 0);
