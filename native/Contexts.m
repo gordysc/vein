@@ -5,28 +5,45 @@
 extern bool vein_context_allow_popup(bool active, bool busy, bool web, bool blank);
 extern bool vein_context_allow_prompt(bool active, bool busy, bool spent);
 extern bool vein_context_external(const char *scheme, size_t length, bool webOrigin);
-extern bool vein_context_confirm_leave(bool edited, bool submitting, bool fragment);
+typedef NS_ENUM(uint8_t, LeaveDecision) { LeaveAllow, LeaveDeny, LeaveWait, LeaveAsk };
+extern LeaveDecision vein_context_leave(bool edited, bool submitting, bool fragment,
+                                       bool approved, bool spent, bool active);
 
 // WKUIDelegate has no public beforeunload callback. Observe trusted edits
 // in an isolated world. Never collect field names, values or keystrokes.
 static NSString *const observeForm =
     @"(() => {"
     "  const send = state => window.webkit.messageHandlers.veinForm.postMessage(state);"
+    "  for (const type of ['pointerdown', 'keydown'])"
+    "    addEventListener(type, event => { if (event.isTrusted && !event.repeat) send('interaction'); }, true);"
+    "  if (window !== top) return;"
     "  const edited = new Set();"
+    "  const prune = form => {"
+    "    for (const field of edited)"
+    "      if (!field.isConnected || field.form === form) edited.delete(field);"
+    "    if (!edited.size) { observer.disconnect(); send('clean'); }"
+    "  };"
+    "  const observer = new MutationObserver(() => prune());"
     "  addEventListener('input', event => {"
     "    const field = event.target;"
     "    if (!event.isTrusted || !field.matches('input, textarea, select')) return;"
-    "    if (!edited.size) send('edited');"
-    "    edited.add(field.form || field);"
+    "    if (!edited.size) {"
+    "      observer.observe(document, { childList:true, subtree:true });"
+    "      send('edited');"
+    "    }"
+    "    edited.add(field);"
     "  }, true);"
     "  addEventListener('reset', event => {"
-    "    setTimeout(() => {"
-    "      if (!event.defaultPrevented && edited.delete(event.target) && !edited.size) send('clean');"
-    "    });"
+    "    setTimeout(() => { if (!event.defaultPrevented) prune(event.target); });"
+    "  }, true);"
+    "  addEventListener('submit', event => {"
+    "    if (!event.isTrusted) return;"
+    "    const target = event.submitter?.formTarget || event.target.target;"
+    "    const sameTab = !target || ['_self','_top','_parent'].includes(target.toLowerCase());"
+    "    send(sameTab && [...edited].every(f => f.form === event.target) ? 'submit' : 'other');"
+    "    setTimeout(() => { if (event.defaultPrevented) send('other'); });"
     "  }, true);"
     "  addEventListener('pageshow', event => { if (event.persisted && edited.size) send('edited'); });"
-    "  for (const type of ['pointerdown', 'keydown'])"
-    "    addEventListener(type, event => { if (event.isTrusted && !event.repeat) send('interaction'); }, true);"
     "})();";
 
 static NSString *webOrigin(WKFrameInfo *frame) {
@@ -38,14 +55,30 @@ static NSString *webOrigin(WKFrameInfo *frame) {
     return [NSString stringWithFormat:@"%@://%@%@", origin.protocol, origin.host, port];
 }
 
+typedef void (^LeaveCompletion)(BOOL);
+
+@interface VeinPageContext : NSObject
+@property(nonatomic) BOOL popup;
+@property(nonatomic, weak) WKWebView *opener;
+@property(nonatomic) BOOL edited;
+@property(nonatomic) BOOL submitting;
+@property(nonatomic) BOOL dialogSpent;
+@property(nonatomic) BOOL leaveSpent;
+@property(nonatomic) WKNavigation *provisional;
+@property(nonatomic) BOOL approved;
+@property(nonatomic, copy) LeaveCompletion pending;
+@end
+
+@implementation VeinPageContext
+@end
+
 @interface VeinContexts () <VeinNavigationObserver, VeinTabClosePolicy, WKScriptMessageHandler>
 @end
 
 @implementation VeinContexts {
     __weak VeinBrowser *_browser;
-    NSHashTable<WKWebView *> *_popups;
-    NSHashTable<WKWebView *> *_edited;
-    NSHashTable<WKWebView *> *_spent;
+    NSMapTable<WKWebView *, VeinPageContext *> *_pages;
+    id _monitor;
     NSAlert *_sheet;
     __weak WKWebView *_owner;
     BOOL _closing;
@@ -56,11 +89,25 @@ VEIN_FEATURE(VeinContexts)
 - (instancetype)initWithBrowser:(VeinBrowser *)browser {
     if ((self = [super init])) {
         _browser = browser;
-        _popups = NSHashTable.weakObjectsHashTable;
-        _edited = NSHashTable.weakObjectsHashTable;
-        _spent = NSHashTable.weakObjectsHashTable;
+        _pages = NSMapTable.weakToStrongObjectsMapTable;
+        // Native commands (address submission, Home, Reload) must remain
+        // usable after the user cancels a page-initiated leave request.
+        __weak VeinBrowser *owner = browser;
+        _monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskKeyDown
+            handler:^NSEvent *(NSEvent *event) {
+                if (owner && event.window == owner.window && !owner.window.attachedSheet &&
+                    (event.type != NSEventTypeKeyDown || !event.isARepeat)) {
+                    VeinContexts *contexts = [owner featureOfClass:VeinContexts.class];
+                    [contexts page:owner.webView].leaveSpent = NO;
+                }
+                return event;
+            }];
     }
     return self;
+}
+
+- (VeinPageContext *)page:(WKWebView *)view {
+    return [_pages objectForKey:view];
 }
 
 - (void)configureWebViewConfiguration:(WKWebViewConfiguration *)configuration {
@@ -69,19 +116,28 @@ VEIN_FEATURE(VeinContexts)
     WKUserContentController *controller = configuration.userContentController;
     [controller addScriptMessageHandler:self contentWorld:world name:@"veinForm"];
     [controller addUserScript:[[WKUserScript alloc] initWithSource:observeForm
-        injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES inContentWorld:world]];
+        injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO inContentWorld:world]];
 }
 
 - (void)configureWebView:(WKWebView *)view {
+    [_pages setObject:[VeinPageContext new] forKey:view];
     view.UIDelegate = self;
 }
 
 - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
     WKWebView *view = message.webView;
-    if (!message.frameInfo.mainFrame || view.UIDelegate != self) return;
-    if ([message.body isEqual:@"edited"]) [_edited addObject:view];
-    if ([message.body isEqual:@"clean"]) [_edited removeObject:view];
-    if ([message.body isEqual:@"interaction"]) [_spent removeObject:view];
+    VeinPageContext *page = [self page:view];
+    if ([message.body isEqual:@"interaction"]) {
+        page.dialogSpent = NO;
+        page.leaveSpent = NO;
+    }
+    if (!message.frameInfo.mainFrame) return;
+    if ([message.body isEqual:@"edited"]) {
+        page.edited = YES;
+        page.approved = NO;
+    }
+    if ([message.body isEqual:@"clean"]) page.edited = NO;
+    page.submitting = [message.body isEqual:@"submit"];
 }
 
 - (VeinTabs *)tabs {
@@ -105,12 +161,17 @@ VEIN_FEATURE(VeinContexts)
     // Return an unloaded view. WebKit owns the opener relationship, POST
     // body, noopener behavior and the child view's data store.
     WKWebView *child = [self.tabs openWithConfiguration:configuration background:NO];
-    if (child) [_popups addObject:child];
+    VeinPageContext *page = [self page:child];
+    page.popup = YES;
+    page.opener = view;
     return child;
 }
 
 - (void)webViewDidClose:(WKWebView *)view {
-    if ([_popups containsObject:view]) [self.tabs closeWebViewWithoutConfirmation:view];
+    VeinPageContext *page = [self page:view];
+    if (!page.popup) return;
+    if (view == _browser.webView && page.opener) [self.tabs selectWebView:page.opener];
+    [self.tabs closeWebViewWithoutConfirmation:view];
 }
 
 - (void)present:(NSAlert *)alert forView:(WKWebView *)view completion:(void (^)(NSModalResponse))completion {
@@ -146,18 +207,19 @@ VEIN_FEATURE(VeinContexts)
 - (void)willCloseWebView:(WKWebView *)view {
     [self willHideWebView:view];
     view.UIDelegate = nil;
-    [_edited removeObject:view];
-    [_spent removeObject:view];
-    [_popups removeObject:view];
+    [self cancelPending:[self page:view]];
+    [_pages removeObjectForKey:view];
 }
 
 - (void)windowWillClose {
     _closing = YES;
+    if (_monitor) [NSEvent removeMonitor:_monitor];
+    _monitor = nil;
     [self cancelSheet];
 }
 
 - (BOOL)canPrompt:(WKWebView *)view {
-    return vein_context_allow_prompt(view == _browser.webView, self.busy, [_spent containsObject:view]);
+    return vein_context_allow_prompt(view == _browser.webView, self.busy, [self page:view].dialogSpent);
 }
 
 - (void)dialogIn:(WKWebView *)view frame:(WKFrameInfo *)frame message:(NSString *)message
@@ -166,7 +228,7 @@ VEIN_FEATURE(VeinContexts)
         completion(NO);
         return;
     }
-    [_spent addObject:view];
+    [self page:view].dialogSpent = YES;
     NSAlert *alert = [NSAlert new];
     alert.messageText = [NSString stringWithFormat:@"Message from %@", webOrigin(frame) ?: @"this page"];
     // Bound the content so page text cannot push the buttons off-screen.
@@ -219,15 +281,20 @@ VEIN_FEATURE(VeinContexts)
 }
 
 - (void)requestExternalURL:(NSURL *)url fromFrame:(WKFrameInfo *)frame inWebView:(WKWebView *)view {
+    // A redirect's sourceFrame still identifies the original initiator,
+    // not the server issuing the redirect. Do not attribute it to that site.
+    if ([self page:view].provisional) return;
     NSString *site = webOrigin(frame);
     NSString *scheme = url.scheme.lowercaseString;
     if (!vein_context_external(scheme.UTF8String, scheme.length, site != nil) ||
         ![self canPrompt:view] || ![self.workspace URLForApplicationToOpenURL:url]) return;
 
-    [_spent addObject:view];
+    [self page:view].dialogSpent = YES;
     NSAlert *alert = [NSAlert new];
     alert.messageText = [NSString stringWithFormat:@"Open a %@ link in another app?", scheme];
-    alert.informativeText = [NSString stringWithFormat:@"%@ wants to open this link outside Vein.", site];
+    NSString *recipient = [[url.absoluteString componentsSeparatedByString:@"?"] firstObject];
+    if (recipient.length > 120) recipient = [[recipient substringToIndex:120] stringByAppendingString:@"…"];
+    alert.informativeText = [NSString stringWithFormat:@"%@ wants to open this link outside Vein.\n%@", site, recipient];
     [alert addButtonWithTitle:@"Cancel"];
     [alert addButtonWithTitle:@"Open"];
     [self present:alert forView:view completion:^(NSModalResponse response) {
@@ -237,56 +304,144 @@ VEIN_FEATURE(VeinContexts)
     }];
 }
 
-- (void)confirmLeaving:(WKWebView *)view completion:(void (^)(BOOL))completion {
+- (void)confirmLeaving:(WKWebView *)view action:(NSString *)action completion:(LeaveCompletion)completion {
     NSAlert *alert = [NSAlert new];
-    alert.messageText = view ? @"Leave this page?" : @"Close this window?";
+    BOOL navigating = [action isEqual:@"Leave"];
+    alert.messageText = navigating ? @"Leave this page?" : [action stringByAppendingString:@"?"];
     alert.informativeText = @"Changes you made to a form may not be saved.";
     [alert addButtonWithTitle:@"Cancel"];
-    [alert addButtonWithTitle:view ? @"Leave" : @"Close Window"];
+    [alert addButtonWithTitle:action];
+    if (navigating) {
+        NSButton *close = [alert addButtonWithTitle:@"Close Tab"];
+        close.keyEquivalent = @"w";
+        close.keyEquivalentModifierMask = NSEventModifierFlagCommand;
+    }
     [self present:alert forView:view completion:^(NSModalResponse response) {
         completion(response == NSAlertSecondButtonReturn);
+        if (view && response == NSAlertThirdButtonReturn) {
+            [self.tabs closeWebViewWithoutConfirmation:view];
+        }
     }];
 }
 
 static BOOL isFragmentLink(WKWebView *view, WKNavigationAction *action) {
-    if (!view.URL || !action.request.URL.fragment || action.navigationType == WKNavigationTypeReload) return NO;
-    NSURLComponents *source = [NSURLComponents componentsWithURL:view.URL resolvingAgainstBaseURL:YES];
+    NSURL *current = view.backForwardList.currentItem.URL;
+    if (!current || !action.request.URL.fragment || action.navigationType == WKNavigationTypeReload) return NO;
+    NSURLComponents *source = [NSURLComponents componentsWithURL:current resolvingAgainstBaseURL:YES];
     NSURLComponents *target = [NSURLComponents componentsWithURL:action.request.URL resolvingAgainstBaseURL:YES];
     source.fragment = nil;
     target.fragment = nil;
     return [source.URL isEqual:target.URL];
 }
 
+- (void)cancelPending:(VeinPageContext *)page {
+    LeaveCompletion pending = page.pending;
+    page.pending = nil;
+    if (pending) pending(NO);
+}
+
+- (void)didShowWebView:(WKWebView *)view {
+    VeinPageContext *page = [self page:view];
+    LeaveCompletion pending = page.pending;
+    if (!pending) return;
+    page.pending = nil;
+    page.leaveSpent = YES;
+    [self confirmLeaving:view action:@"Leave" completion:^(BOOL allow) {
+        page.approved = allow;
+        pending(allow);
+    }];
+}
+
 - (void)webView:(WKWebView *)view confirmNavigation:(WKNavigationAction *)action
-     completion:(void (^)(BOOL))completion {
-    BOOL edited = [_edited containsObject:view];
-    BOOL submitting = action.navigationType == WKNavigationTypeFormSubmitted;
-    if (!vein_context_confirm_leave(edited, submitting, edited && isFragmentLink(view, action))) {
-        completion(YES);
-    } else if (view != _browser.webView) {
-        completion(NO);
-    } else {
-        [self confirmLeaving:view completion:completion];
+     completion:(LeaveCompletion)completion {
+    VeinPageContext *page = [self page:view];
+    [self cancelPending:page];
+    BOOL submitting = page.submitting && action.navigationType == WKNavigationTypeFormSubmitted;
+    page.submitting = NO;
+    // WebKit consults policy again before reporting each server redirect.
+    // Reuse consent only during the provisional load that followed it.
+    BOOL approved = page.approved && page.provisional && view.loading;
+    switch (vein_context_leave(page.edited, submitting, page.edited && isFragmentLink(view, action),
+                               approved, page.leaveSpent, view == _browser.webView)) {
+        case LeaveAllow:
+            page.approved = approved || submitting;
+            completion(YES);
+            break;
+        case LeaveDeny:
+            completion(NO);
+            break;
+        case LeaveWait:
+            // A sign-in popup can navigate its edited opener before closing.
+            // Keep one decision without moving focus away from the popup.
+            page.pending = completion;
+            break;
+        case LeaveAsk:
+            page.pending = completion;
+            [self didShowWebView:view];
+            break;
+    }
+}
+
+- (void)webView:(WKWebView *)view didStartProvisionalNavigation:(WKNavigation *)navigation {
+    [self page:view].provisional = navigation;
+}
+
+- (void)webView:(WKWebView *)view didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    VeinPageContext *page = [self page:view];
+    if (page.provisional != navigation) return;
+    page.provisional = nil;
+    page.approved = NO;
+}
+
+- (void)webView:(WKWebView *)view navigationResponse:(WKNavigationResponse *)response
+    didBecomeDownload:(WKDownload *)download {
+    if (response.isForMainFrame) {
+        [self page:view].provisional = nil;
+        [self page:view].approved = NO;
     }
 }
 
 - (void)webView:(WKWebView *)view didCommitNavigation:(WKNavigation *)navigation {
-    [self willHideWebView:view];
-    [_edited removeObject:view];
+    [self resetDocument:view];
 }
 
-- (void)confirmCloseWebView:(WKWebView *)view completion:(void (^)(BOOL))completion {
-    if (![_edited containsObject:view]) {
+- (void)resetDocument:(WKWebView *)view {
+    [self willHideWebView:view];
+    VeinPageContext *page = [self page:view];
+    [self cancelPending:page];
+    page.provisional = nil;
+    page.approved = NO;
+    page.edited = NO;
+    page.submitting = NO;
+    page.leaveSpent = NO;
+}
+
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)view {
+    [self resetDocument:view];
+    [self page:view].dialogSpent = NO;
+}
+
+- (void)confirmCloseWebView:(WKWebView *)view completion:(LeaveCompletion)completion {
+    VeinPageContext *page = [self page:view];
+    if (!page.edited) {
         completion(YES);
         return;
     }
+    [self cancelPending:page];
     [self.tabs selectWebView:view];
-    [self confirmLeaving:view completion:completion];
+    [self confirmLeaving:view action:@"Close Tab" completion:completion];
+}
+
+- (BOOL)hasEdits {
+    for (VeinPageContext *page in _pages.objectEnumerator) {
+        if (page.edited) return YES;
+    }
+    return NO;
 }
 
 - (BOOL)windowShouldClose {
-    if (_closing || !_edited.count) return YES;
-    [self confirmLeaving:nil completion:^(BOOL allow) {
+    if (_closing || !self.hasEdits) return YES;
+    [self confirmLeaving:nil action:@"Close Window" completion:^(BOOL allow) {
         if (allow) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 self->_closing = YES;
@@ -296,6 +451,22 @@ static BOOL isFragmentLink(WKWebView *view, WKNavigationAction *action) {
         }
     }];
     return NO;
+}
+
+- (NSApplicationTerminateReply)applicationShouldTerminate {
+    for (NSWindow *window in NSApp.windows) {
+        if (![window.windowController isKindOfClass:VeinBrowser.class]) continue;
+        VeinBrowser *browser = (VeinBrowser *)window.windowController;
+        VeinContexts *contexts = [browser featureOfClass:VeinContexts.class];
+        if (!browser.webView || !contexts.hasEdits) continue;
+        if (contexts.busy) return NSTerminateCancel;
+        [window makeKeyAndOrderFront:nil];
+        [contexts confirmLeaving:nil action:@"Quit Vein" completion:^(BOOL allow) {
+            [NSApp replyToApplicationShouldTerminate:allow];
+        }];
+        return NSTerminateLater;
+    }
+    return NSTerminateNow;
 }
 
 - (id<WKUIDelegate>)handlerFor:(SEL)selector {

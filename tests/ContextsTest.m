@@ -19,6 +19,18 @@
 - (BOOL)openURL:(NSURL *)url { self.opens++; self.destination = url; return YES; }
 @end
 
+// Wait for WebKit's policy callback before checking a rejected handoff.
+@interface ContextObserver : NSObject <VeinFeature>
+@property NSString *scheme;
+@end
+@implementation ContextObserver
+VEIN_FEATURE(ContextObserver)
+- (instancetype)initWithBrowser:(VeinBrowser *)browser { return [super init]; }
+- (void)requestExternalURL:(NSURL *)url fromFrame:(WKFrameInfo *)frame inWebView:(WKWebView *)view {
+    self.scheme = url.scheme;
+}
+@end
+
 static void Click(WKWebView *view, NSInteger row) {
     CGFloat y = row * 50 + 25;
     NSPoint point = [view convertPoint:NSMakePoint(40, view.flipped ? y : NSHeight(view.bounds) - y) toView:nil];
@@ -45,8 +57,9 @@ static NSView *Find(NSView *view, NSString *label, BOOL button) {
 
 static void Choose(NSWindow *window, NSString *label) {
     WAIT(Find(window.attachedSheet.contentView, label, YES));
-    [(NSButton *)Find(window.attachedSheet.contentView, label, YES) performClick:nil];
-    WAIT(!Find(window.attachedSheet.contentView, label, YES));
+    NSWindow *sheet = window.attachedSheet;
+    [(NSButton *)Find(sheet.contentView, label, YES) performClick:nil];
+    WAIT(window.attachedSheet != sheet);
 }
 
 static id Evaluate(WKWebView *view, NSString *script) {
@@ -59,6 +72,38 @@ static id Evaluate(WKWebView *view, NSString *script) {
     }];
     WAIT(done);
     return value;
+}
+
+static void Edit(WKWebView *view) {
+    NSWindow *window = view.window;
+    Click(view, 4);
+    WAIT([Evaluate(view, @"document.activeElement.tagName") isEqual:@"INPUT"]);
+    [window sendEvent:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
+        timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber context:nil
+        characters:@"x" charactersIgnoringModifiers:@"x" isARepeat:NO keyCode:7]];
+    WAIT([Evaluate(view, @"document.querySelector('input').value") isEqual:@"x"]);
+}
+
+static void RetryLeave(WKWebView *view) {
+    Evaluate(view, @"location='/empty'; setTimeout(()=>document.title='Retried',150); true");
+    WAIT([view.title isEqual:@"Retried"]);
+    CHECK(!view.window.attachedSheet);
+}
+
+// Quit bypasses NSWindowDelegate. Answer AppKit's nested event loop.
+static void RequestQuit(NSWindow *window, BOOL approve) {
+    __block BOOL answered = NO;
+    NSTimer *timer = [NSTimer timerWithTimeInterval:0.05 repeats:YES block:^(NSTimer *sender) {
+        if (!Find(window.attachedSheet.contentView, @"Quit Vein", YES)) return;
+        [sender invalidate];
+        answered = YES;
+        if (approve) VeinTestMarkPassed();
+        NSString *choice = approve ? @"Quit Vein" : @"Cancel";
+        [(NSButton *)Find(window.attachedSheet.contentView, choice, YES) performClick:nil];
+    }];
+    [NSRunLoop.currentRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
+    [NSApp terminate:nil];
+    WAIT(answered && !window.attachedSheet);
 }
 
 void VeinTest(VeinBrowser *browser) {
@@ -86,9 +131,17 @@ void VeinTest(VeinBrowser *browser) {
     [tabs closeWebView:child];
     WAIT(browser.webView == view);
 
+    WKWebView *sibling = [tabs openRequest:nil background:YES];
     Click(view, 1);
-    WAIT([view.title isEqual:@"Signed in"] && tabs.webViews.count == 1);
+    WAIT([view.title isEqual:@"Signed in"] && tabs.webViews.count == 2);
     CHECK(browser.webView == view);
+    [tabs closeWebView:sibling];
+
+    ContextObserver *observer = [browser featureOfClass:ContextObserver.class];
+    Click(view, 9);
+    WAIT([observer.scheme isEqual:@"tel"]);
+    WAIT(!view.loading && [view.URL isEqual:start]);
+    CHECK(!window.attachedSheet);
 
     Click(view, 2);
     WAIT(Find(window.attachedSheet.contentView, site, NO));
@@ -109,6 +162,8 @@ void VeinTest(VeinBrowser *browser) {
     CHECK(!window.attachedSheet);
 
     Click(view, 8);
+    WAIT([observer.scheme isEqual:@"vein-unsupported"]);
+    CHECK(!window.attachedSheet);
     Click(view, 6);
     WAIT(Find(window.attachedSheet.contentView, @"Continue?", NO));
     Choose(window, @"Cancel");
@@ -119,24 +174,68 @@ void VeinTest(VeinBrowser *browser) {
     Choose(window, @"OK");
     WAIT([view.title isEqual:@"Sample"]);
 
-    Click(view, 4);
-    WAIT([Evaluate(view, @"document.activeElement.tagName") isEqual:@"INPUT"]);
-    [window sendEvent:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
-        timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber context:nil
-        characters:@"x" charactersIgnoringModifiers:@"x" isARepeat:NO keyCode:7]];
-    WAIT([Evaluate(view, @"document.querySelector('input').value") isEqual:@"x"]);
+    Edit(view);
+    // Submitting a different form must not silently drop these edits.
+    Click(view, 10);
+    Choose(window, @"Cancel");
     Click(view, 5);
     Choose(window, @"Cancel");
     CHECK([view.URL isEqual:start]);
+    RetryLeave(view);
     [tabs closeWebView:view];
     Choose(window, @"Cancel");
     CHECK(browser.webView == view);
     [window performClose:nil];
     Choose(window, @"Cancel");
     CHECK(window.visible);
+    // A 204 leaves the edited document in place. A script cannot then
+    // bring the sheet back by starting another navigation.
+    Evaluate(view, @"document.getElementById('leave').href='/empty'; document.title='Retry'");
+    Click(view, 5);
+    Choose(window, @"Leave");
+    WAIT(!view.loading);
+    RetryLeave(view);
+
+    // Navigate the edited opener while a different origin still has focus.
+    Evaluate(view, @"window.hold=true;"
+        "onmessage=()=>{document.title='Returning';location='/redirect'};true");
+    Click(view, 1);
+    WAIT([view.title isEqual:@"Returning"] && tabs.webViews.count == 2);
+    CHECK(!window.attachedSheet && browser.webView != view);
+    Evaluate(browser.webView, @"window.close()");
+    WAIT(browser.webView == view);
+    Choose(window, @"Leave");
+    WAIT(!view.loading && [view.URL.path isEqual:@"/next"]);
+    CHECK(!window.attachedSheet);
+    Edit(view);
+    Evaluate(view, @"document.forms[0].requestSubmit()");
+    WAIT(!view.loading && [view.URL.path isEqual:@"/saved"]);
+    CHECK(!window.attachedSheet);
+    Edit(view);
     Click(view, 3);
     Choose(window, @"Close Tab");
-    Choose(window, @"Leave");
+    WAIT(Find(window.attachedSheet.contentView, @"form", NO));
+    Choose(window, @"Close Tab");
     WAIT(![tabs.webViews containsObject:view]);
-    VeinTestPass(browser);
+    WKWebView *last = browser.webView;
+    WAIT(!last.loading && [browser isStartPage:last.URL]);
+    [last loadRequest:[NSURLRequest requestWithURL:start]];
+    WAIT(!last.loading && [last.title isEqual:@"Blocked"]);
+    Edit(last);
+    // Exercise window close and app-wide Quit independently. Keep a
+    // second window open so accepting the first close doesn't end the app.
+    VeinBrowser *second = [VeinBrowser new];
+    [second showWindow:nil];
+    RequestQuit(window, NO);
+    CHECK(window.visible && second.window.visible);
+    [window performClose:nil];
+    Choose(window, @"Close Window");
+    WAIT(!window.visible);
+
+    WKWebView *other = second.webView;
+    WAIT(!other.loading && [second isStartPage:other.URL]);
+    [other loadRequest:[NSURLRequest requestWithURL:start]];
+    WAIT(!other.loading && [other.title isEqual:@"Blocked"]);
+    Edit(other);
+    RequestQuit(second.window, YES);
 }

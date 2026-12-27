@@ -3,31 +3,49 @@
 import os
 import subprocess
 import sys
-import threading
-from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+
+from fixtures.serve import serve
 
 
 class Page(BaseHTTPRequestHandler):
-    def log_message(self, *args):
-        pass
+    def redirect(self, url):
+        self.send_response(302)
+        self.send_header("Location", url)
+        self.end_headers()
+
+    def do_POST(self):
+        if self.path == "/save":
+            return self.redirect("/saved")
+        self.send_error(404)
 
     def do_GET(self):
+        if self.path == "/redirect":
+            return self.redirect("/next")
+        if self.path == "/external":
+            return self.redirect("tel:123")
+        if self.path == "/empty":
+            self.send_response(204)
+            self.end_headers()
+            return
         body = f"""<!doctype html><title>Ready</title>
             <style>body {{ margin:0 }} body > * {{ display:block; height:50px; width:300px;
                 box-sizing:border-box; }}</style>
             <a target="_blank" rel="noopener" href="/child">Link</a>
-            <button onclick="popup = window.open('{identity}', '_blank')">Sign in</button>
+            <button onclick="popup = window.open('{identity}'+(window.hold?'/hold':''), '_blank')">Sign in</button>
             <a href="mailto:test@example.invalid">Mail</a>
             <button onclick="alert('First'); alert('Second'); document.title='Done'">Dialogs</button>
-            <form><input style="width:100%; height:100%"></form>
-            <a href="/next">Leave</a>
+            <form method="post" action="/save"><input style="width:100%; height:100%"></form>
+            <a id="leave" href="/next">Leave</a>
             <button onclick="document.title=confirm('Continue?')?'Yes':'No'">Confirm</button>
             <button onclick="document.title=prompt('Name','Sample')||'None'">Prompt</button>
             <a href="vein-unsupported:example">Unsupported</a>
+            <a href="{identity}/external">External redirect</a>
+            <form action="/search"><button style="height:100%">Search</button></form>
             <script>
             if (location.pathname === '/start') {{
               document.title = window.open('/blocked') === null ? 'Blocked' : 'Unexpected';
+              document.querySelector('a').click();
               onmessage = e => {{
                 if (e.source === popup && e.origin === '{identity}' && e.data === 'ok')
                   document.title = 'Signed in';
@@ -35,7 +53,7 @@ class Page(BaseHTTPRequestHandler):
             }}
             if (location.origin === '{identity}') {{
               opener.postMessage('ok', '{site}');
-              window.close();
+              if (location.pathname !== '/hold') window.close();
             }}
             </script>""".encode()
         self.send_response(200)
@@ -45,17 +63,6 @@ class Page(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-@contextmanager
-def origin():
-    with ThreadingHTTPServer(("127.0.0.1", 0), Page) as server:
-        thread = threading.Thread(target=server.serve_forever, args=(0.05,))
-        thread.start()
-        try:
-            yield f"http://127.0.0.1:{server.server_port}"
-        finally:
-            server.shutdown()
-            thread.join()
-
-
-with origin() as site, origin() as identity:
+with serve(Page) as first, serve(Page) as second:
+    site, identity = first.rstrip("/"), second.rstrip("/")
     sys.exit(subprocess.call(sys.argv[1:], env=dict(os.environ, VEIN_CONTEXT_URL=site)))

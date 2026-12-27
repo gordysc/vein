@@ -27,9 +27,15 @@ pub fn external(scheme: [u8], web_origin: bool) -> bool {
     scheme.eq_ignore_ascii_case(0, n, "facetime-audio")
 }
 
-@export("vein_context_confirm_leave")
-pub fn confirm_leave(edited: bool, submitting: bool, fragment: bool) -> bool {
-    edited && !submitting && !fragment
+// 0 = allow, 1 = deny, 2 = wait for selection, 3 = ask. A scripted
+// navigation cannot raise a second sheet until the user interacts again.
+@export("vein_context_leave")
+pub fn leave(edited: bool, submitting: bool, fragment: bool,
+             approved: bool, spent: bool, active: bool) -> u8 {
+    if !edited || submitting || fragment || approved { return 0 }
+    if spent { return 1 }
+    if !active { return 2 }
+    3
 }
 
 test "new contexts require WebKit approval in the active unobstructed tab" {
@@ -57,9 +63,12 @@ test "reject unsupported protocols and opaque requesters" {
     assert !external("mailto-extra", true)
 }
 
-test "allow form submission and same-document links without discarding edits" {
-    assert confirm_leave(true, false, false)
-    assert !confirm_leave(false, false, false)
-    assert !confirm_leave(true, true, false)
-    assert !confirm_leave(true, false, true)
+test "preserve edits and ask once per navigation including redirects" {
+    assert leave(true, false, false, false, false, true) == 3
+    assert leave(true, false, false, false, true, true) == 1
+    assert leave(true, false, false, false, false, false) == 2
+    assert leave(true, false, false, true, true, false) == 0
+    assert leave(true, true, false, false, false, true) == 0
+    assert leave(true, false, true, false, false, true) == 0
+    assert leave(false, false, false, false, false, true) == 0
 }
