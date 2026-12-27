@@ -1,0 +1,11 @@
+namespace vein
+
+extern service App {
+    fn run() -> u8 = "vein_run";
+}
+
+pub fn main() -> u8 {
+    provide { App } {
+        App.run()
+    }
+}

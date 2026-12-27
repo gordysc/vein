@@ -1,0 +1,9 @@
+namespace vein
+
+test "macOS app icon has an ICNS header" {
+    provide { std.sys.Host } {
+        let icon = std.sys.Fs.read("assets/icons/vein.icns")?
+        assert icon.len() >= 8
+        assert std.bytes.common_prefix_len(icon, "icns") == 4
+    }
+}
