@@ -12,8 +12,9 @@ Package {
                 "native/Trust.m"
                 "native/Navigation.m"
                 "native/Tabs.m"
-                "native/Menus.m"
+                "native/Contexts.m"
                 "native/Session.m"
+                "native/Menus.m"
             ]
             c_flags: ["-fobjc-arc"]
             frameworks: ["AppKit", "WebKit", "Foundation"]

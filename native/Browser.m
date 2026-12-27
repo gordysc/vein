@@ -195,7 +195,16 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
     [view loadFileURL:start allowingReadAccessToURL:start.URLByDeletingLastPathComponent];
 }
 
+- (void)prepareForNavigationCommand {
+    for (id<VeinFeature> feature in self.features) {
+        if ([feature respondsToSelector:@selector(willPerformNavigationCommand)]) {
+            [feature willPerformNavigationCommand];
+        }
+    }
+}
+
 - (void)home:(id)sender {
+    [self prepareForNavigationCommand];
     _addressField.stringValue = @"";
     [self loadStartPage:_webView];
     [self focusAddress];
@@ -212,6 +221,7 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
 
 - (BOOL)control:(NSControl *)control textView:(NSTextView *)editor doCommandBySelector:(SEL)command {
     if (command != @selector(insertNewline:)) return NO;
+    [self prepareForNavigationCommand];
     NSString *address = editor.string;
     for (id<VeinFeature> feature in _features) {
         if ([feature respondsToSelector:@selector(submitAddress:)] && [feature submitAddress:address]) {

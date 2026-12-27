@@ -22,6 +22,9 @@ pub fn navigation_policy(scheme: [u8], has_host: bool, context: u8) -> u8 {
     if name == "" || name == "vein" || name == "javascript" || name == "filesystem" {
         return 0
     }
+    // Only main-frame provisional loads expose redirect state. For an
+    // iframe redirect, the initiator could be mistaken for the requester.
+    if context == 1 { return 0 }
     3
 }
 
@@ -46,5 +49,7 @@ test "local pages and embedded documents stay in their own contexts" {
     assert navigation_policy("data", false, 1) == 5
     assert navigation_policy("blob", false, 1) == 5
     assert navigation_policy("mailto", false, 0) == 3
+    assert navigation_policy("mailto", false, 1) == 0
+    assert navigation_policy("tel", false, 1) == 0
     assert navigation_policy("", false, 0) == 0
 }
