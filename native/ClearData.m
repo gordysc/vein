@@ -128,6 +128,7 @@ static BOOL ClearPermissions(NSString *site, BOOL grouped) {
 
 @interface VeinClearData ()
 @property(nonatomic, weak) VeinBrowser *browser;
+@property(nonatomic) BOOL fetchingSites;
 @property(nonatomic, copy) dispatch_block_t restoreFocus;
 @property(nonatomic) NSArray<NSButton *> *choices;
 @property(nonatomic) NSButton *nextButton;
@@ -155,7 +156,7 @@ VEIN_FEATURE(VeinClearData)
 }
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
-    return !self.restoreFocus && [self canPresentChooser];
+    return !self.fetchingSites && !self.restoreFocus && [self canPresentChooser];
 }
 
 - (void)finish {
@@ -357,12 +358,12 @@ VEIN_FEATURE(VeinClearData)
 - (void)showClearData:(id)sender {
     WKWebsiteDataStore *store = self.browser.webView.configuration.websiteDataStore;
     if (![self validateMenuItem:sender]) return;
-    self.restoreFocus = VeinCaptureFocus(self.browser);
+    self.fetchingSites = YES;
     [store fetchDataRecordsOfTypes:DataTypes(Storage | Cache) completionHandler:^(NSArray *records) {
-        if (![self canPresentChooser]) {
-            [self finish];
-            return;
-        }
+        self.fetchingSites = NO;
+        if (![self canPresentChooser]) return;
+        // Capture any edits made while the window was waiting for WebKit.
+        self.restoreFocus = VeinCaptureFocus(self.browser);
         NSSet *origins = PermissionOrigins();
         [self presentSites:Sites(records, origins) permissionError:!origins store:store];
     }];

@@ -335,6 +335,20 @@ void VeinTest(VeinBrowser *browser) {
             CheckCacheRetry(browser, NO);
             CheckCacheRetry(browser, YES);
             CHECK(([Record(permissions) isEqual:@{@"https://chat.team.invalid": grant}]));
+
+            // The window is still interactive while WebKit enumerates sites.
+            VeinClearData *feature = [browser featureOfClass:NSClassFromString(@"VeinClearData")];
+            [browser focusAddress];
+            NSTextField *address = browser.addressField;
+            [address.currentEditor selectAll:nil];
+            [address.currentEditor insertText:@"unfinished"];
+            [feature showClearData:nil];
+            CHECK(![feature validateMenuItem:[NSMenuItem new]]);
+            [address.currentEditor insertText:@" address"];
+            WAIT(Find(browser.window.attachedSheet.contentView, NSPopUpButton.class, nil) != nil);
+            Click(browser.window.attachedSheet, @"Cancel");
+            WAIT(!browser.window.attachedSheet && [feature validateMenuItem:[NSMenuItem new]]);
+            CHECK([address.currentEditor.string isEqual:@"unfinished address"]);
         }
     }
     VeinTestPass(browser);
