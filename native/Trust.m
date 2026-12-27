@@ -1,7 +1,7 @@
 #import "Trust.h"
 
 typedef NS_ENUM(uint8_t, Disposition) {
-    Block, Web, Internal, External
+    Block, Web, Internal, External, DownloadOnly, Embedded
 };
 
 extern uint8_t vein_navigation_policy(const char *, size_t, bool, uint8_t);
@@ -153,12 +153,19 @@ VEIN_FEATURE(VeinTrust)
                 return;
             }
         }
+    }
+    BOOL generatedDownload = (request == DownloadOnly || request == Embedded) && action.shouldPerformDownload;
+    if (request == Web || generatedDownload) {
         for (id<VeinNavigationObserver> observer in [self observersFor:@selector(webView:shouldDownloadAction:)]) {
             if ([observer webView:view shouldDownloadAction:action]) {
                 decide(WKNavigationActionPolicyDownload);
                 return;
             }
         }
+    }
+    if (request == DownloadOnly || generatedDownload) {
+        decide(WKNavigationActionPolicyCancel);
+        return;
     }
     if (!main) {
         decide(WKNavigationActionPolicyAllow);
@@ -183,7 +190,7 @@ VEIN_FEATURE(VeinTrust)
         decisionHandler:(void (^)(WKNavigationResponsePolicy))decide {
     NSURL *url = response.response.URL;
     Disposition result = policy(url, !response.isForMainFrame, [_browser isStartPage:url]);
-    if (result == Web) {
+    if (result == Web || result == DownloadOnly || result == Embedded) {
         for (id<VeinNavigationObserver> observer in [self observersFor:@selector(webView:shouldDownloadResponse:)]) {
             if ([observer webView:view shouldDownloadResponse:response]) {
                 decide(WKNavigationResponsePolicyDownload);
@@ -191,7 +198,8 @@ VEIN_FEATURE(VeinTrust)
             }
         }
     }
-    decide(result == Web || result == Internal ? WKNavigationResponsePolicyAllow : WKNavigationResponsePolicyCancel);
+    BOOL allow = result == Web || result == Internal || result == Embedded;
+    decide(allow ? WKNavigationResponsePolicyAllow : WKNavigationResponsePolicyCancel);
 }
 
 - (void)webView:(WKWebView *)view didStartProvisionalNavigation:(WKNavigation *)navigation {
@@ -212,7 +220,10 @@ VEIN_FEATURE(VeinTrust)
 
 - (void)webView:(WKWebView *)view didCommitNavigation:(WKNavigation *)navigation {
     VeinSite *site = [_sites objectForKey:view];
-    NSURLComponents *parts = [NSURLComponents componentsWithURL:view.URL resolvingAgainstBaseURL:NO];
+    // A second request can already own view.URL while the preceding
+    // document commits. Only the current history item belongs to that page.
+    NSURL *committed = view.backForwardList.currentItem.URL;
+    NSURLComponents *parts = committed ? [NSURLComponents componentsWithURL:committed resolvingAgainstBaseURL:NO] : nil;
     parts.user = nil;
     parts.password = nil;
     site.url = [VeinTrust isWebURL:parts.URL] ? parts.URL : nil;

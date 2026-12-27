@@ -20,6 +20,8 @@ NS_ASSUME_NONNULL_BEGIN
      completion:(void (^)(BOOL allow))completion;
 // Main-frame actions only, after confirmation and before WebKit proceeds.
 - (void)webView:(WKWebView *)view willAllowNavigationAction:(WKNavigationAction *)action;
+// Only web URLs and generated (blob/data) downloads reach these hooks.
+// Returning YES requests a WKDownload, never a new top-level document.
 - (BOOL)webView:(WKWebView *)view shouldDownloadAction:(WKNavigationAction *)action;
 - (BOOL)webView:(WKWebView *)view shouldDownloadResponse:(WKNavigationResponse *)response;
 @end

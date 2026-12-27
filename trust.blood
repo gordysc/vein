@@ -1,7 +1,8 @@
 namespace vein.trust
 
 // The bridge supplies a lower-case scheme and checks the exact bundle URL.
-// Return cancel (0), web (1), local/embedded (2), or external handoff (3).
+// Return cancel (0), web (1), internal (2), external handoff (3),
+// download only (4), or embedded content that can also download (5).
 @export("vein_navigation_policy")
 pub fn navigation_policy(scheme: [u8], has_host: bool, context: u8) -> u8 {
     // 0 = ordinary top-level or new window, 1 = subframe, 2 = app start page.
@@ -12,7 +13,10 @@ pub fn navigation_policy(scheme: [u8], has_host: bool, context: u8) -> u8 {
     if name == "file" {
         return if context == 2 { 2 } else { 0 }
     }
-    if name == "data" || name == "blob" || name == "about" {
+    if name == "data" || name == "blob" {
+        return if context == 1 { 5 } else { 4 }
+    }
+    if name == "about" {
         return if context == 1 { 2 } else { 0 }
     }
     if name == "" || name == "vein" || name == "javascript" || name == "filesystem" {
@@ -35,11 +39,12 @@ test "local pages and embedded documents stay in their own contexts" {
     assert navigation_policy("vein", true, 0) == 0
     assert navigation_policy("vein", true, 1) == 0
     assert navigation_policy("javascript", false, 1) == 0
-    assert navigation_policy("data", false, 0) == 0
-    assert navigation_policy("blob", false, 0) == 0
+    assert navigation_policy("data", false, 0) == 4
+    assert navigation_policy("blob", false, 0) == 4
     assert navigation_policy("about", false, 0) == 0
     assert navigation_policy("about", false, 1) == 2
-    assert navigation_policy("data", false, 1) == 2
+    assert navigation_policy("data", false, 1) == 5
+    assert navigation_policy("blob", false, 1) == 5
     assert navigation_policy("mailto", false, 0) == 3
     assert navigation_policy("", false, 0) == 0
 }
