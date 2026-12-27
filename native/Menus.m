@@ -209,10 +209,7 @@ static NSMenu *fallbackMenu;
     [self.tabMenu removeAllItems];
     if (NSApp.mainMenu == MainMenu(self.browser)) {
         // A minimized browser may never receive a became-main notification.
-        for (NSWindow *window in NSApp.windows) {
-            if (window == self.browser.window || !(window.visible || window.miniaturized)) continue;
-            if (![window.windowController isKindOfClass:VeinBrowser.class]) continue;
-            VeinBrowser *browser = (VeinBrowser *)window.windowController;
+        for (VeinBrowser *browser in VeinBrowser.openBrowsers) {
             VeinMenus *menus = [browser featureOfClass:VeinMenus.class];
             if (menus) {
                 [menus activate:nil];

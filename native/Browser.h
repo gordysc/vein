@@ -5,7 +5,16 @@ NS_ASSUME_NONNULL_BEGIN
 
 @protocol VeinFeature;
 
+// Posted on the main thread after the live window list or its order changes.
+extern NSNotificationName const VeinOpenBrowsersDidChangeNotification;
+
 @interface VeinBrowser : NSWindowController
++ (instancetype)openRegularWindow;
+// Main-thread snapshots in most-recently-active order. Includes minimized
+// windows, excludes browsers still initializing or already tearing down.
++ (NSArray<VeinBrowser *> *)openBrowsers;
++ (NSArray<VeinBrowser *> *)regularWindows;
+
 // Main thread. Pass nil for a normal window. VeinPrivate supplies the shared
 // ephemeral store for private windows before any features are constructed.
 + (instancetype)openWindowWithPrivateDataStore:(nullable WKWebsiteDataStore *)store;
