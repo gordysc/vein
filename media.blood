@@ -1,0 +1,40 @@
+namespace vein
+
+// The accessory doubles as the way back from mute, even while paused.
+// 0 hidden, 1 playing, 2 muted.
+@export("vein_media_audio")
+pub fn media_audio(muted: bool, audible: bool, toggle: bool) -> u8 {
+    if toggle {
+        if audible && !muted { return 2 }
+    } else if muted { return 2 }
+    if audible { 1 } else { 0 }
+}
+
+// WebKit checks transient user activation. Only the selected web tab may
+// keep a presentation, from entry until dismissal or a change of page.
+// 0 normal controls, 1 site and exit button, 2 request exit.
+@export("vein_media_presentation")
+pub fn media_presentation(presenting: bool, selected: bool, web_site: bool, dismiss: bool) -> u8 {
+    if !presenting { return 0 }
+    if !selected || !web_site || dismiss { 2 } else { 1 }
+}
+
+test "media accessory follows playback and stays available until unmuted" {
+    assert media_audio(false, false, false) == 0
+    assert media_audio(false, false, true) == 0
+    assert media_audio(false, true, false) == 1
+    assert media_audio(false, true, true) == 2
+    assert media_audio(true, false, false) == 2
+    assert media_audio(true, true, false) == 2
+    assert media_audio(true, false, true) == 0
+    assert media_audio(true, true, true) == 1
+}
+
+test "only a selected web page keeps full screen" {
+    assert media_presentation(false, true, true, false) == 0
+    assert media_presentation(true, true, true, false) == 1
+    assert media_presentation(true, false, true, false) == 2
+    assert media_presentation(true, true, false, false) == 2
+    assert media_presentation(true, true, true, true) == 2
+    assert media_presentation(false, false, false, true) == 0
+}

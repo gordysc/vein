@@ -12,6 +12,7 @@ Package {
                 "native/Browser.m"
                 "native/Search.m"
                 "native/Profile.m"
+                "native/Media.m"
                 "native/Trust.m"
                 "native/Navigation.m"
                 "native/History.m"
