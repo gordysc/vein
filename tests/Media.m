@@ -9,7 +9,7 @@ static void check(BOOL ok, NSString *message) {
 }
 
 static void until(NSString *step, BOOL (^ready)(void)) {
-    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:5];
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:10];
     while (!ready()) {
         check(deadline.timeIntervalSinceNow > 0, step);
         [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.025]];
@@ -27,8 +27,8 @@ static BOOL evaluate(WKWebView *view, NSString *expression) {
     return result;
 }
 
-static void activate(WKWebView *view) {
-    NSPoint point = [view convertPoint:NSMakePoint(40, 24) toView:nil];
+static void click(WKWebView *view, CGFloat y) {
+    NSPoint point = [view convertPoint:NSMakePoint(40, y) toView:nil];
     for (NSEventType type = NSEventTypeLeftMouseDown; type <= NSEventTypeLeftMouseUp; type++) {
         NSEvent *event = [NSEvent mouseEventWithType:type location:point modifierFlags:0
             timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:view.window.windowNumber
@@ -48,9 +48,14 @@ static NSButton *exitButton(WKWebView *view) {
 }
 
 static void enter(WKWebView *view) {
-    evaluate(view, @"action = () => movie.requestFullscreen(); true");
-    activate(view);
+    // WebKit refuses a hidden document even for a trusted mouse click.
+    [view.window orderFrontRegardless];
+    until(@"visible before full screen", ^BOOL{
+        return evaluate(view, @"document.visibilityState === 'visible'");
+    });
+    click(view, 74);
     until(@"enter full screen", ^BOOL{ return view.fullscreenState == WKFullscreenStateInFullscreen; });
+    [view.window.contentView layoutSubtreeIfNeeded];
     NSButton *button = exitButton(view);
     NSPoint center = NSMakePoint(NSMidX(button.frame), NSMidY(button.frame));
     NSView *host = view.window.contentView;
@@ -64,7 +69,8 @@ static void enter(WKWebView *view) {
 static void restored(WKWebView *view, VeinBrowser *browser) {
     until(@"return to browser", ^BOOL{
         return view.fullscreenState == WKFullscreenStateNotInFullscreen &&
-               !exitButton(view) && browser.webView.window == browser.window;
+               !exitButton(view) && browser.webView.window == browser.window &&
+               (view == browser.webView || !view.window);
     });
 }
 
@@ -80,7 +86,7 @@ void VeinTest(VeinBrowser *browser) {
         return evaluate(view, @"denied && blocked && sound.paused && bad.error !== null");
     });
 
-    activate(view);
+    click(view, 24);
     until(@"play audio", ^BOOL{ return evaluate(view, @"sound.currentTime > 0 && !sound.paused"); });
     NSStackView *strip = [tabs accessoriesForWebView:view];
     __block NSButton *speaker;
@@ -91,7 +97,7 @@ void VeinTest(VeinBrowser *browser) {
         return speaker != nil;
     });
     check(!NSIsEmptyRect(speaker.visibleRect) && speaker.window == browser.window, @"visible speaker");
-    check(evaluate(view, @"!window.webkit?.messageHandlers?.veinMedia && !window.veinSetMuted"),
+    check(evaluate(view, @"!window.webkit?.messageHandlers?.veinMedia"),
           @"isolated media bridge");
     WKWebView *other = [tabs openRequest:nil background:NO];
     [speaker performClick:nil];
@@ -108,8 +114,17 @@ void VeinTest(VeinBrowser *browser) {
     until(@"pause and seek audio", ^BOOL{
         return speaker.hidden && evaluate(view, @"sound.paused && !sound.seeking && sound.currentTime >= 1.9");
     });
+    click(view, 120);
+    until(@"playing in another origin's open shadow tree", ^BOOL{ return !speaker.hidden; });
+    [speaker performClick:nil];
+    until(@"mute embedded audio", ^BOOL{ return evaluate(view, @"frameState === 'muted'"); });
+    [speaker performClick:nil];
+    until(@"unmute embedded audio", ^BOOL{ return evaluate(view, @"frameState === 'unmuted'") && !speaker.hidden; });
+    evaluate(view, @"child.remove(); true");
+    until(@"forget removed frame", ^BOOL{ return speaker.hidden; });
+
     evaluate(view, @"action = () => movie.play(); true");
-    activate(view);
+    click(view, 24);
     until(@"play video", ^BOOL{ return evaluate(view, @"movie.currentTime > 0 && movie.videoWidth == 64"); });
     check(speaker.hidden, @"video without an audio track stays quiet");
     evaluate(view, @"movie.pause(); movie.currentTime = 2; true");
@@ -118,25 +133,28 @@ void VeinTest(VeinBrowser *browser) {
     });
 
     enter(view);
+    until(@"same-document history update", ^BOOL{ return [view.URL.fragment isEqual:@"watch"]; });
+    check(view.fullscreenState == WKFullscreenStateInFullscreen, @"keep full screen on replaceState");
     [NSApp sendEvent:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
         timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:view.window.windowNumber context:nil
         characters:@"\e" charactersIgnoringModifiers:@"\e" isARepeat:NO keyCode:53]];
     restored(view, browser);
+    until(@"exit gives no activation to reenter", ^BOOL{ return [view.title isEqual:@"Reentry denied"]; });
     enter(view);
     [exitButton(view) performClick:nil];
     restored(view, browser);
     enter(view);
     [tabs selectWebView:other];
     restored(view, browser);
-    check(!view.window, @"hidden tab remains detached");
+    check(browser.webView == other, @"switch away from full screen");
     until(@"document exited", ^BOOL{ return evaluate(view, @"!document.fullscreenElement"); });
     [tabs selectWebView:view];
-    until(@"visible again", ^BOOL{ return evaluate(view, @"document.visibilityState === 'visible'"); });
+
     enter(view);
     [view loadRequest:[NSURLRequest requestWithURL:[url URLByAppendingPathComponent:@"next"]]];
     restored(view, browser);
     until(@"navigate", ^BOOL{ return [view.URL.path isEqual:@"/next"] && !view.loading; });
-    activate(view);
+    click(view, 24);
     until(@"resume sound on new page", ^BOOL{ return !speaker.hidden && evaluate(view, @"!sound.paused"); });
     [speaker performClick:nil];
     until(@"mute before reload", ^BOOL{ return evaluate(view, @"sound.muted"); });
@@ -146,8 +164,24 @@ void VeinTest(VeinBrowser *browser) {
     });
     [speaker performClick:nil];
     until(@"unmute after reload", ^BOOL{ return evaluate(view, @"!sound.muted && silent.muted"); });
-    activate(view);
+    click(view, 24);
     until(@"playing before close", ^BOOL{ return !speaker.hidden && evaluate(view, @"!sound.paused"); });
+    enter(view);
+    // Block the content thread longer than the native exit deadline.
+    __block BOOL responsive = NO;
+    [view evaluateJavaScript:@"const until = performance.now() + 3500; while (performance.now() < until) {}"
+           completionHandler:^(id result, NSError *error) {
+        check(!error, @"bounded script finished");
+        responsive = YES;
+    }];
+    NSWindow *presentation = view.window;
+    [exitButton(view) performClick:nil];
+    until(@"browser accessible during blocked script", ^BOOL{
+        return !presentation.visible && browser.window.visible && browser.addressField.window == browser.window;
+    });
+    check(!responsive, @"exit without waiting for the page");
+    until(@"page responsive", ^{ return responsive; });
+    restored(view, browser);
     enter(view);
     [tabs closeWebView:view];
     restored(view, browser);

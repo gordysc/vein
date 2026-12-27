@@ -1,18 +1,21 @@
-// A private WKContentWorld in each frame. The page can't invoke the native
-// handler or replace these functions. Report track state, never media URLs.
+// A private WKContentWorld per frame. Report track state, never media URLs.
 (() => {
     const channel = window.webkit.messageHandlers.veinMedia;
     const id = crypto.getRandomValues(new Uint32Array(4)).join("-");
+    const players = new Set();
     const silenced = new WeakSet();
     let muted = false;
     let reported;
+    let active = true;
 
     function update() {
+        if (!active) return;
         let audible = false;
-        for (const item of document.querySelectorAll("audio, video")) {
-            // A removed element's final pause no longer reaches the window.
-            item.addEventListener("pause", update);
-            item.audioTracks.addEventListener("change", update);
+        for (const item of players) {
+            if (!item.isConnected) {
+                players.delete(item);
+                continue;
+            }
             if (muted && !item.muted) {
                 silenced.add(item);
                 item.muted = true;
@@ -25,27 +28,60 @@
                 audible = true;
             }
         }
-        if (reported !== audible) {
-            reported = audible;
-            channel.postMessage([id, audible]).then(setMuted);
-        }
+
+        // Leave a reply pending for the next mute change. Native script
+        // evaluation can give a page a gesture even in an isolated world.
+        const state = players.size ? audible : null;
+        if (reported === state) return;
+        reported = state;
+        channel.postMessage([id, state, muted]).then(value => {
+            if (!active || typeof value !== "boolean" || value === muted) return;
+            muted = value;
+            reported = undefined;
+            update();
+        });
     }
 
-    function setMuted(value) {
-        if (muted === value) return;
-        muted = value;
+    function discover(element) {
+        if (element instanceof HTMLMediaElement && !players.has(element)) {
+            players.add(element);
+            for (const name of ["play", "playing", "pause", "ended", "volumechange", "emptied", "error"])
+                element.addEventListener(name, update);
+            for (const name of ["change", "addtrack", "removetrack"])
+                element.audioTracks.addEventListener(name, update);
+        }
+        if (element.shadowRoot) watch(element.shadowRoot);
+    }
+
+    function scan(root) {
+        if (root instanceof Element) discover(root);
+        for (const element of root.querySelectorAll("*")) discover(element);
+    }
+
+    const observer = new MutationObserver(records => {
+        for (const record of records) {
+            for (const node of record.addedNodes) {
+                if (node instanceof Element) scan(node);
+            }
+        }
+        if (players.size) update();
+    });
+    function watch(root) {
+        observer.observe(root, {childList: true, subtree: true});
+        scan(root);
+    }
+
+    watch(document);
+    window.addEventListener("pageshow", () => {
+        active = true;
+        watch(document);
         update();
-    }
-    globalThis.veinSetMuted = setMuted;
-    for (const name of ["play", "playing", "pause", "ended", "volumechange", "emptied", "error"]) {
-        window.addEventListener(name, event => {
-            if (event.target instanceof HTMLMediaElement) update();
-        }, true);
-    }
-    window.addEventListener("pageshow", update);
+    });
     window.addEventListener("pagehide", event => {
         if (!event.isTrusted) return;
+        active = false;
+        observer.disconnect();
         reported = undefined;
-        channel.postMessage([id, null]);
+        channel.postMessage([id, null, muted]);
     });
 })();

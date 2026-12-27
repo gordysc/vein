@@ -2,6 +2,7 @@
 #import <AVFoundation/AVFoundation.h>
 
 int main(int argc, char **argv) {
+    if (argc != 2) return 1;
     @autoreleasepool {
         NSURL *url = [NSURL fileURLWithPath:@(argv[1])];
         AVAssetWriter *writer = [AVAssetWriter assetWriterWithURL:url fileType:AVFileTypeMPEG4 error:nil];

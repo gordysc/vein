@@ -11,19 +11,21 @@ static WKContentWorld *mediaWorld(void) {
     return [WKContentWorld worldWithName:@"org.gordysc.vein.media"];
 }
 
+typedef void (^MediaReply)(id, NSString *);
+
 @interface VeinMediaTab : NSObject
-@property(nonatomic, weak) WKWebView *view;
+@property(nonatomic, weak) NSView *container;
+@property(nonatomic) NSTimer *exitTimer;
 @property(nonatomic) NSButton *speaker;
-@property(nonatomic) NSMutableDictionary<NSString *, WKFrameInfo *> *frames;
+@property(nonatomic) NSMutableDictionary<NSString *, MediaReply> *replies;
 @property(nonatomic) NSMutableSet<NSString *> *audible;
 @property(nonatomic) BOOL muted;
 @end
 
 @implementation VeinMediaTab
-- (instancetype)initWithView:(WKWebView *)view {
+- (instancetype)init {
     if ((self = [super init])) {
-        _view = view;
-        _frames = [NSMutableDictionary dictionary];
+        _replies = [NSMutableDictionary dictionary];
         _audible = [NSMutableSet set];
         _speaker = [NSButton buttonWithTitle:@"" target:self action:@selector(toggle:)];
         _speaker.bordered = NO;
@@ -45,16 +47,19 @@ static WKContentWorld *mediaWorld(void) {
     _speaker.accessibilityLabel = label;
 }
 
+- (void)finishReplies:(id)value {
+    NSArray *pending = _replies.allValues;
+    [_replies removeAllObjects];
+    for (MediaReply reply in pending) reply(value, nil);
+}
+
 - (void)toggle:(id)sender {
     [self updateSpeaker:YES];
-    for (WKFrameInfo *frame in _frames.allValues) {
-        [_view callAsyncJavaScript:@"veinSetMuted(muted)" arguments:@{@"muted": @(_muted)}
-                           inFrame:frame inContentWorld:mediaWorld() completionHandler:nil];
-    }
+    [self finishReplies:@(_muted)];
 }
 
 - (void)clearFrames {
-    [_frames removeAllObjects];
+    [self finishReplies:nil];
     [_audible removeAllObjects];
     [self updateSpeaker:NO];
 }
@@ -98,9 +103,12 @@ VEIN_FEATURE(VeinMedia)
 }
 
 - (void)configureWebView:(WKWebView *)view {
-    [_tabs setObject:[[VeinMediaTab alloc] initWithView:view] forKey:view];
+    [_tabs setObject:[VeinMediaTab new] forKey:view];
     [view addObserver:self forKeyPath:@"fullscreenState" options:0 context:NULL];
-    [view addObserver:self forKeyPath:@"URL" options:0 context:NULL];
+}
+
+- (void)didShowWebView:(WKWebView *)view {
+    [_tabs objectForKey:view].container = view.superview;
 }
 
 - (void)tabsChanged:(NSNotification *)notification {
@@ -119,15 +127,17 @@ VEIN_FEATURE(VeinMedia)
     VeinMediaTab *tab = [_tabs objectForKey:message.webView];
     NSArray *body = message.body;
     NSString *frame = body.firstObject;
-    if (body.lastObject == NSNull.null) {
-        [tab.frames removeObjectForKey:frame];
-    } else {
-        tab.frames[frame] = message.frameInfo;
-    }
-    if ([body.lastObject isEqual:@YES]) [tab.audible addObject:frame];
+    id playing = body[1];
+    MediaReply previous = tab.replies[frame];
+    if (previous) previous(nil, nil);
+    [tab.replies removeObjectForKey:frame];
+    if ([playing isEqual:@YES]) [tab.audible addObject:frame];
     else [tab.audible removeObject:frame];
     [tab updateSpeaker:NO];
-    reply(@(tab.muted), nil);
+
+    if (!tab || playing == NSNull.null) reply(nil, nil);
+    else if (tab.muted != [body[2] boolValue]) reply(@(tab.muted), nil);
+    else tab.replies[frame] = [reply copy];
 }
 
 - (void)removeExitButton {
@@ -143,20 +153,43 @@ VEIN_FEATURE(VeinMedia)
 }
 
 - (void)updatePresentation:(WKWebView *)view dismiss:(BOOL)dismiss {
+    VeinMediaTab *tab = [_tabs objectForKey:view];
     VeinTrust *trust = [_browser featureOfClass:VeinTrust.class];
     NSURL *site = [trust committedURLForWebView:view];
     BOOL presenting = view.fullscreenState == WKFullscreenStateEnteringFullscreen ||
                       view.fullscreenState == WKFullscreenStateInFullscreen;
-    uint8_t action = vein_media_presentation(presenting, view == _browser.webView, site.host.length > 0, dismiss);
+    uint8_t action = vein_media_presentation(presenting, view == _browser.webView,
+                                              site.host.length > 0, dismiss || tab.exitTimer != nil);
     if (action == Normal) {
         if (_presenter == view) [self removeExitButton];
+        if (view.fullscreenState == WKFullscreenStateNotInFullscreen) {
+            [tab.exitTimer invalidate];
+            tab.exitTimer = nil;
+        }
         return;
     }
     if (action == RequestExit) {
-        // Let WebKit finish returning the live view to its original container.
-        // Closing all presentations here can leave the page detached on macOS.
-        [view callAsyncJavaScript:@"if (document.fullscreenElement) await document.exitFullscreen()"
-                       arguments:@{} inFrame:nil inContentWorld:mediaWorld() completionHandler:nil];
+        // Use the presentation window's native Escape action. This works
+        // without evaluating script or granting the page user activation.
+        if (!tab.exitTimer) {
+            // A blocked content process may never respond to the normal exit.
+            __weak WKWebView *weakView = view;
+            __weak NSWindow *browserWindow = _browser.window;
+            __weak NSWindow *originalWindow = view.window;
+            tab.exitTimer = [NSTimer scheduledTimerWithTimeInterval:2 repeats:NO block:^(NSTimer *timer) {
+                NSWindow *presentation = weakView.window ?: originalWindow;
+                [weakView closeAllMediaPresentationsWithCompletionHandler:nil];
+                // WebKit may wait for the web process even after a forced
+                // close. Return access to the browser controls immediately.
+                if (presentation && presentation != browserWindow && presentation.visible) {
+                    [presentation orderOut:nil];
+                    [browserWindow orderFront:nil];
+                }
+            }];
+        }
+        if (view.fullscreenState == WKFullscreenStateInFullscreen && view.window != _browser.window) {
+            [view.window cancelOperation:self];
+        }
         return;
     }
     if (action != ShowExit || _exitButton || view.fullscreenState != WKFullscreenStateInFullscreen) return;
@@ -188,13 +221,20 @@ VEIN_FEATURE(VeinMedia)
 
 - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(WKWebView *)view
                         change:(NSDictionary *)change context:(void *)context {
-    BOOL navigating = [keyPath isEqualToString:@"URL"];
-    [self updatePresentation:view dismiss:navigating];
-    // WebKit may reinsert its view after the browser switched tabs.
-    if (!navigating && view.fullscreenState == WKFullscreenStateNotInFullscreen &&
-        view != _browser.webView && view.window == _browser.window) {
-        [view removeFromSuperview];
-    }
+    [self updatePresentation:view dismiss:NO];
+    if (view.fullscreenState != WKFullscreenStateNotInFullscreen) return;
+    // WebKit can complete a forced exit without restoring its placeholder,
+    // or restore an old view after the user has already switched tabs.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSView *container = [self.tabs objectForKey:view].container;
+        if (!container || view.fullscreenState != WKFullscreenStateNotInFullscreen) return;
+        if (view != self.browser.webView) {
+            if (view.superview == container) [view removeFromSuperview];
+        } else if (view.superview != container) {
+            view.frame = container.bounds;
+            [container addSubview:view positioned:NSWindowBelow relativeTo:nil];
+        }
+    });
 }
 
 - (void)webView:(WKWebView *)view didStartProvisionalNavigation:(WKNavigation *)navigation {
@@ -215,7 +255,9 @@ VEIN_FEATURE(VeinMedia)
 }
 
 - (void)willCloseWebView:(WKWebView *)view {
-    [view removeObserver:self forKeyPath:@"URL"];
+    VeinMediaTab *tab = [_tabs objectForKey:view];
+    [tab.exitTimer invalidate];
+    [tab clearFrames];
     [view removeObserver:self forKeyPath:@"fullscreenState"];
     if (_presenter == view) [self removeExitButton];
     [view setAllMediaPlaybackSuspended:YES completionHandler:nil];

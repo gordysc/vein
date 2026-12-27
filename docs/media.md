@@ -7,8 +7,9 @@ the tab stops its playback.
 
 Use the site's full-screen control after interacting with the page. The
 button at the top of the screen shows the top-level site's scheme, host
-and port. Click it or press Escape to leave full screen. Navigation and
-closing the tab also return you to the browser.
+and port. Click it or press Escape to leave full screen. Switching tabs,
+closing the tab and navigating to another document also return you to the
+browser. Updating a video's position in the URL keeps full screen open.
 
 ## Format and control limits
 
@@ -19,10 +20,11 @@ leaves the page and its other controls available.
 
 The speaker indicates an enabled, unmuted audio track playing at nonzero
 volume. It cannot measure whether the samples are silent. It controls
-HTML audio and video elements in the document and its frames, including
-elements that start playing while the tab is muted. It leaves elements
-that were already muted alone. Web Audio graphs, detached elements and
-players in shadow trees are outside that control.
+HTML audio and video elements in the document, embedded frames and open
+shadow trees discovered as the page loads or adds elements. It leaves
+elements that were already muted alone. Web Audio graphs, detached
+elements, closed shadow trees and shadow roots attached to existing
+elements without a visible DOM change are outside that control.
 
 ## Desktop check
 
@@ -39,9 +41,14 @@ with AppKit events and the system WebKit engine.
 - Both samples advanced, paused and sought to two seconds. Muting the
   background tab left playback running. Unmuting preserved a page-muted
   element. A video without an audio track showed no speaker.
-- The native exit button identified the loopback site and received hit
-  tests. Escape, clicking the button, navigation and closing the playing
-  tab restored the browser. The closed tab's audio paused.
+- A second loopback origin played audio inside an open shadow tree.
+  Muting and unmuting worked, and removing the frame cleared the speaker.
+- The native exit button identified the site and passed AppKit hit testing.
+  Escape, clicking the button, switching tabs, navigation and closing the
+  playing tab restored the browser. The closed tab's audio paused.
+- Replacing the current history entry preserved full screen. A page could
+  not reenter automatically after Escape. A bounded busy script held up
+  the page, but the browser controls returned before the script finished.
 
 The checks exercise a synthetic Escape key event and silent samples.
 They do not verify speaker output, a physical keyboard or third-party sites.
