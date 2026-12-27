@@ -151,7 +151,11 @@ VEIN_FEATURE(VeinNavigation)
             [self.searchProvider showInvalidAddressMessage];
         }
     }
-    if (!url || ![self openURL:url]) return NO;
+    return url && [self submitURL:url];
+}
+
+- (BOOL)submitURL:(NSURL *)url {
+    if (![self openURL:url]) return NO;
     [NSNotificationCenter.defaultCenter postNotificationName:VeinUserInteraction object:self.browser.webView];
     return YES;
 }

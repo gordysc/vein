@@ -427,7 +427,7 @@ VEIN_FEATURE(VeinHistory)
                 if (!view || view != self.browser.webView) return;
                 [self.browser prepareForNavigationCommand];
                 VeinNavigation *navigation = [self.browser featureOfClass:VeinNavigation.class];
-                if ([navigation openURL:url]) [self.browser.window makeFirstResponder:view];
+                if ([navigation submitURL:url]) [self.browser.window makeFirstResponder:view];
                 else restoreFocus();
             });
         } else {

@@ -381,7 +381,7 @@ VEIN_FEATURE(VeinBookmarks)
             // fresh leave prompt even if the previous one was cancelled.
             [browser prepareForNavigationCommand];
             VeinNavigation *navigation = [browser featureOfClass:VeinNavigation.class];
-            [navigation openURL:url];
+            [navigation submitURL:url];
         }
         [browser.window makeFirstResponder:browser.webView];
     };
