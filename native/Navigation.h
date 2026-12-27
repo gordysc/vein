@@ -6,10 +6,13 @@ NS_ASSUME_NONNULL_BEGIN
 // Same-document traversals may not reach the navigation delegate.
 FOUNDATION_EXPORT NSNotificationName const VeinNavigationRequested;
 
+@protocol VeinSearchProvider <NSObject>
 // Called only on explicit submission of ordinary terms. Return nil if
 // unavailable (the search feature owns provider feedback).
-@protocol VeinSearchProvider <NSObject>
 - (nullable NSURL *)searchURLForTerms:(NSString *)terms;
+@optional
+// Feedback only. Rejected addresses are never passed to the provider.
+- (void)showInvalidAddressMessage;
 @end
 
 @interface VeinNavigation : NSObject <VeinFeature>
