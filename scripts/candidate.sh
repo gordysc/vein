@@ -27,6 +27,11 @@ field() { plutil -extract "$1" raw "$app/Contents/Info.plist"; }
 [[ $(field CFBundleIdentifier) == org.gordysc.vein ]] || fail 'wrong app'
 [[ $(field VeinSourceRevision) == "$revision" ]] || fail 'revision mismatch'
 [[ $(field CFBundleShortVersionString) == "$version" && $(field CFBundleVersion) == "$version" ]] || fail 'version mismatch'
+tree=
+if [[ $version == 2.* ]]; then
+    tree=$(plutil -extract VeinSourceTree raw -expect string "$app/Contents/Info.plist") || fail 'missing source tree'
+    [[ $tree =~ ^[0-9a-f]{40}$ ]] || fail 'invalid source tree'
+fi
 
 os=$(sw_vers -productVersion)
 build=$(sw_vers -buildVersion)
@@ -38,7 +43,8 @@ webkit=$(plutil -extract CFBundleVersion raw /System/Library/Frameworks/WebKit.f
 cat <<REPORT
 ## Vein $version candidate · $(date -u +%Y-%m-%dT%H:%M:%SZ)
 
-- Revision: $revision
+- Revision: $revision${tree:+
+- Source tree: $tree}
 - Package: $name
 - SHA-256: $digest
 - macOS $os ($build), $arch, system WebKit $webkit
@@ -68,5 +74,17 @@ cat <<REPORT
 | Remaining milestone issues and required checks | Pending | |
 | Developer ID, notarization and distribution assessment | Pending | |
 | Signed camera and microphone checks (site permissions builds) | Pending | |
-| Publication and fresh download, checksum and launch | Pending | |
 REPORT
+if [[ $version == 2.* ]]; then
+    cat <<'REPORT'
+| Source tree matches tested tree | Pending | |
+| Published V1 upgrade | Pending | |
+| Clean install and upgrade on this macOS version | Pending | |
+| Local suite and browsing journeys | Pending | |
+| Performance budgets | Pending | |
+| VoiceOver and keyboard | Pending | |
+| V2 privacy checks | Pending | |
+| V2 switching guide | Pending | |
+REPORT
+fi
+echo '| Publication and fresh download, checksum and launch | Pending | |'
