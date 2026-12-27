@@ -240,9 +240,21 @@ VEIN_FEATURE(VeinErrors)
     }];
 }
 
+- (VeinLoad *)recoveryForView:(WKWebView *)view {
+    VeinLoad *load = [self.loads objectForKey:view];
+    // pushState can add an entry without changing URL or loading. Refresh
+    // only the live document, never a failed traversal's original target.
+    VeinRecoveryDocument *document = [self.documents objectForKey:view];
+    WKBackForwardListItem *cursor = view.backForwardList.currentItem;
+    if (document.live && cursor != load.selected && [cursor.URL isEqual:view.URL]) {
+        document.item = cursor;
+    }
+    return load;
+}
+
 - (void)retry:(NSButton *)sender {
     WKWebView *view = self.browser.webView;
-    VeinLoad *load = [self.loads objectForKey:view];
+    VeinLoad *load = [self recoveryForView:view];
     if (!load.title || load.retry == BackOnly) return;
     if (load.retry == RevisitItem) {
         [view goToBackForwardListItem:load.selected];
@@ -266,7 +278,7 @@ VEIN_FEATURE(VeinErrors)
 
 - (void)back:(NSButton *)sender {
     WKWebView *view = self.browser.webView;
-    VeinLoad *load = [self.loads objectForKey:view];
+    VeinLoad *load = [self recoveryForView:view];
     if (!load.previous.live) {
         [self.browser loadStartPage:view];
     } else if (load.previous.item != view.backForwardList.currentItem) {

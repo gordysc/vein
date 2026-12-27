@@ -125,6 +125,13 @@ static void CheckInterruptedHistory(VeinBrowser *browser, NSURL *base, NSURL *ot
     Wait(^BOOL{ return !Panel(view) && !view.hidden && view.backForwardList.currentItem == section; });
 }
 
+static void PushSameURL(WKWebView *view) {
+    WKBackForwardListItem *before = view.backForwardList.currentItem;
+    [view evaluateJavaScript:@"history.pushState({}, '')" completionHandler:nil];
+    Wait(^BOOL{ return view.backForwardList.currentItem != before; });
+    Check(Panel(view) && [view.URL isEqual:before.URL]);
+}
+
 static void CheckPartialLoads(VeinBrowser *browser, NSURL *base) {
     WKWebView *view = browser.webView;
     for (NSString *method in @[@"GET", @"POST"]) {
@@ -140,6 +147,7 @@ static void CheckPartialLoads(VeinBrowser *browser, NSURL *base) {
         Wait(^BOOL{ return !view.loading && Panel(view); });
         [view evaluateJavaScript:@"history.pushState({}, '', '#later')" completionHandler:nil];
         Wait(^BOOL{ return [view.URL.fragment isEqual:@"later"]; });
+        PushSameURL(view);
         Check(Panel(view) && !Find(Panel(view), get ? @"Back" : @"Retry"));
         Click(view, get ? @"Retry" : @"Back");
         Wait(^BOOL{ return !Panel(view) && !view.loading && [view.title isEqual:get ? @"Complete" : @"Form"]; });
@@ -156,6 +164,13 @@ static void CheckRedirects(VeinBrowser *browser, NSURL *base) {
         [view evaluateJavaScript:script completionHandler:nil];
         BOOL get = [status isEqual:@"303"];
         Wait(^BOOL{ return !view.loading && [view.title isEqual:get ? @"Redirected GET" : @"Retained POST"]; });
+        if (!get) {
+            Submit(browser, [base URLByAppendingPathComponent:@"drop"]);
+            Wait(^BOOL{ return !view.loading && Panel(view); });
+            PushSameURL(view);
+            Click(view, @"Back");
+            Check(!Panel(view) && !browser.window.attachedSheet && [view.title isEqual:@"Retained POST"]);
+        }
         [view.navigationDelegate webViewWebContentProcessDidTerminate:view];
         Click(view, @"Retry");
         Wait(^BOOL{ return browser.window.attachedSheet || !Panel(view); });
