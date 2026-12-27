@@ -337,6 +337,18 @@ void VeinTest(VeinBrowser *browser) {
         CHECK([settings setRestoreOnStartup:YES error:NULL]);
         Seed(browser, tabs);
         CHECK(!session.canReopenClosedTab);
+        // A second window must leave the running session undisturbed.
+        NSDictionary *live = Snapshot();
+        VeinBrowser *other = [VeinBrowser new];
+        [other showWindow:nil];
+        WAIT((!other.webView.loading && [other isStartPage:other.webView.URL]) || other.window.attachedSheet);
+        CHECK(!other.window.attachedSheet && [Snapshot() isEqual:live]);
+        [other.webView loadRequest:Request(@"/other")];
+        WAIT(Loaded(other.webView, @"/other"));
+        CHECK([Snapshot() isEqual:live]);
+        [other.window performClose:nil];
+        WAIT(!other.window.visible);
+        CHECK([Snapshot() isEqual:live]);
         VeinTestMarkPassed();
         [NSApp terminate:nil];
         return;

@@ -68,6 +68,7 @@ static NSDictionary *ReadSnapshot(void) {
     NSMapTable<WKWebView *, NSString *> *_committed;
     NSDictionary *_interrupted;
     NSDictionary *_latest;
+    BOOL _startupWindow;
     BOOL _started;
     BOOL _restoring;
     BOOL _finished;
@@ -279,9 +280,14 @@ VEIN_FEATURE(VeinSession)
 
 - (void)didShowWebView:(WKWebView *)view {
     if (!view.configuration.websiteDataStore.isPersistent) return;
+    // The profile has one snapshot. Claim it for the first normal window
+    // before external URL handling can defer startup to the next run loop.
+    static BOOL claimedStartup;
     if (_started) {
         [self save];
-    } else {
+    } else if (!claimedStartup) {
+        claimedStartup = YES;
+        _startupWindow = YES;
         // An external URL may have claimed the initial load before us.
         dispatch_async(dispatch_get_main_queue(), ^{
             if (!self->_started && !self->_finished) [self startInBackground:YES];
@@ -331,7 +337,7 @@ VEIN_FEATURE(VeinSession)
 }
 
 - (BOOL)openInitialPage {
-    if (!_browser.webView.configuration.websiteDataStore.isPersistent) return NO;
+    if (!_startupWindow) return NO;
     for (id<VeinExternalStartup> feature in _browser.features) {
         if ([feature respondsToSelector:@selector(hasPendingExternalURLs)] &&
             feature.hasPendingExternalURLs) return NO;
