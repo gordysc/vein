@@ -57,7 +57,7 @@ static BOOL Clean(void) {
     return YES;
 }
 
-static void RunTransfers(VeinBrowser *browser) {
+void VeinTest(VeinBrowser *browser) {
     VeinTransfers *transfers = [browser featureOfClass:NSClassFromString(@"VeinTransfers")];
     VeinTabs *tabs = [browser featureOfClass:NSClassFromString(@"VeinTabs")];
     Check(transfers && tabs);
@@ -89,17 +89,20 @@ static void RunTransfers(VeinBrowser *browser) {
         }), "v@:@@?");
 
     WKWebView *view = browser.webView;
-    [view loadRequest:[NSURLRequest requestWithURL:base]];
-    Await([view.title isEqual:@"Files"] && !view.loading);
-    Script(view, @"single.click()");
+    WKWebView *upload = [tabs openRequest:[NSURLRequest requestWithURL:base] background:NO];
+    Await([upload.title isEqual:@"Files"] && !upload.loading);
+    Script(upload, @"single.click()");
     Await(uploads == 1);
-    Check([Script(view, @"single.files.length") intValue] == 0);
-    Script(view, @"single.click()");
-    Await(uploads == 2 && [Script(view, @"single.files.length") intValue] == 1);
-    Check([Script(view, @"single.files[0].name") isEqual:@"one.txt"]);
-    Script(view, @"many.click()");
-    Await(uploads == 3 && [Script(view, @"many.files.length") intValue] == 2);
-    Check([Script(view, @"Array.from(many.files, f=>f.name).join()") isEqual:@"one.txt,two.txt"]);
+    Check([Script(upload, @"single.files.length") intValue] == 0);
+    Script(upload, @"single.click()");
+    Await(uploads == 2 && [Script(upload, @"single.files.length") intValue] == 1);
+    Check([Script(upload, @"single.files[0].name") isEqual:@"one.txt"]);
+    Script(upload, @"many.click()");
+    Await(uploads == 3 && [Script(upload, @"many.files.length") intValue] == 2);
+    Check([Script(upload, @"Array.from(many.files, f=>f.name).join()") isEqual:@"one.txt,two.txt"]);
+
+    [tabs closeWebViewWithoutConfirmation:upload];
+    Await(browser.webView == view);
 
     NSArray *items = [transfers valueForKey:@"items"];
     WKWebView *downloader = [tabs openRequest:[NSURLRequest requestWithURL:base] background:NO];
@@ -141,11 +144,4 @@ static void RunTransfers(VeinBrowser *browser) {
     for (NSUInteger i = 0; i < expected.length; i++) ((uint8_t *)expected.mutableBytes)[i] = (uint8_t)i;
     Check(Clean() && [[NSData dataWithContentsOfURL:report] isEqual:expected]);
     VeinTestPass(browser);
-}
-
-void VeinTest(VeinBrowser *browser) {
-    // Keep the main dispatch queue available to WebKit during run loop waits.
-    [NSTimer scheduledTimerWithTimeInterval:0.01 repeats:NO block:^(NSTimer *timer) {
-        RunTransfers(browser);
-    }];
 }
