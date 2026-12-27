@@ -148,6 +148,14 @@ VEIN_FEATURE(VeinHistory)
     }
 }
 
+- (void)transferWebView:(WKWebView *)view toFeature:(VeinHistory *)destination {
+    if ([self.pages objectForKey:view].pendingTitleURL) {
+        [view removeObserver:self forKeyPath:@"title" context:&TitleContext];
+        [view addObserver:destination forKeyPath:@"title" options:0 context:&TitleContext];
+    }
+    VeinMoveRecord(self.pages, destination.pages, view);
+}
+
 - (void)willCloseWebView:(WKWebView *)view {
     [self stopWaitingForTitle:view];
     [self.pages removeObjectForKey:view];

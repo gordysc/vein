@@ -78,6 +78,11 @@ VEIN_FEATURE(VeinTrust)
     view.navigationDelegate = self;
 }
 
+- (void)transferWebView:(WKWebView *)view toFeature:(VeinTrust *)destination {
+    VeinMoveRecord(_sites, destination->_sites, view);
+    view.navigationDelegate = destination;
+}
+
 - (void)willCloseWebView:(WKWebView *)view {
     view.navigationDelegate = nil;
     [_sites removeObjectForKey:view];
