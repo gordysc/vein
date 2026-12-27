@@ -93,11 +93,11 @@ static NSMenu *fallbackMenu;
     VeinAddMenuItem(file, @"Open Location…", @"l", Command, self, @selector(openLocation:));
     [file addItem:NSMenuItem.separatorItem];
     VeinAddMenuItem(file, @"Close Tab", @"w", Command, self, @selector(closeTab:));
-    VeinAddMenuItem(file, @"Close Window", @"w", Command | Shift, nil, @selector(performClose:));
+    VeinAddMenuItem(file, @"Close Window", @"W", Command | Shift, nil, @selector(performClose:));
 
     NSMenu *edit = VeinMenu(browser, @"Edit");
     VeinAddMenuItem(edit, @"Undo", @"z", Command, nil, @selector(undo:));
-    VeinAddMenuItem(edit, @"Redo", @"z", Command | Shift, nil, @selector(redo:));
+    VeinAddMenuItem(edit, @"Redo", @"Z", Command | Shift, nil, @selector(redo:));
     [edit addItem:NSMenuItem.separatorItem];
     VeinAddMenuItem(edit, @"Cut", @"x", Command, nil, @selector(cut:));
     VeinAddMenuItem(edit, @"Copy", @"c", Command, nil, @selector(copy:));
@@ -118,7 +118,7 @@ static NSMenu *fallbackMenu;
     VeinAddMenuItem(window, @"Minimize", @"m", Command, nil, @selector(performMiniaturize:));
     VeinAddMenuItem(window, @"Zoom", @"", 0, nil, @selector(performZoom:));
     [window addItem:NSMenuItem.separatorItem];
-    VeinAddMenuItem(window, @"Show Previous Tab", @"\t", NSEventModifierFlagControl | Shift,
+    VeinAddMenuItem(window, @"Show Previous Tab", @"\x19", NSEventModifierFlagControl | Shift,
                     self, @selector(cycleTab:));
     VeinAddMenuItem(window, @"Show Next Tab", @"\t", NSEventModifierFlagControl,
                     self, @selector(cycleTab:));
@@ -133,6 +133,11 @@ static NSMenu *fallbackMenu;
     [center addObserver:self selector:@selector(tabsChanged:) name:VeinTabsDidChangeNotification
                  object:nil];
     return self;
+}
+
+// A browser can launch in the background before AppKit has a main window.
+- (void)didShowWebView:(WKWebView *)view {
+    if (NSApp.mainMenu == fallbackMenu) [self activate:nil];
 }
 
 - (void)activate:(NSNotification *)notification {
