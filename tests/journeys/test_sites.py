@@ -3,6 +3,7 @@ from http.client import HTTPConnection
 from urllib.parse import urlsplit
 
 from sites import REPORT, sites
+from upgrade import FORM, LAST_ROW, PAYLOAD, check_bookmarks, check_session, inventory
 
 
 def request(site, path, body=None, cookie=""):
@@ -16,6 +17,50 @@ def request(site, path, body=None, cookie=""):
 
 
 class SitesTest(unittest.TestCase):
+    def test_upgrade_checkpoints(self):
+        with inventory() as (origin, counts):
+            self.assertIn(b"<input", request(origin, FORM)[2])
+            self.assertEqual(request(origin, "/select", "")[0], 204)
+            self.assertEqual(request(origin, "/review")[0], 200)
+            self.assertEqual(request(origin, "/select", "")[0], 409)
+            connection = HTTPConnection(urlsplit(origin).netloc, timeout=5)
+            try:
+                connection.request("GET", "/slow")
+                response = connection.getresponse()
+                self.assertIn("attachment", response.headers["Content-Disposition"])
+                self.assertEqual(response.read(len(PAYLOAD) - len(LAST_ROW)), PAYLOAD[:-len(LAST_ROW)])
+                self.assertEqual(request(origin, "/resume", "")[0], 204)
+                self.assertEqual(response.read(), LAST_ROW)
+            finally:
+                connection.close()
+            self.assertEqual(counts, {FORM: 1, "/review": 1, "/slow": 1})
+            self.assertEqual(request(origin, "/500")[0], 404)
+            self.assertEqual(counts["unexpected"], 1)
+
+    def test_reject_changed_tree(self):
+        # A round trip can agree with itself even if both copies are wrong.
+        rows = [
+            dict(id="a", parent="", title="Zürich", url="city"),
+            dict(id="b", parent="", title="A map", url="map#north"),
+            dict(id="c", parent="", title="Stock & orders"),
+            dict(id="d", parent="c", title="Review", url="review"),
+            dict(id="e", parent="c", title="Today"),
+            dict(id="f", parent="e", title="Réserve 東京", url="editor?item=pen&count=3#entry"),
+        ]
+        check_bookmarks(rows, "")
+        for change in (dict(parent="c"), dict(title="New quantity"), dict(url="editor")):
+            with self.subTest(change=change), self.assertRaisesRegex(SystemExit, "FAILED: bookmark"):
+                check_bookmarks(rows[:-1] + [dict(rows[-1], **change)], "")
+
+    def test_reject_private_deferred_destination(self):
+        front = dict(selected=1, pinned=[0], tabs=["editor?item=pen&count=3#draft", "review"])
+        back = dict(selected=1, tabs=["city", "map"])
+        snapshot = dict(clean=False, windows=[front, back])
+        check_session(snapshot, "", False)
+        back["tabs"][0] = "private"
+        with self.assertRaisesRegex(SystemExit, "FAILED: saved session"):
+            check_session(snapshot, "", False)
+
     def test_journey(self):
         with sites() as (desk, identity):
             status, headers, _ = request(desk, "/")
