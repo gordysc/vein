@@ -6,6 +6,7 @@ events within Vein. It does not send keystrokes to other apps.
 
 | Action | Keys |
 | --- | --- |
+| Open Settings | Command-comma |
 | Select the address | Command-L |
 | Move between the address and the page | F6 (Fn-F6 on some keyboards) |
 | Open or close a tab | Command-T or Command-W |

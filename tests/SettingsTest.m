@@ -12,6 +12,14 @@
     fprintf(stderr, "Settings check failed on line %d\n", __LINE__); exit(1); \
 } } while (0)
 
+#define WAIT(condition) do { \
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:5]; \
+    while (!(condition)) { \
+        CHECK(deadline.timeIntervalSinceNow > 0); \
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]]; \
+    } \
+} while (0)
+
 static NSEvent *Key(NSWindow *window, NSString *text, unsigned short code, NSEventModifierFlags flags) {
     return [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:flags
                           timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber
@@ -47,6 +55,20 @@ static NSWindow *OpenSettings(VeinBrowser *browser) {
     return panel;
 }
 
+static void CheckMinimized(VeinBrowser *browser) {
+    NSMenu *menu = VeinMenu(browser, @"Vein");
+    NSMenuItem *settings = [menu itemWithTitle:@"Settings…"];
+    NSMenuItem *about = [menu itemWithTitle:@"About Vein"];
+    [browser.window miniaturize:nil];
+    WAIT(browser.window.miniaturized);
+    [menu update];
+    CHECK(!settings.enabled && !about.enabled);
+    [browser.window deminiaturize:nil];
+    WAIT(!browser.window.miniaturized && browser.window.visible);
+    [menu update];
+    CHECK(settings.enabled && about.enabled);
+}
+
 static void CheckWindows(NSPopUpButton *normalPicker) {
     VeinBrowser *other = [VeinPrivate openWindow];
     NSWindow *panel = OpenSettings(other);
@@ -61,7 +83,12 @@ static void CheckWindows(NSPopUpButton *normalPicker) {
     Tab(panel);
     // The two controls for the regular profile must be disabled here.
     CHECK([[(NSButton *)panel.firstResponder title] isEqual:@"Restore Defaults"]);
-    [panel sendEvent:Key(panel, @"\033", 53, 0)];
+    // Dvorak-QWERTY Command sends W where the unmodified key is a comma.
+    NSEvent *close = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+        modifierFlags:NSEventModifierFlagCommand timestamp:NSProcessInfo.processInfo.systemUptime
+        windowNumber:panel.windowNumber context:nil characters:@"w" charactersIgnoringModifiers:@","
+        isARepeat:NO keyCode:13];
+    CHECK([panel performKeyEquivalent:close] && !other.window.attachedSheet);
     [other.window close];
 }
 
@@ -158,11 +185,7 @@ static void CheckPrivacy(VeinBrowser *browser, BOOL clear) {
     if (clear) Tab(panel);
     Space(panel);
     // Clear Browsing Data first asks WebKit for the site's local records.
-    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:5];
-    while (!browser.window.attachedSheet || browser.window.attachedSheet == panel) {
-        CHECK(deadline.timeIntervalSinceNow > 0);
-        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
-    }
+    WAIT(browser.window.attachedSheet && browser.window.attachedSheet != panel);
     NSWindow *sheet = browser.window.attachedSheet;
     CHECK(Shows(sheet.contentView, clear ? @"Clear Browsing Data" : @"Site Permissions"));
     [browser.window endSheet:sheet returnCode:NSAlertFirstButtonReturn];
@@ -179,6 +202,7 @@ void VeinTest(VeinBrowser *browser) {
     NSArray *visits = @[@{@"id": @"sample", @"title": @"Saved page", @"time": [NSDate dateWithTimeIntervalSince1970:1],
                           @"url": @"http://127.0.0.1/saved"}];
 
+    if ([stage isEqual:@"verify"]) CheckMinimized(browser);
     NSWindow *panel = OpenSettings(browser);
     NSButton *startup = (NSButton *)panel.firstResponder;
     CHECK([startup isKindOfClass:NSButton.class] && [startup.title containsString:@"startup"]);

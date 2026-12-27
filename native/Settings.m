@@ -32,7 +32,9 @@ enum { OpenPermissions = 10, OpenClearData };
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
     NSEventModifierFlags modifiers = event.modifierFlags & (NSEventModifierFlagCommand |
         NSEventModifierFlagOption | NSEventModifierFlagControl | NSEventModifierFlagShift);
-    if (modifiers == NSEventModifierFlagCommand && [event.charactersIgnoringModifiers.lowercaseString isEqual:@"w"]) {
+    // Some layouts switch to QWERTY while Command is held.
+    NSString *key = event.characters.length ? event.characters : event.charactersIgnoringModifiers;
+    if (modifiers == NSEventModifierFlagCommand && [key.lowercaseString isEqual:@"w"]) {
         [self cancelOperation:nil];
         return YES;
     }
@@ -97,12 +99,17 @@ VEIN_FEATURE(VeinSettings)
     return self;
 }
 
+- (BOOL)canPresentSheet {
+    NSWindow *window = self.browser.window;
+    return window && !window.miniaturized && !window.attachedSheet;
+}
+
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
-    return !self.browser.window.attachedSheet;
+    return self.canPresentSheet;
 }
 
 - (void)showAbout:(id)sender {
-    if (self.browser.window.attachedSheet) return;
+    if (!self.canPresentSheet) return;
     NSBundle *app = NSBundle.mainBundle;
     NSBundle *engine = [NSBundle bundleForClass:WKWebView.class];
     NSAlert *about = [NSAlert new];
@@ -194,8 +201,8 @@ static NSTextField *Hint(NSString *text) {
 }
 
 - (void)showSettings:(id)sender {
+    if (!self.canPresentSheet) return;
     NSWindow *window = self.browser.window;
-    if (window.attachedSheet) return;
     if (!self.panel) [self buildPanel];
     dispatch_block_t restoreFocus = VeinCaptureFocus(self.browser);
     [window beginSheet:self.panel completionHandler:^(NSModalResponse result) {
