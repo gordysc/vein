@@ -86,6 +86,11 @@ static void CheckBackgroundCrash(VeinBrowser *browser, NSURL *base) {
     [tabs selectWebView:second];
     NSView *retry = Find(Panel(second), @"Retry");
     Check(retry && browser.window.firstResponder == retry);
+    [tabs selectWebView:first];
+    Check(!first.hidden && !Panel(first));
+    [tabs selectWebView:second];
+    retry = Find(Panel(second), @"Retry");
+    Check(retry && browser.window.firstResponder == retry);
     Click(second, @"Retry");
     Wait(^BOOL{ return !second.hidden && !second.loading && !Panel(second); });
     [tabs closeWebView:second];
