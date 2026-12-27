@@ -292,6 +292,14 @@ static void CheckLongDeferredTitle(VeinBrowser *browser) {
         CHECK(button && button.accessibilityEnabled && !button.accessibilitySelected);
         CGFloat width = [url.host sizeWithAttributes:@{NSFontAttributeName:button.font}].width;
         CHECK(button.bounds.size.width > 0 && button.bounds.size.width < width);
+        CHECK([button.title isEqual:[@"(Not loaded) " stringByAppendingString:url.host]]);
+        CHECK(button.lineBreakMode == NSLineBreakByTruncatingTail);
+        // Measure with the actual bezel, font and pin image. Even the
+        // truncated button must fit the marker and some of the host.
+        NSButtonCell *cell = [button.cell copy];
+        cell.title = @"(Not loaded) a…";
+        CHECK(cell.cellSize.width <= NSWidth(button.bounds));
+        CHECK([button.toolTip isEqual:button.accessibilityLabel]);
         CHECK(!saved.URL && !saved.loading && browser.webView == page);
     }
     [tabs closeWebViewWithoutConfirmation:saved];

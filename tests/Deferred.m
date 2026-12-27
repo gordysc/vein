@@ -87,7 +87,7 @@ static void EditLayout(VeinBrowser *front, VeinBrowser *other) {
     Activate(front);
     NSMenu *list = [NSApp.windowsMenu itemWithTitle:@"Tabs"].submenu;
     [list update];
-    CHECK([[list itemAtIndex:0].title containsString:@"127.0.0.1 (Not loaded)"]);
+    CHECK([[list itemAtIndex:0].title containsString:@"(Not loaded) 127.0.0.1"]);
     NSMenuItem *search = [NSApp.windowsMenu itemWithTitle:@"Search Tabs…"];
     CHECK(search && [NSApp sendAction:search.action to:search.target from:search]);
     WAIT(front.window.attachedSheet);

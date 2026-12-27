@@ -274,7 +274,8 @@ static void ScrollAtEdge(NSView *strip, NSPoint point, NSTimeInterval elapsed, N
 }
 
 - (NSString *)displayTitle {
-    if (_deferredURL) return [NSString stringWithFormat:@"%@ (Not loaded)", _deferredURL.host];
+    // The strip truncates the tail of long hostnames. Keep the state visible.
+    if (_deferredURL) return [NSString stringWithFormat:@"(Not loaded) %@", _deferredURL.host];
     if (_view.title.length) return _view.title;
     NSString *host = _pinned ? _siteHost : (_view.URL.host ?: _siteHost);
     return host.length ? host : @"New Tab";
