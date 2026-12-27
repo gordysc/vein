@@ -54,7 +54,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
         if result:
             sys.exit(result)
         folder = Path(tmp) / "test-files"
-        if any(folder.glob(".vein-*")) or (folder / "quit.bin").exists():
+        if any(folder.rglob(".vein-*")) or (folder / "quit.bin").exists():
             sys.exit("Quit left a partial download")
     finally:
         finished.set()

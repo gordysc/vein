@@ -1,6 +1,8 @@
 #import "Transfers.h"
 #import "Menus.h"
 #import "Navigation.h"
+#import <copyfile.h>
+#import <fcntl.h>
 #import <sys/stat.h>
 #import <unistd.h>
 
@@ -441,8 +443,13 @@ VEIN_FEATURE(VeinTransfers)
         return;
     }
     [self.owner chooseDestinationForName:name source:self.source completion:^(NSURL *url) {
-        if (download != self.download || !url) {
-            if (download == self.download) [self end:VeinCancelled reason:@"Cancelled"];
+        if (download != self.download) {
+            completion(NO);
+            return;
+        }
+        if (!url) {
+            if (self.received) [self saveFailed:@"Not saved"];
+            else [self end:VeinCancelled reason:@"Cancelled"];
             completion(NO);
             return;
         }
@@ -530,12 +537,24 @@ VEIN_FEATURE(VeinTransfers)
         [self saveFailed:@"Failed — cannot write to folder"];
         return;
     }
+    // Create the file before handing off to the worker. Cancel and Quit can
+    // now unlink both paths immediately and the worker cannot recreate them.
+    NSURL *original = self.stagingDirectory;
+    int source = open(Payload(original).fileSystemRepresentation, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    int target = open(Payload(directory).fileSystemRepresentation, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (source < 0 || target < 0) {
+        if (source >= 0) close(source);
+        if (target >= 0) close(target);
+        DiscardStaging(directory);
+        [self saveFailed:@"Failed — cannot copy file"];
+        return;
+    }
     self.incomingDirectory = directory;
     self.title.stringValue = @"Saving…";
-    NSURL *original = self.stagingDirectory;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        BOOL copied = [NSFileManager.defaultManager copyItemAtURL:Payload(original)
-                                                          toURL:Payload(directory) error:nil];
+        BOOL copied = fcopyfile(source, target, NULL, COPYFILE_DATA | COPYFILE_XATTR) == 0;
+        close(source);
+        if (close(target) != 0) copied = NO;
         dispatch_async(dispatch_get_main_queue(), ^{
             if (self.incomingDirectory != directory) return; // cancelled
             self.incomingDirectory = nil;
@@ -551,32 +570,30 @@ VEIN_FEATURE(VeinTransfers)
     });
 }
 
-- (int)publishExclusively {
+- (int)movePayloadReplacing:(BOOL)replace {
     return renamex_np(Payload(self.stagingDirectory).fileSystemRepresentation,
-                      self.destination.fileSystemRepresentation, RENAME_EXCL) == 0 ? 0 : errno;
+                      self.destination.fileSystemRepresentation, replace ? 0 : RENAME_EXCL) == 0 ? 0 : errno;
 }
 
 - (void)publish {
-    int error = [self publishExclusively];
+    int error = [self movePayloadReplacing:NO];
+    if (error == EEXIST) {
+        if (![self.approvedVersion isEqual:FileVersion(self.destination)]) {
+            // A new or changed file needs fresh consent.
+            self.title.stringValue = @"Destination changed — choose where to save";
+            [self saveAgain:nil];
+            return;
+        }
+        error = [self movePayloadReplacing:YES];
+    }
+    // Either rename attempt may be the first to report a volume crossing.
     if (!error) {
         [self end:VeinCompleted reason:@"Completed"];
     } else if (error == EXDEV && ![self.stagingDirectory.URLByDeletingLastPathComponent.path
                                        isEqual:self.destination.URLByDeletingLastPathComponent.path]) {
         [self copyToDestinationVolume];
-    } else if (error != EEXIST) {
-        [self saveFailed:@"Failed — cannot save file"];
-    } else if ([self.approvedVersion isEqual:FileVersion(self.destination)]) {
-        if (rename(Payload(self.stagingDirectory).fileSystemRepresentation,
-                   self.destination.fileSystemRepresentation) == 0) {
-            [self end:VeinCompleted reason:@"Completed"];
-        } else {
-            [self saveFailed:@"Failed — cannot replace file"];
-        }
     } else {
-        // A new or changed file needs fresh consent. The save panel lets
-        // the user keep both files by choosing a different name.
-        self.title.stringValue = @"Destination changed — choose where to save";
-        [self saveAgain:nil];
+        [self saveFailed:@"Failed — cannot save file"];
     }
 }
 @end

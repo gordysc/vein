@@ -195,36 +195,90 @@ void VeinTest(VeinBrowser *browser) {
     NSURL *other = [elsewhere URLByAppendingPathComponent:@"other.bin"];
     // Force a busy publication and then a cross-volume move without mounting
     // actual disks. The copy, its metadata and both cleanups are real.
-    Method publish = class_getInstanceMethod(NSClassFromString(@"VeinTransfer"), @selector(publishExclusively));
+    Method publish = class_getInstanceMethod(NSClassFromString(@"VeinTransfer"), @selector(movePayloadReplacing:));
     Check(publish);
     IMP publishNormally = method_getImplementation(publish);
     __block int attempts = 0;
-    method_setImplementation(publish, imp_implementationWithBlock(^int(id self) {
+    method_setImplementation(publish, imp_implementationWithBlock(^int(id self, BOOL replace) {
         attempts++;
         if (attempts == 2) return EBUSY;
         if (attempts == 3) return EXDEV;
-        return ((int (*)(id, SEL))publishNormally)(self, @selector(publishExclusively));
+        return ((int (*)(id, SEL, BOOL))publishNormally)(self, @selector(movePayloadReplacing:), replace);
     }));
     choose = ^(NSString *name, void (^done)(NSURL *)) {
         if (saves == 6) {
             done(report);
             Check([old writeToURL:report atomically:YES]);
         } else {
-            Check(saves == 7 || saves == 8);
-            done(other);
+            Check(saves >= 7 && saves <= 9);
+            done(saves == 8 ? nil : other);
         }
     };
     [tabs openRequest:duplicate background:NO];
     Await(items.count == 5 && ![[items.lastObject valueForKey:@"saveAs"] isHidden]);
     Check(!Clean() && attempts == 2);
     [[items.lastObject valueForKey:@"saveAs"] performClick:nil];
+    Check([[items.lastObject valueForKeyPath:@"title.stringValue"] containsString:@"Not saved"]);
+    Check(!Clean() && ![[items.lastObject valueForKey:@"saveAs"] isHidden]);
+    [[items.lastObject valueForKey:@"saveAs"] performClick:nil];
     Await([[items.lastObject valueForKeyPath:@"title.stringValue"] containsString:@"Completed"]);
-    method_setImplementation(publish, publishNormally);
-    Check(attempts == 4 && saves == 8);
+    Check(attempts == 4 && saves == 9);
     Check([other getResourceValue:&quarantine forKey:NSURLQuarantinePropertiesKey error:nil] && quarantine.count);
     Check([NSFileManager.defaultManager contentsOfDirectoryAtPath:elsewhere.path error:nil].count == 1);
     Check([[NSData dataWithContentsOfURL:report] isEqual:old]);
     Check(Clean() && [[NSData dataWithContentsOfURL:other] isEqual:expected]);
+
+    // The initial exclusive rename can also report EEXIST before the
+    // approved replacement discovers it needs a cross-volume copy.
+    Check([old writeToURL:other atomically:YES]);
+    __block int replacements = 0;
+    method_setImplementation(publish, imp_implementationWithBlock(^int(id self, BOOL replace) {
+        if (replace && ++replacements == 1) return EXDEV;
+        return ((int (*)(id, SEL, BOOL))publishNormally)(self, @selector(movePayloadReplacing:), replace);
+    }));
+    choose = ^(NSString *name, void (^done)(NSURL *)) {
+        if (saves == 10) {
+            done(report);
+            Check([old writeToURL:report atomically:YES]);
+        } else {
+            Check(saves == 11);
+            done(other);
+        }
+    };
+    [tabs openRequest:duplicate background:NO];
+    Await(items.count == 6 && [[items.lastObject valueForKeyPath:@"title.stringValue"] containsString:@"Completed"]);
+    method_setImplementation(publish, publishNormally);
+    Check(replacements == 2 && Clean() && [[NSData dataWithContentsOfURL:other] isEqual:expected]);
+    Check([NSFileManager.defaultManager contentsOfDirectoryAtPath:elsewhere.path error:nil].count == 1);
+
+    // Cancel before the main queue can accept a completed copy. The worker
+    // must not recreate either staging file or disturb the existing target.
+    Method copy = class_getInstanceMethod(NSClassFromString(@"VeinTransfer"), @selector(copyToDestinationVolume));
+    Check(copy);
+    IMP copyNormally = method_getImplementation(copy);
+    method_setImplementation(copy, imp_implementationWithBlock(^(id self) {
+        ((void (*)(id, SEL))copyNormally)(self, @selector(copyToDestinationVolume));
+        [[self valueForKey:@"button"] performClick:nil];
+    }));
+    method_setImplementation(publish, imp_implementationWithBlock(^int(id self, BOOL replace) {
+        return replace ? EXDEV : ((int (*)(id, SEL, BOOL))publishNormally)(self, @selector(movePayloadReplacing:), NO);
+    }));
+    Check([old writeToURL:other atomically:YES]);
+    choose = ^(NSString *name, void (^done)(NSURL *)) {
+        if (saves == 12) {
+            done(report);
+            Check([old writeToURL:report atomically:YES]);
+        } else {
+            Check(saves == 13);
+            done(other);
+        }
+    };
+    [tabs openRequest:duplicate background:NO];
+    Await(items.count == 7 && [[items.lastObject valueForKeyPath:@"title.stringValue"] containsString:@"Cancelled"]);
+    method_setImplementation(copy, copyNormally);
+    method_setImplementation(publish, publishNormally);
+    Check(Clean() && [[NSData dataWithContentsOfURL:other] isEqual:old]);
+    Check([NSFileManager.defaultManager contentsOfDirectoryAtPath:elsewhere.path error:nil].count == 1);
 
     // A second response while a save sheet is up is retryable, not a user cancellation.
     __block void (^held)(NSURL *);
@@ -233,7 +287,7 @@ void VeinTest(VeinBrowser *browser) {
     Await(held != nil);
     id pending = items.lastObject;
     [tabs openRequest:duplicate background:NO];
-    Await(items.count == 7 && [[items.lastObject valueForKeyPath:@"title.stringValue"] containsString:@"Failed"]);
+    Await(items.count == 9 && [[items.lastObject valueForKeyPath:@"title.stringValue"] containsString:@"Failed"]);
     Check([[items.lastObject valueForKeyPath:@"button.title"] isEqual:@"Retry"]);
     held(nil);
     held = nil;
@@ -244,7 +298,7 @@ void VeinTest(VeinBrowser *browser) {
     IMP original = method_setImplementation(supports, imp_implementationWithBlock(^BOOL(id self, NSURL *dir) { return NO; }));
     choose = ^(NSString *name, void (^done)(NSURL *)) { done(report); };
     [tabs openRequest:duplicate background:NO];
-    Await(items.count == 8 && [[items.lastObject valueForKeyPath:@"title.stringValue"] containsString:@"safe saves"]);
+    Await(items.count == 10 && [[items.lastObject valueForKeyPath:@"title.stringValue"] containsString:@"safe saves"]);
     Check(Clean() && [[NSData dataWithContentsOfURL:report] isEqual:old]);
     method_setImplementation(supports, original);
 
@@ -259,7 +313,7 @@ void VeinTest(VeinBrowser *browser) {
     [same loadRequest:duplicate];
     Await(saves == before + 1);
     [same loadRequest:duplicate];
-    Await(items.count == 10 && [[items.lastObject valueForKeyPath:@"title.stringValue"] containsString:@"Not started"]);
+    Await(items.count == 12 && [[items.lastObject valueForKeyPath:@"title.stringValue"] containsString:@"Not started"]);
     Check(saves == before + 1);
     ClickDownload(same);
     Await(saves == before + 2);
@@ -273,7 +327,7 @@ void VeinTest(VeinBrowser *browser) {
     // Exercise actual application termination, bypassing the window close path.
     choose = ^(NSString *name, void (^done)(NSURL *)) { done([folder URLByAppendingPathComponent:@"quit.bin"]); };
     [tabs openRequest:[NSURLRequest requestWithURL:[base URLByAppendingPathComponent:@"slow"]] background:NO];
-    Await(items.count == 14 && !Clean() && [[[items.lastObject valueForKey:@"download"] progress] completedUnitCount] > 0);
+    Await(items.count == 16 && !Clean() && [[[items.lastObject valueForKey:@"download"] progress] completedUnitCount] > 0);
     NSString *marker = NSProcessInfo.processInfo.environment[@"VEIN_TEST_MARKER"];
     Check([NSFileManager.defaultManager createFileAtPath:marker contents:nil attributes:nil]);
     [NSApp terminate:nil];
