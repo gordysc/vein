@@ -62,6 +62,7 @@ static NSDictionary *ReadSnapshot(void) {
     __weak VeinBrowser *_browser;
     NSMutableArray<NSString *> *_closed;
     NSMapTable<WKWebView *, NSString *> *_allowed;
+    NSMapTable<WKWebView *, WKNavigation *> *_pending;
     NSMapTable<WKNavigation *, NSString *> *_provisional;
     NSMapTable<WKWebView *, NSString *> *_committed;
     NSDictionary *_interrupted;
@@ -90,6 +91,7 @@ VEIN_FEATURE(VeinSession)
         _browser = browser;
         _closed = [NSMutableArray array];
         _allowed = [NSMapTable weakToStrongObjectsMapTable];
+        _pending = [NSMapTable weakToWeakObjectsMapTable];
         _provisional = [NSMapTable weakToStrongObjectsMapTable];
         _committed = [NSMapTable weakToStrongObjectsMapTable];
         VeinAddMenuItem(VeinMenu(browser, @"History"), @"Reopen Closed Tab", @"T",
@@ -117,6 +119,7 @@ VEIN_FEATURE(VeinSession)
 
 - (void)clearRecords:(NSNotification *)note {
     [_allowed removeAllObjects];
+    [_pending removeAllObjects];
     [_provisional removeAllObjects];
     [_committed removeAllObjects];
     [_closed removeAllObjects];
@@ -150,13 +153,15 @@ VEIN_FEATURE(VeinSession)
 
 // WebKit does not send a commit for pushState, replaceState or fragments.
 // Only a previously eligible document may update its recorded address.
+// A committed document can still be loading images or frames.
 - (void)refreshDestination:(WKWebView *)view {
     NSString *previous = [_committed objectForKey:view];
-    if (!previous || view.loading) return;
+    if (!previous || [_pending objectForKey:view]) return;
     NSURL *url = view.backForwardList.currentItem.URL;
-    if (!url || ![url isEqual:view.URL] || [previous isEqual:url.absoluteString]) return;
-    if (Destination(url.absoluteString)) [_committed setObject:url.absoluteString forKey:view];
-    else [_committed removeObjectForKey:view];
+    if (!url || [previous isEqual:url.absoluteString]) return;
+    // Keep GET eligibility across a temporarily unsavable history item.
+    NSString *text = Destination(url.absoluteString) ? url.absoluteString : @"";
+    [_committed setObject:text forKey:view];
     [self save];
 }
 
@@ -168,9 +173,11 @@ VEIN_FEATURE(VeinSession)
 
 - (void)willCloseWebView:(WKWebView *)view {
     [view removeObserver:self forKeyPath:@"URL"];
+    // Take the last history item even when view.URL is a provisional target.
+    [_pending removeObjectForKey:view];
     [self refreshDestination:view];
     NSString *text = [_committed objectForKey:view];
-    if (!_finished && text && view.configuration.websiteDataStore.isPersistent) {
+    if (!_finished && text.length && view.configuration.websiteDataStore.isPersistent) {
         [_closed addObject:text];
         if (_closed.count > vein_closed_limit()) [_closed removeObjectAtIndex:0];
     }
@@ -195,9 +202,18 @@ VEIN_FEATURE(VeinSession)
 }
 
 - (void)webView:(WKWebView *)view didStartProvisionalNavigation:(WKNavigation *)navigation {
+    [_pending setObject:navigation forKey:view];
     NSString *text = [_allowed objectForKey:view];
     if (navigation && text) [_provisional setObject:text forKey:navigation];
     [_allowed removeObjectForKey:view];
+}
+
+- (void)webView:(WKWebView *)view didFailProvisionalNavigation:(WKNavigation *)navigation
+       withError:(NSError *)error {
+    [_provisional removeObjectForKey:navigation];
+    if ([_pending objectForKey:view] != navigation) return;
+    [_pending removeObjectForKey:view];
+    [self refreshDestination:view];
 }
 
 - (void)webView:(WKWebView *)view didReceiveServerRedirectForProvisionalNavigation:(WKNavigation *)navigation {
@@ -210,6 +226,7 @@ VEIN_FEATURE(VeinSession)
 }
 
 - (void)webView:(WKWebView *)view didCommitNavigation:(WKNavigation *)navigation {
+    if ([_pending objectForKey:view] == navigation) [_pending removeObjectForKey:view];
     NSString *text = [_provisional objectForKey:navigation];
     [_provisional removeObjectForKey:navigation];
     if (text.length && view.configuration.websiteDataStore.isPersistent && [text isEqual:view.URL.absoluteString]) {
@@ -246,7 +263,7 @@ VEIN_FEATURE(VeinSession)
     NSUInteger selected = 0;
     for (WKWebView *view in self.tabs.webViews) {
         NSString *text = [_committed objectForKey:view];
-        if (!text || !view.configuration.websiteDataStore.isPersistent) continue;
+        if (!text.length || !view.configuration.websiteDataStore.isPersistent) continue;
         if (view == _browser.webView) selected = tabs.count;
         [tabs addObject:text];
     }

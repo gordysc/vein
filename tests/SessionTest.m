@@ -101,10 +101,24 @@ static void CheckNavigations(VeinBrowser *browser, VeinTabs *tabs, VeinSession *
     WAIT(Loaded(view, @"/cleared"));
     CHECK(!Snapshot());
 
+    // A subresource can keep loading long after the document commits.
+    WKWebView *stream = [tabs openRequest:Request(@"/stream") background:NO];
+    WAIT([stream.title isEqual:@"/stream"] && Saved(@"/stream"));
+    [stream evaluateJavaScript:@"history.pushState({}, '', '/reading')" completionHandler:nil];
+    WAIT(Saved(@"/reading"));
+    CHECK(stream.loading);
+    [tabs closeWebViewWithoutConfirmation:stream];
+    [session reopenClosedTab:nil];
+    WAIT(Loaded(browser.webView, @"/reading"));
+    [tabs closeWebViewWithoutConfirmation:browser.webView];
+    CHECK([session clearRecoveryData:NULL]);
+
     [view loadRequest:Request(@"/spa")];
     WAIT(Loaded(view, @"/spa"));
     [view evaluateJavaScript:@"history.pushState({}, '', '/article')" completionHandler:nil];
     WAIT(Saved(@"/article"));
+    [view evaluateJavaScript:@"history.replaceState({}, '', '/' + 'a'.repeat(8200))" completionHandler:nil];
+    WAIT(!Snapshot());
     [view evaluateJavaScript:@"history.replaceState({}, '', '/item#section')" completionHandler:nil];
     WAIT(Saved(@"/item#section"));
     CHECK(!Saved(@"/spa") && !Saved(@"/article"));

@@ -12,6 +12,7 @@ from pathlib import Path
 
 class Pages(BaseHTTPRequestHandler):
     requests = []
+    release_image = threading.Event()
 
     def log_message(self, *args):
         pass
@@ -22,6 +23,9 @@ class Pages(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.requests.append((self.command, self.path))
+        if self.path == "/slow-image":
+            self.release_image.wait(30)
+            return
         if self.path == "/offline" and self.requests.count(("GET", "/offline")) > 1:
             return
         redirects = {"/302": (302, "/result302"), "/303": (303, "/result303"),
@@ -33,6 +37,8 @@ class Pages(BaseHTTPRequestHandler):
             self.end_headers()
             return
         body = f"<!doctype html><title>{self.path}</title>"
+        if self.path == "/stream":
+            body += '<img src="/slow-image">'
         if self.path in ("/post303", "/post307"):
             body += f"""<form method=post action=/{self.path[-3:]}><input name=value value=fixture></form>
                         <script>document.forms[0].submit()</script>"""
@@ -60,6 +66,8 @@ def exercise(home, origin):
         return plistlib.loads(profile.read_bytes())["records"]
 
     launch("navigations")
+    Pages.release_image.set()
+    assert ("GET", "/slow-image") in Pages.requests
     assert [method for method, path in Pages.requests if path == "/result303"] == ["GET"]
     assert [method for method, path in Pages.requests if path == "/result307"] == ["POST"]
     launch("limit")
@@ -110,5 +118,6 @@ with tempfile.TemporaryDirectory() as root, ThreadingHTTPServer(("127.0.0.1", 0)
     try:
         exercise(Path(root), f"http://127.0.0.1:{server.server_port}")
     finally:
+        Pages.release_image.set()
         server.shutdown()
         thread.join()
