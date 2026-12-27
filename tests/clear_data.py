@@ -5,8 +5,10 @@ import subprocess
 import sys
 import tempfile
 from http.server import BaseHTTPRequestHandler
+from pathlib import Path
 
 from fixtures.serve import serve
+from privacy.check_artifacts import check_launch
 
 
 class Site(BaseHTTPRequestHandler):
@@ -33,6 +35,7 @@ with tempfile.TemporaryDirectory() as home, serve(Site) as url:
             ["bash", "tests/support/run-app.sh", sys.argv[1], "tests/ClearData.m"],
             env=dict(os.environ, VEIN_TEST_HOME=os.path.realpath(home),
                      VEIN_FIXTURE_URL=url, CLEAR_PHASE=phase, VEIN_TEST_TIMEOUT="60"),
+            capture_output=True,
         )
-        if result.returncode:
-            sys.exit(f"Clear data test failed during {phase}")
+        check_launch(result, Path(home), ["VeinHistoryTrace21", "VeinSiteTrace21"],
+                     f"Clear data test during {phase}", clearing=True)

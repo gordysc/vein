@@ -1,0 +1,105 @@
+"""Check disposable test artifacts without printing data, paths or markers."""
+
+import argparse
+import re
+import stat
+import subprocess
+import uuid
+from io import BytesIO
+from itertools import chain
+from pathlib import Path
+
+
+def contains_marker(stream, patterns):
+    overlap = max(map(len, patterns)) - 1
+    tail = b""
+    while chunk := stream.read(65536):
+        data = tail + chunk.lower()
+        if any(pattern in data for pattern in patterns):
+            return True
+        tail = data[-overlap:]
+    return False
+
+
+def check(path, patterns):
+    mode = path.lstat().st_mode
+    if any(pattern in path.name.encode().lower() for pattern in patterns):
+        raise SystemExit("Synthetic browsing data found in an artifact name.")
+    if stat.S_ISDIR(mode):
+        return sum(check(child, patterns) for child in path.iterdir())
+    if not stat.S_ISREG(mode):
+        raise SystemExit("Cannot check links or special files.")
+    with path.open("rb") as stream:
+        if contains_marker(stream, patterns):
+            raise SystemExit("Synthetic browsing data found in an artifact.")
+    return 1
+
+
+def check_artifacts(markers, artifacts, *outputs, optional_dirs=()):
+    if not markers or not all(marker.isascii() and len(marker) >= 8 for marker in markers):
+        raise SystemExit("Use distinct ASCII markers of at least eight characters.")
+    patterns = [marker.lower().encode(encoding) for marker in markers
+                for encoding in ("utf-8", "utf-16-le", "utf-16-be")]
+    for output in outputs:
+        if contains_marker(BytesIO(output), patterns):
+            raise SystemExit("Synthetic browsing data found in process output.")
+    try:
+        for artifact in artifacts:
+            if not check(artifact, patterns):
+                raise SystemExit("No files to check in a requested directory.")
+        for directory in optional_dirs:
+            try:
+                directory.lstat()
+            except FileNotFoundError:
+                continue
+            check(directory, patterns)
+    except (OSError, UnicodeError):
+        raise SystemExit("Could not read all requested artifacts.") from None
+
+
+def app_dirs(home):
+    # Match the disposable domain in tests/support/run-app.sh. Never enumerate
+    # the shared roots or inspect another test's (or a user's) data.
+    identity = uuid.uuid5(uuid.NAMESPACE_URL, str(home.resolve()))
+    domain = f"org.gordysc.vein.test.{identity}"
+    for key in ("DARWIN_USER_CACHE_DIR", "DARWIN_USER_TEMP_DIR"):
+        root = subprocess.check_output(["/usr/bin/getconf", key], text=True).strip()
+        if not Path(root).is_absolute():
+            raise SystemExit("Cannot locate test cache or temporary directory.")
+        yield Path(root) / domain
+        for helper in ("Networking", "GPU", "WebContent", "WebContent.CaptivePortal",
+                       "WebContent.Development", "WebContent.EnhancedSecurity"):
+            yield Path(root) / f"com.apple.WebKit.{helper}+{domain}"
+
+
+def check_launch(result, home, markers, phase, *, clearing=False, interrupted=False):
+    check_artifacts(markers, [], result.stdout, result.stderr)
+    failed = result.returncode != 0
+    if interrupted:
+        failed = not (failed and b"Vein test failed (exit -9)" in result.stderr)
+    # An aborted clear may still have its initial records. Private data must
+    # stay off disk even if the test stops before its intended interruption.
+    if not failed:
+        check_artifacts(markers, [home], optional_dirs=app_dirs(home))
+        return
+    if not clearing:
+        # Compilation or startup can fail before any files are created.
+        check_artifacts(markers, [], optional_dirs=chain([home], app_dirs(home)))
+    # Never echo raw logs. Retain only known, path-free harness diagnostics.
+    detail = re.search(rb"^(?:Private (?:assertion |timeout on line )\d+|"
+                       rb"Clear data (?:assertion failed|timed out) on line \d+|"
+                       rb"Residual category (?:Cookies and site storage|Cached images and files|"
+                       rb"Site permissions|Browsing history|Session recovery)|"
+                       rb"Vein test failed \(exit -?\d+\)|No Vein window after launch|"
+                       rb"Test preferences domain already exists|Vein test timed out)$",
+                       result.stderr, re.MULTILINE)
+    reason = detail[0].decode("ascii") if detail else f"launcher exit {result.returncode}"
+    raise SystemExit(f"{phase} failed ({reason})")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--marker", action="append", required=True)
+    parser.add_argument("artifacts", type=Path, nargs="+")
+    args = parser.parse_args()
+    check_artifacts(args.marker, args.artifacts)
