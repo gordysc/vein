@@ -347,6 +347,15 @@ void VeinTest(VeinBrowser *browser) {
     CHECK(window.visible && second.window.visible && !window.attachedSheet);
     CHECK([Evaluate(last, @"document.querySelector('input').value") isEqual:@"x"]);
     CHECK([Evaluate(draft, @"document.querySelector('input').value") isEqual:@"x"]);
+    // External navigation opens one new tab even when both windows have
+    // unsaved changes. Switching back must reveal the original live form.
+    NSURL *incoming = [NSURL URLWithString:[site stringByAppendingString:@"/incoming"]];
+    [NSApp.delegate application:NSApp openURLs:@[incoming]];
+    CHECK(secondTabs.webViews.count == 3 && second.webView != draft && browser.webView == last);
+    WAIT(!second.webView.loading && [second.webView.URL isEqual:incoming]);
+    [secondTabs closeWebView:second.webView];
+    WAIT(second.webView == draft);
+    CHECK([Evaluate(draft, @"document.querySelector('input').value") isEqual:@"x"]);
     [secondTabs closeWebView:draft];
     Choose(second.window, @"Close Tab");
     WAIT(secondTabs.webViews.count == 1);
