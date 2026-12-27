@@ -4,6 +4,7 @@ import fcntl
 import os
 from pathlib import Path
 import plistlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -49,10 +50,13 @@ def exercise(root, port):
             env=dict(os.environ, VEIN_TEST_HOME=str(home), PROFILE_PHASE=phase,
                      PROFILE_PORT=str(port)), capture_output=True)
         output = result.stdout + result.stderr
-        if any(secret in output for secret in (b"session=fixture", b"profile-sentinel", str(home).encode())):
+        if any(secret in output for secret in (b"session=fixture", b"profile-sentinel",
+                                               b"/signin", b"/signout", str(home).encode())):
             sys.exit("Profile test leaked fixture data or a private path")
         if result.returncode:
-            sys.exit(f"Profile test failed during {phase} ({result.returncode})")
+            assertion = re.search(rb"Profile assertion ([0-9]+)", output)
+            location = f" at ProfileTest.m line {int(assertion[1])}" if assertion else ""
+            sys.exit(f"Profile test failed during {phase}{location} ({result.returncode})")
 
     launch(a, "signin")
     launch(b, "signin")

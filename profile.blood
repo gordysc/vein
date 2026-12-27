@@ -6,7 +6,7 @@ pub fn profile_version() -> u64 { 1 }
 // Initialize only a new profile. Never interpret a failed read, a missing
 // file during a session, or an unfamiliar schema as an empty profile.
 @export("vein_profile_can_open")
-pub fn profile_can_open(missing: bool, already_open: bool, version: u64) -> bool {
+priv fn profile_can_open(missing: bool, already_open: bool, version: u64) -> bool {
     if missing { !already_open } else { version == profile_version() }
 }
 
