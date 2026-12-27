@@ -8,6 +8,7 @@ build:
 	MACOSX_DEPLOYMENT_TARGET=15.0 blood build --target macos-arm64 -o $(EXE)
 	cp native/Info.plist $(CONTENTS)/
 	cp assets/icons/vein.icns assets/start.html assets/icons/png/256x256.png $(RESOURCES)/
+	cp native/Find.js $(RESOURCES)/
 	codesign --force --sign - build/Vein.app
 
 run: build

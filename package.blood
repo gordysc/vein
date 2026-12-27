@@ -15,6 +15,7 @@ Package {
                 "native/Contexts.m"
                 "native/Menus.m"
                 "native/Permissions.m"
+                "native/Find.m"
             ]
             c_flags: ["-fobjc-arc"]
             frameworks: ["AppKit", "WebKit", "Foundation", "AVFoundation"]
