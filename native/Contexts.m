@@ -110,6 +110,14 @@ VEIN_FEATURE(VeinContexts)
     return self;
 }
 
+// Menu tracking and VoiceOver presses need not deliver an event to the
+// browser window. Allow another leave prompt, never assume consent.
+- (void)willPerformNavigationCommand {
+    NSEvent *event = NSApp.currentEvent;
+    if (self.busy || (event.type == NSEventTypeKeyDown && event.isARepeat)) return;
+    [self page:_browser.webView].leaveSpent = NO;
+}
+
 - (VeinPageContext *)page:(WKWebView *)view {
     return [_pages objectForKey:view];
 }

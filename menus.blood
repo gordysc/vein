@@ -1,0 +1,35 @@
+namespace vein.menus
+
+// Reserve Command-9 for Show Last Tab. All tabs, including overflow,
+// remain selectable by name in the Window menu.
+@export("vein_tab_shortcut")
+pub fn tab_shortcut(index: u64) -> u64 {
+    if index < 8 { index + 1 } else { 0 }
+}
+
+@export("vein_cycle_tab")
+pub fn cycle_tab(count: u64, selected: u64, backwards: bool) -> u64 {
+    if selected >= count { return count }
+    if backwards {
+        if selected == 0 { count - 1 } else { selected - 1 }
+    } else {
+        if selected + 1 == count { 0 } else { selected + 1 }
+    }
+}
+
+test "number keys follow strip order without claiming Command-9" {
+    assert tab_shortcut(0) == 1
+    assert tab_shortcut(7) == 8
+    assert tab_shortcut(8) == 0
+    assert tab_shortcut(15) == 0
+}
+
+test "tab cycling wraps both ways and ignores missing selection" {
+    assert cycle_tab(0, 0, true) == 0
+    assert cycle_tab(1, 0, false) == 0
+    assert cycle_tab(3, 0, true) == 2
+    assert cycle_tab(3, 1, true) == 0
+    assert cycle_tab(3, 1, false) == 2
+    assert cycle_tab(3, 2, false) == 0
+    assert cycle_tab(3, 3, false) == 3
+}
