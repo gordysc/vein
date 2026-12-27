@@ -17,6 +17,7 @@ and choosing Vein as your default browser.
   [how to clear data](docs/quick-start.md#clear-browsing-data)
 - [Upgrades](docs/quick-start.md#upgrade-vein) and
   [troubleshooting](docs/quick-start.md#troubleshooting)
+- [Packaging, installation and removal](docs/packaging.md)
 
 For development, [build and run from source](#build-and-run) and read the
 [contribution guide](CONTRIBUTING.md).

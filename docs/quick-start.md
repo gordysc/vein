@@ -12,7 +12,10 @@ uses the Mac's own WebKit and needs no developer tools or Blood installation.
 
 1. Once V1 ships, open [Vein releases](https://github.com/gordysc/vein/releases).
    Download the macOS arm64 ZIP and its matching `.zip.sha256` file to the
-   same folder. Keep the ZIP intact until you verify it.
+   same folder. Keep the original ZIP for verification. If your browser
+   expands it automatically, restore the ZIP from the Trash or download
+   it again with automatic opening turned off. Recompressing the app
+   changes the checksum.
 2. In Finder, Control-click the folder and choose **New Terminal at Folder**
    under **Services**. Replace `1.2.3` in this example with the version you
    downloaded.
@@ -23,9 +26,9 @@ uses the Mac's own WebKit and needs no developer tools or Blood installation.
 
 3. Check that the output names the ZIP and ends in `OK`. If it fails,
    stop and download both files again from the same release.
-4. Double-click the ZIP in Finder. Drag **Vein.app** to **Applications**
-   and open it there. If macOS blocks the app, leave its protections on
-   and see [Troubleshooting](#troubleshooting).
+4. Double-click the verified ZIP in Finder. Drag the newly extracted
+   **Vein.app** to **Applications** and open it there. If macOS blocks the
+   app, leave its protections on and see [Troubleshooting](#troubleshooting).
 
 ## Open a page
 
