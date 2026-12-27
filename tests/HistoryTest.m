@@ -126,6 +126,28 @@ static void CheckRetentionAndTitles(WKWebView *view) {
     CHECK([history clearHistoryWithError:NULL]);
 }
 
+static void CheckReplacements(WKWebView *view) {
+    Class history = NSClassFromString(@"VeinHistory");
+    [view loadRequest:[NSURLRequest requestWithURL:URL(@"reading")]];
+    WAIT(!view.loading && Visits().count == 1);
+    // A later replacement (such as a session timeout) is a distinct visit.
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1.2]];
+    [view evaluateJavaScript:@"location.replace('/login')" completionHandler:nil];
+    WAIT(!view.loading && [view.title isEqual:@"login"]);
+    CHECK(Visits().count == 2 && [Visits().firstObject[@"url"] isEqual:URL(@"reading").absoluteString]);
+    CHECK([history clearHistoryWithError:NULL]);
+
+    [view loadRequest:[NSURLRequest requestWithURL:URL(@"rewrite")]];
+    WAIT(!view.loading && [view.URL isEqual:URL(@"clean")] && [view.title isEqual:@"Clean title"]);
+    CHECK([Visits().lastObject[@"title"] isEqual:@"Clean title"]);
+    CHECK([history clearHistoryWithError:NULL]);
+
+    NSString *longPath = [@"large#" stringByPaddingToLength:17000 withString:@"x" startingAtIndex:0];
+    [view loadRequest:[NSURLRequest requestWithURL:URL(longPath)]];
+    WAIT(!view.loading && [view.title isEqual:@"large"]);
+    CHECK(!Visits().count);
+}
+
 static void CheckLateTitleAfterDeletion(VeinBrowser *browser) {
     WKWebView *view = browser.webView;
     [view loadRequest:[NSURLRequest requestWithURL:URL(@"untitled")]];
@@ -179,6 +201,7 @@ void VeinTest(VeinBrowser *browser) {
     } else {
         CHECK(!Visits().count);
         CheckRetentionAndTitles(view);
+        CheckReplacements(view);
         CheckLateTitleAfterDeletion(browser);
         CheckClearDuringLoad(browser);
         NSURLComponents *components = [NSURLComponents componentsWithURL:URL(@"userinfo") resolvingAgainstBaseURL:NO];

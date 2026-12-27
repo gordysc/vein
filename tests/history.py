@@ -16,7 +16,7 @@ release = threading.Event()
 
 class Pages(BaseHTTPRequestHandler):
     def do_GET(self):
-        redirects = {"/enter": "/middle", "/middle": "/meta"}
+        redirects = {"/enter": "/middle", "/middle": "/meta", "/last-hop": "/article"}
         if self.path in redirects:
             self.send_response(302)
             self.send_header("Location", redirects[self.path])
@@ -26,9 +26,14 @@ class Pages(BaseHTTPRequestHandler):
         if self.path == "/meta":
             page = '<meta http-equiv="refresh" content="0;url=/script">'
         elif self.path == "/script":
-            page = '<script>location.replace("/onload")</script>'
+            # Cross two loopback hosts before the final HTTP redirect.
+            target = f"http://localhost:{self.server.server_port}/onload"
+            page = f'<script>location.replace("{target}")</script>'
         elif self.path == "/onload":
-            page = """<body onload="location.replace('/article')">"""
+            target = f"http://127.0.0.1:{self.server.server_port}/last-hop"
+            page = f"""<body onload="location.replace('{target}')">"""
+        elif self.path == "/rewrite":
+            page = """<title>Clean title</title><script>history.replaceState({}, '', '/clean')</script>"""
         elif self.path == "/untitled":
             page = '<a href="/link">Next</a>'
         elif self.path == "/long-title":

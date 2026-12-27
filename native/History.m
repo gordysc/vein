@@ -7,7 +7,8 @@ extern bool vein_history_record(bool persistent, bool finishedCommit, bool webUR
 extern bool vein_history_matches(const void *title, size_t titleLength, const void *url,
                                  size_t urlLength, const void *query, size_t queryLength);
 extern uint64_t vein_history_prune(uint64_t count);
-extern bool vein_history_redirect(bool automatic, bool replaced, bool changedURL);
+extern bool vein_history_url_fits(uint64_t bytes);
+extern bool vein_history_redirect(bool automatic, bool replaced, bool changedURL, double seconds);
 
 static char TitleContext;
 static NSString *const VisitsKey = @"history.visits";
@@ -38,6 +39,7 @@ static NSArray<NSDictionary *> *ReadVisits(void) {
             ![visit[@"title"] isKindOfClass:NSString.class] ||
             ![visit[@"time"] isKindOfClass:NSDate.class] ||
             ![visit[@"url"] isKindOfClass:NSString.class]) continue;
+        if (!vein_history_url_fits([visit[@"url"] lengthOfBytesUsingEncoding:NSUTF8StringEncoding])) continue;
         NSURL *url = [NSURL URLWithString:visit[@"url"]];
         if (![VeinTrust isWebURL:url] || url.user || url.password) continue;
         [valid addObject:visit];
@@ -82,8 +84,12 @@ static BOOL UpdateVisit(NSString *visitID, NSString *title) {
 @property(nonatomic) WKBackForwardListItem *item;
 @property(nonatomic) NSString *visitID;
 @property(nonatomic) NSURL *url;
+@property(nonatomic) NSTimeInterval finishedAt;
+@property(nonatomic) NSTimeInterval startedAt;
+@property(nonatomic) BOOL redirectCandidate;
 @property(nonatomic) BOOL automatic;
-@property(nonatomic) BOOL waitingForTitle;
+@property(nonatomic) BOOL hasCredentials;
+@property(nonatomic) NSURL *pendingTitleURL;
 @end
 @implementation VeinHistoryPage
 @end
@@ -127,9 +133,9 @@ VEIN_FEATURE(VeinHistory)
 
 - (void)stopWaitingForTitle:(WKWebView *)view {
     VeinHistoryPage *page = [self.pages objectForKey:view];
-    if (page.waitingForTitle) {
+    if (page.pendingTitleURL) {
         [view removeObserver:self forKeyPath:@"title" context:&TitleContext];
-        page.waitingForTitle = NO;
+        page.pendingTitleURL = nil;
     }
 }
 
@@ -146,8 +152,8 @@ VEIN_FEATURE(VeinHistory)
 
 - (void)webView:(WKWebView *)view willAllowNavigationAction:(WKNavigationAction *)action {
     VeinHistoryPage *page = [self.pages objectForKey:view];
-    page.automatic = action.navigationType == WKNavigationTypeOther && [view.URL isEqual:page.url] &&
-                     ![action.request.URL isEqual:page.url];
+    page.redirectCandidate = action.navigationType == WKNavigationTypeOther &&
+        [view.URL isEqual:page.url] && ![action.request.URL isEqual:page.url];
 }
 
 - (void)webView:(WKWebView *)view didStartProvisionalNavigation:(WKNavigation *)navigation {
@@ -157,6 +163,10 @@ VEIN_FEATURE(VeinHistory)
         page = [VeinHistoryPage new];
         [self.pages setObject:page forKey:view];
     }
+    // Further server redirects can trigger additional policy callbacks.
+    // Freeze the initiating action and its timing once per navigation.
+    page.automatic = page.redirectCandidate;
+    page.startedAt = NSProcessInfo.processInfo.systemUptime;
     page.provisional = navigation;
 }
 
@@ -168,14 +178,15 @@ VEIN_FEATURE(VeinHistory)
     NSURL *url = [trust committedURLForWebView:view];
     WKBackForwardListItem *item = view.backForwardList.currentItem;
     if (page.visitID && url && vein_history_redirect(page.automatic, item && item == page.item,
-                                                     ![url isEqual:page.url])) {
+                                                     ![url isEqual:page.url], page.startedAt - page.finishedAt)) {
         if (!UpdateVisit(page.visitID, nil)) self.status.stringValue = @"Couldn’t remove a redirect.";
     }
-    page.automatic = NO;
+    page.redirectCandidate = NO;
     page.provisional = nil;
     page.commit = navigation;
     page.item = item;
     page.url = url;
+    page.hasCredentials = view.URL.user || view.URL.password;
     page.visitID = nil;
 }
 
@@ -192,10 +203,15 @@ VEIN_FEATURE(VeinHistory)
     if (!vein_history_record(view.configuration.websiteDataStore.isPersistent, finished,
                              [VeinTrust isWebURL:url], url.user || url.password)) return;
 
-    // Avoid using WebKit's title fallback for a credential-bearing address
-    // or a title that already belongs to a different same-document route.
-    BOOL sameURL = [view.URL isEqual:url];
-    NSString *title = sameURL ? PageTitle(view.title) : nil;
+    if (!vein_history_url_fits([url.absoluteString lengthOfBytesUsingEncoding:NSUTF8StringEncoding])) return;
+    page.finishedAt = NSProcessInfo.processInfo.systemUptime;
+    // replaceState can clean up the address before finish. It retains the
+    // committed item, whereas pushState moves to another route. Avoid
+    // WebKit's title fallback for a credential-bearing address.
+    BOOL sameItem = page.item && view.backForwardList.currentItem == page.item;
+    BOOL useTitle = !page.hasCredentials && !view.URL.user && !view.URL.password &&
+                    ([view.URL isEqual:url] || sameItem);
+    NSString *title = useTitle ? PageTitle(view.title) : nil;
     NSDictionary *visit = @{@"id": NSUUID.UUID.UUIDString, @"time": NSDate.date,
                             @"url": url.absoluteString, @"title": title.length ? title : url.absoluteString};
     NSMutableArray *visits = [ReadVisits() mutableCopy];
@@ -206,8 +222,8 @@ VEIN_FEATURE(VeinHistory)
         return;
     }
     page.visitID = visit[@"id"];
-    if (sameURL && !title.length) {
-        page.waitingForTitle = YES;
+    if (useTitle && !title.length && view.URL) {
+        page.pendingTitleURL = view.URL;
         [view addObserver:self forKeyPath:@"title" options:0 context:&TitleContext];
     }
 }
@@ -223,8 +239,9 @@ VEIN_FEATURE(VeinHistory)
     VeinHistoryPage *page = [self.pages objectForKey:view];
     NSString *title = PageTitle(view.title);
     if (!title.length) return;
+    BOOL sameURL = [view.URL isEqual:page.pendingTitleURL];
     [self stopWaitingForTitle:view];
-    if ([view.URL isEqual:page.url]) UpdateVisit(page.visitID, title);
+    if (sameURL) UpdateVisit(page.visitID, title);
 }
 
 + (BOOL)clearHistoryWithError:(NSError **)error {
