@@ -13,6 +13,7 @@ Package {
                 "native/Profile.m"
                 "native/Trust.m"
                 "native/Navigation.m"
+                "native/History.m"
                 "native/Tabs.m"
                 "native/Contexts.m"
                 "native/Menus.m"

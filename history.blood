@@ -1,0 +1,76 @@
+namespace vein
+
+// Each top-level WebKit commit can produce one visit on successful finish.
+// Reloads and back/forward navigations have their own commits.
+@export("vein_history_record")
+pub fn history_record(persistent: bool, finished_commit: bool, web_url: bool, credentials: bool) -> bool {
+    persistent && finished_commit && web_url && !credentials
+}
+
+// Foundation supplies case-folded UTF-8 for the current locale.
+@export("vein_history_matches")
+pub fn history_matches(title: [u8], url: [u8], query: [u8]) -> bool {
+    query.len() == 0 ||
+        std.bytes.find(title, 0, title.len(), query) < title.len() ||
+        std.bytes.find(url, 0, url.len(), query) < url.len()
+}
+
+test "history only accepts finished, persistent web visits without URL credentials" {
+    assert history_record(true, true, true, false)
+    assert !history_record(false, true, true, false)
+    assert !history_record(true, false, true, false)
+    assert !history_record(true, true, false, false)
+    assert !history_record(true, true, true, true)
+}
+
+test "history matches a substring in either field and shows all visits for an empty query" {
+    assert history_matches("news archive", "https://example.test/page", "arch")
+    assert history_matches("news archive", "https://example.test/page", "test/page")
+    assert history_matches("", "https://example.test", "")
+    assert !history_matches("news", "https://example.test", "archive")
+    assert !history_matches("news", "https://example.test", "shttp")
+}
+
+// Keep the same bound when opening an older profile and appending a visit.
+@export("vein_history_prune")
+pub fn history_prune(count: u64) -> u64 {
+    if count > 1000 { count - 1000 } else { 0 }
+}
+
+// A URL, including its fragment, can be much larger than its HTTP request.
+// Skip oversized addresses instead of truncating the destination.
+@export("vein_history_url_fits")
+pub fn history_url_fits(bytes: u64) -> bool {
+    bytes <= 16384
+}
+
+// Only immediate client replacements that reuse the back/forward item
+// count as redirects. A negative delay means the next load started before
+// the old one finished. Allow 100 ms of scheduling slack for a 1 s refresh.
+@export("vein_history_redirect")
+pub fn history_redirect(automatic: bool, replaced: bool, changed_url: bool, seconds: f64) -> bool {
+    automatic && replaced && changed_url && seconds <= 1.1
+}
+
+test "history keeps the newest thousand visits" {
+    assert history_prune(0) == 0
+    assert history_prune(1000) == 0
+    assert history_prune(1001) == 1
+    assert history_prune(8000) == 7000
+}
+
+test "history drops only immediate automatic replacements by another URL" {
+    assert history_redirect(true, true, true, -0.1)
+    assert history_redirect(true, true, true, 0.0)
+    assert history_redirect(true, true, true, 1.0)
+    assert history_redirect(true, true, true, 1.1)
+    assert !history_redirect(true, true, true, 1.2)
+    assert !history_redirect(false, true, true, 0.1)
+    assert !history_redirect(true, false, true, 0.1)
+    assert !history_redirect(true, true, false, 0.1)
+}
+
+test "history limits complete URLs including fragments" {
+    assert history_url_fits(16384)
+    assert !history_url_fits(16385)
+}
