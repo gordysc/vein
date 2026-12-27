@@ -25,11 +25,14 @@ priv fn failure_text(url_error: i64, renderer: bool, detail: bool) -> std.ffi.CS
     else { c"The page couldn’t load" }
 }
 
-// Only a provisional failure leaves a working document to return to.
-// Reloading it would retry the wrong URL.
-@export("vein_retry_with_reload")
-priv fn retry_with_reload(renderer: bool, provisional: bool) -> bool {
-    renderer || !provisional
+// Keep Retry on the selected history item when WebKit has already moved
+// the cursor. A failed form submission must never become a new GET.
+@export("vein_retry_action")
+priv fn retry_action(get: bool, provisional: bool, history: bool) -> u8 {
+    if !get { return 0 }             // Back only
+    if !provisional { return 1 }     // Reload the committed page
+    if history { return 2 }          // Revisit the selected history item
+    3                                // Open the attempted destination
 }
 
 test "offline, DNS, timeout and connection failures give different advice" {
@@ -45,9 +48,11 @@ test "Stop and authentication cancellation are silent" {
     assert failure_text(-1012, false, false).len() == 0
 }
 
-test "only provisional failures retry outside the current history item" {
-    assert !retry_with_reload(false, true)
-    assert retry_with_reload(false, false)
-    assert retry_with_reload(true, true)
+test "retry preserves history and never turns a form submission into a GET" {
+    assert retry_action(false, true, false) == 0
+    assert retry_action(false, false, false) == 0
+    assert retry_action(true, false, false) == 1
+    assert retry_action(true, true, true) == 2
+    assert retry_action(true, true, false) == 3
     assert failure_text(0, true, false).to_str()? == "The page stopped working"
 }

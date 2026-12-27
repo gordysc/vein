@@ -26,6 +26,15 @@ static void Click(WKWebView *view, NSString *action) {
     [button performClick:nil];
 }
 
+static void Submit(VeinBrowser *browser, NSURL *url) {
+    [browser focusAddress];
+    NSTextView *editor = (NSTextView *)browser.addressField.currentEditor;
+    Check(editor);
+    [editor selectAll:nil];
+    [editor insertText:url.absoluteString replacementRange:editor.selectedRange];
+    [editor doCommandBySelector:@selector(insertNewline:)];
+}
+
 // Inject callbacks through the real delegate without changing system networking
 // or terminating processes. Retry, Reload, Stop, Back and HTTP responses are real.
 static void Fail(WKWebView *view, WKNavigation *navigation, NSURL *url, NSInteger code) {
@@ -46,6 +55,11 @@ void VeinTest(VeinBrowser *browser) {
     __block WKNavigation *first;
     __block WKBackForwardListItem *original;
     __block NSView *firstDrop;
+    __block WKBackForwardListItem *h2, *h8;
+    __block int page = 1;
+    NSString *offline = NSProcessInfo.processInfo.environment[@"VEIN_ERRORS_OFFLINE"];
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSURL *drop = [base URLByAppendingPathComponent:@"drop"];
     __block int step = 0;
     [NSTimer scheduledTimerWithTimeInterval:0.05 repeats:YES block:^(NSTimer *timer) {
         if (view.loading && step != 5) return;
@@ -117,11 +131,12 @@ void VeinTest(VeinBrowser *browser) {
         case 7:
             if (![view.title isEqualToString:@"Server supplied this body"]) return;
             Check(!Panel(view) && !view.hidden);
-            [view loadRequest:[NSURLRequest requestWithURL:[base URLByAppendingPathComponent:@"drop"]]];
+            Submit(browser, drop);
             break;
         case 8:
             if (!Panel(view)) return;
-            Check(Find(Panel(view), [base URLByAppendingPathComponent:@"drop"].absoluteString));
+            Check(Find(Panel(view), drop.absoluteString));
+            Check(!browser.addressField.currentEditor);
             firstDrop = Panel(view);
             Click(view, @"Retry");
             break;
@@ -129,8 +144,71 @@ void VeinTest(VeinBrowser *browser) {
             if (!Panel(view) || Panel(view) == firstDrop) return;
             Click(view, @"Back");
             Check(!Panel(view) && !view.hidden && [view.title isEqualToString:@"Server supplied this body"]);
+            Submit(browser, [base URLByAppendingPathComponent:@"form"]);
+            break;
+        case 10:
+            if (![view.title isEqual:@"Form"]) return;
+            Check([browser.addressField.stringValue isEqual:view.URL.absoluteString]);
+            [view evaluateJavaScript:@"document.forms[0].submit()" completionHandler:nil];
+            break;
+        case 11:
+            if (!Panel(view)) return;
+            Check(!Find(Panel(view), @"Retry"));
+            Click(view, @"Back");
+            Check([view.title isEqual:@"Form"]);
+            [view evaluateJavaScript:@"history.pushState({}, '', '#two')" completionHandler:nil];
+            break;
+        case 12:
+            if (![view.URL.fragment isEqual:@"two"]) return;
+            Submit(browser, drop);
+            break;
+        case 13:
+            if (!Panel(view)) return;
+            [controls goBack:nil];
+            break;
+        case 14:
+            if (view.URL.fragment || Panel(view)) return;
+            Check(!view.hidden && !Panel(view));
+            Submit(browser, [base URLByAppendingPathComponent:@"h1"]);
+            break;
+        case 15:
+            if (![view.title isEqual:[NSString stringWithFormat:@"/h%d", page]]) return;
+            if (page == 2) h2 = view.backForwardList.currentItem;
+            if (page < 8) {
+                Submit(browser, [base URLByAppendingPathComponent:[NSString stringWithFormat:@"h%d", ++page]]);
+                return;
+            }
+            h8 = view.backForwardList.currentItem;
+            Check([files createFileAtPath:offline contents:nil attributes:nil]);
+            [view goToBackForwardListItem:h2];
+            break;
+        case 16:
+            if (!Panel(view)) return;
+            Click(view, @"Back");
+            break;
+        case 17:
+            if (Panel(view)) return;
+            Check([view.title isEqual:@"/h8"] && view.backForwardList.currentItem == h8);
+            [view goToBackForwardListItem:h2];
+            break;
+        case 18:
+            if (!Panel(view)) return;
+            Check([files removeItemAtPath:offline error:nil]);
+            Click(view, @"Retry");
+            break;
+        case 19:
+            if (![view.title isEqual:@"/h2"]) return;
+            Check(view.backForwardList.currentItem == h2 && view.backForwardList.forwardList.lastObject == h8);
+            Check([browser.addressField.stringValue isEqual:view.URL.absoluteString]);
+            Submit(browser, [base URLByAppendingPathComponent:@"silence.wav"]);
+            break;
+        case 20:
+            if (![view.URL.path isEqual:@"/silence.wav"]) return;
             [timer invalidate];
-            VeinTestPass(browser);
+            [view evaluateJavaScript:@"!!document.querySelector('audio,video')" completionHandler:^(id player, NSError *error) {
+                Check(!error && [player boolValue] && !view.hidden && !Panel(view));
+                VeinTestPass(browser);
+            }];
             return;
         }
         fprintf(stderr, "Recovery step %d passed\n", step);
