@@ -1,5 +1,6 @@
 #import "Tabs.h"
 #import "Trust.h"
+#import <QuartzCore/CALayer.h>
 
 extern bool vein_tab_foreground(uint64_t count, bool background);
 extern uint64_t vein_tab_after_close(uint64_t count, uint64_t selected, uint64_t closing);
@@ -10,6 +11,8 @@ static const CGFloat tabWidth = 208;
 static const CGFloat tabHeight = 30;
 
 @interface VeinTabs () <VeinNavigationObserver>
+@property(nonatomic) BOOL dragging;
+- (void)layoutTabs;
 @end
 
 @interface VeinTabButton : NSButton
@@ -19,25 +22,93 @@ static const CGFloat tabHeight = 30;
 
 @implementation VeinTabButton
 
-// Keep a drag local to this strip. A plain click, keyboard activation and
-// VoiceOver all use the same action.
+// Scroll in points, then convert the pointer again in the new document
+// coordinates. A stationary pointer at either edge keeps moving the strip.
+static void ScrollAtEdge(NSView *strip, NSPoint point, NSTimeInterval elapsed) {
+    NSRect visible = strip.visibleRect;
+    CGFloat x = [strip convertPoint:point fromView:nil].x;
+    // Use elapsed time when layout costs a frame, but limit a stall to
+    // less than half a slot so the pointer never skips an entire tab.
+    CGFloat step = 720 * MIN(elapsed, 0.1);
+    if (x <= NSMinX(visible) + 16) step = -step;
+    else if (x < NSMaxX(visible) - 16) return;
+    CGFloat end = NSWidth(strip.bounds) - NSWidth(visible);
+    [strip scrollPoint:NSMakePoint(MAX(0, MIN(end, NSMinX(visible) + step)), 0)];
+}
+
 - (void)mouseDown:(NSEvent *)event {
     NSWindow *window = self.window;
-    // Tracking runs a nested event loop. Keep the tab (and this button)
-    // alive while a popup or a pending close can change the strip.
-    __attribute__((objc_precise_lifetime)) NSView *tab = self.superview;
-    CGFloat anchor = event.locationInWindow.x;
-    [self sendAction:self.action to:self.target];
-    while (window && tab.window == window) {
-        NSEvent *next = [window nextEventMatchingMask:NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp];
-        if (!next || next.type == NSEventTypeLeftMouseUp) break;
-        NSArray *views = self.tabs.webViews;
-        NSInteger index = [views indexOfObjectIdenticalTo:self.view];
-        if (index == NSNotFound) break;
-        NSInteger delta = lround((next.locationInWindow.x - anchor) / tabWidth);
-        NSInteger target = vein_tab_destination(views.count, index + delta);
-        anchor += (target - index) * tabWidth;
-        [self.tabs moveWebView:self.view toIndex:target];
+    VeinTabs *tabs = self.tabs;
+    // Tracking runs a nested event loop. A popup or pending close can
+    // remove this tab or one of its original neighbors.
+    NSView *tab = self.superview;
+    NSView *strip = tab.superview;
+    if (!window || !tabs) return;
+    NSHashTable *before = [NSHashTable weakObjectsHashTable];
+    @autoreleasepool {
+        for (WKWebView *view in tabs.webViews) {
+            if (view == self.view) break;
+            [before addObject:view];
+        }
+    }
+    NSPoint origin = strip.visibleRect.origin;
+    NSPoint point = event.locationInWindow;
+    CGFloat grab = [tab convertPoint:point fromView:nil].x;
+    CGFloat start = [strip convertPoint:point fromView:nil].x;
+    BOOL wasKey = window.keyWindow;
+    BOOL dropped = NO;
+    NSEventMask mask = NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp;
+    NSTimeInterval last = NSProcessInfo.processInfo.systemUptime;
+    while (tab.window == window && tab.superview == strip) @autoreleasepool {
+        NSTimeInterval elapsed = NSProcessInfo.processInfo.systemUptime - last;
+        NSDate *tick = [NSDate dateWithTimeIntervalSinceNow:MAX(0, 1.0 / 60 - elapsed)];
+        NSEvent *next = [window nextEventMatchingMask:mask untilDate:tick
+                                              inMode:NSEventTrackingRunLoopMode dequeue:YES];
+        if (tab.window != window || tab.superview != strip || (wasKey && !window.keyWindow)) break;
+        if (next.type == NSEventTypeKeyDown) {
+            if (next.keyCode != 53) [NSApp postEvent:next atStart:YES];
+            break;
+        }
+        if (next) point = next.locationInWindow;
+        dropped = next.type == NSEventTypeLeftMouseUp;
+        NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+        elapsed = now - last;
+        BOOL scroll = elapsed >= 1.0 / 60;
+        if (scroll) last = now;
+        if (!tabs.dragging) {
+            if (dropped) break;
+            if (!next || fabs(point.x - event.locationInWindow.x) < 3) continue;
+            tabs.dragging = YES;
+            mask |= NSEventMaskKeyDown;
+            tab.wantsLayer = YES;
+            tab.layer.zPosition = 1;
+            tab.layer.backgroundColor = NSColor.windowBackgroundColor.CGColor;
+        }
+        if (scroll && !dropped) ScrollAtEdge(strip, point, elapsed);
+        CGFloat x = [strip convertPoint:point fromView:nil].x - grab;
+        NSUInteger target = vein_tab_destination(tabs.webViews.count, lround(x / tabWidth));
+        [tabs moveWebView:self.view toIndex:target];
+        if (tab.superview != strip) break;
+        [tab setFrameOrigin:NSMakePoint(MAX(0, MIN(x, NSWidth(strip.bounds) - tabWidth)), 0)];
+        if (dropped) break;
+    }
+
+    // Select before re-enabling automatic reveal. Otherwise layout can
+    // scroll back to the old selection and displace the dropped tab.
+    if (dropped && tab.superview == strip) [self sendAction:self.action to:self.target];
+    if (tabs.dragging) {
+        tab.layer.zPosition = 0;
+        tab.layer.backgroundColor = NULL;
+        // Escape or dragging back to the starting point undoes the move.
+        // Count only surviving predecessors so a close cannot shift the undo.
+        if (tab.superview == strip && (!dropped || fabs([strip convertPoint:point fromView:nil].x - start) < 3)) {
+            NSUInteger index = 0;
+            for (WKWebView *view in tabs.webViews) if ([before containsObject:view]) ++index;
+            [tabs moveWebView:self.view toIndex:index];
+        }
+        tabs.dragging = NO;
+        [tabs layoutTabs];
+        if (!dropped) [strip scrollPoint:origin];
     }
 }
 
@@ -195,7 +266,7 @@ VEIN_FEATURE(VeinTabs)
         BOOL selected = tab.view == _browser.webView;
         tab.button.state = selected ? NSControlStateValueOn : NSControlStateValueOff;
         tab.button.accessibilitySelected = selected;
-        if (selected) [tab scrollRectToVisible:tab.bounds];
+        if (selected && !self.dragging) [tab scrollRectToVisible:tab.bounds];
     }
 }
 
