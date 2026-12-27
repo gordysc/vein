@@ -1,5 +1,6 @@
 #import "TestApp.h"
 #import "Bookmarks.h"
+#import "Navigation.h"
 #import "Permissions.h"
 #import "Private.h"
 #import "Session.h"
@@ -79,6 +80,9 @@ static NSArray *downloads(VeinBrowser *browser) {
 
 static void saveFileAndBookmark(VeinBrowser *browser) {
     visit(browser.webView, @"saved");
+    // Bookmarking reads the committed address after navigation's queued sync.
+    VeinNavigation *navigation = [browser featureOfClass:NSClassFromString(@"VeinNavigation")];
+    waitUntil(^BOOL{ return [navigation.visibleDocumentURL isEqual:site(@"saved")]; });
     VeinBookmarks *bookmarks = [browser featureOfClass:NSClassFromString(@"VeinBookmarks")];
     [bookmarks bookmarkPage:nil];
     NSButton *save = button(browser.window.attachedSheet.contentView, @"Save");
@@ -127,6 +131,11 @@ static void testSession(VeinBrowser *normal) {
     NSString *storage = @"vein-private-22-storage";
     NSString *fetch = @"return (await fetch('/cached')).text()";
     CHECK([run(first.webView, fetch) isEqual:login]);
+    // WebKit may skip its HTTP cache in private mode. Seed and read an
+    // explicit Cache Storage entry so there is known data to isolate.
+    CHECK([run(first.webView, @"const cache = await caches.open('vein-private-22-cache'); "
+                               "await cache.add('/cached'); "
+                               "return (await cache.match('/cached')).text()") isEqual:login]);
 
     VeinTabs *tabs = [first featureOfClass:NSClassFromString(@"VeinTabs")];
     WKWebView *tab = [tabs openRequest:nil background:NO];
@@ -160,6 +169,7 @@ static void testSession(VeinBrowser *normal) {
     CHECK(downloads(fresh).count == 0 && downloads(normal).count == 0);
     visit(fresh.webView, @"vein-private-22-visit/reopen");
     checkState(fresh.webView, @"guest", @"empty");
+    CHECK([run(fresh.webView, @"return await caches.has('vein-private-22-cache')") isEqual:@NO]);
     CHECK([run(fresh.webView, fetch) isEqual:@"guest"]);
     CHECK([run(normal.webView, @"return [localStorage.test, await (await fetch('/cached', "
                                 "{cache:'no-store'})).text()]") isEqual:@[@"normal", @"normal"]]);
