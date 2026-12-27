@@ -1,6 +1,7 @@
 #import "Navigation.h"
 #import "Trust.h"
 
+NSNotificationName const VeinUserInteraction = @"VeinUserInteraction";
 NSNotificationName const VeinNavigationRequested = @"VeinNavigationRequested";
 
 static void NavigationRequested(WKWebView *view) {
@@ -136,15 +137,18 @@ VEIN_FEATURE(VeinNavigation)
 - (BOOL)submitAddress:(NSString *)address {
     NSString *input = [address stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     AddressKind kind = Classify(input);
+    NSURL *url = nil;
     if (kind == SearchTerms) {
-        NSURL *url = [self.searchProvider searchURLForTerms:input];
-        return url && [self openURL:url];
+        url = [self.searchProvider searchURLForTerms:input];
+    } else {
+        url = ParseAddress(input, kind);
+        if (!url && input.length && [self.searchProvider respondsToSelector:@selector(showInvalidAddressMessage)]) {
+            [self.searchProvider showInvalidAddressMessage];
+        }
     }
-    NSURL *url = ParseAddress(input, kind);
-    if (!url && input.length && [self.searchProvider respondsToSelector:@selector(showInvalidAddressMessage)]) {
-        [self.searchProvider showInvalidAddressMessage];
-    }
-    return url && [self openURL:url];
+    if (!url || ![self openURL:url]) return NO;
+    [NSNotificationCenter.defaultCenter postNotificationName:VeinUserInteraction object:self.browser.webView];
+    return YES;
 }
 
 - (BOOL)openURL:(NSURL *)url {

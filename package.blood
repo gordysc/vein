@@ -14,10 +14,12 @@ Package {
                 "native/Trust.m"
                 "native/Errors.m"
                 "native/Navigation.m"
+                "native/History.m"
                 "native/Tabs.m"
                 "native/Contexts.m"
                 "native/Menus.m"
                 "native/Find.m"
+                "native/Transfers.m"
             ]
             c_flags: ["-fobjc-arc"]
             frameworks: ["AppKit", "WebKit", "Foundation"]

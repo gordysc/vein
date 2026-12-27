@@ -6,6 +6,10 @@ NS_ASSUME_NONNULL_BEGIN
 // Same-document traversals may not reach the navigation delegate.
 FOUNDATION_EXPORT NSNotificationName const VeinNavigationRequested;
 
+// Object is the originating WKWebView. Only trusted input and successful
+// address submissions rearm prompts. Navigation alone is not interaction.
+FOUNDATION_EXPORT NSNotificationName const VeinUserInteraction;
+
 @protocol VeinSearchProvider <NSObject>
 // Called only on explicit submission of ordinary terms. Return nil if
 // unavailable (the search feature owns provider feedback).
