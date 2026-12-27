@@ -166,9 +166,24 @@ VEIN_FEATURE(VeinNavigation)
 - (BOOL)canReload { return self.controls.reload; }
 - (BOOL)canStop { return self.controls.stop; }
 
-- (void)goBack:(id)sender { if (self.canGoBack) [self.browser.webView goBack]; }
-- (void)goForward:(id)sender { if (self.canGoForward) [self.browser.webView goForward]; }
-- (void)reload:(id)sender { if (self.canReload) [self.browser.webView reload]; }
+- (void)goBack:(id)sender {
+    if (!self.canGoBack) return;
+    [self.browser prepareForNavigationCommand];
+    [self.browser.webView goBack];
+}
+
+- (void)goForward:(id)sender {
+    if (!self.canGoForward) return;
+    [self.browser prepareForNavigationCommand];
+    [self.browser.webView goForward];
+}
+
+- (void)reload:(id)sender {
+    if (!self.canReload) return;
+    [self.browser prepareForNavigationCommand];
+    [self.browser.webView reload];
+}
+
 - (void)stop:(id)sender {
     if (!self.canStop) return;
     WKWebView *view = self.browser.webView;
