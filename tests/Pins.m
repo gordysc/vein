@@ -148,7 +148,8 @@ void VeinTest(VeinBrowser *browser) {
         Seed(browser);
     } else if ([phase isEqual:@"offline"]) {
         WKWebView *view = browser.webView;
-        WAIT(view.hidden && !view.loading && Choice(browser.window.contentView, @"Retry"));
+        CHECK([Tabs(browser) isPinnedWebView:view]);
+        WAIT(view.hidden && Choice(view.superview, @"Retry"));
         NSButton *button = Button(Tabs(browser), view);
         CHECK([button.title containsString:@"127.0.0.1"] &&
               [button.accessibilityLabel containsString:@"127.0.0.1"] &&

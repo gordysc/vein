@@ -2,7 +2,6 @@
 
 import os
 import plistlib
-import socket
 import subprocess
 import sys
 import tempfile
@@ -19,6 +18,8 @@ class Pages(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.requests.append(self.path)
+        if self.path == "/offline":
+            return  # Disconnect before sending headers, like the move-and-retry fixture.
         if self.path == "/pending":
             self.release.wait(15)
             return
@@ -68,12 +69,9 @@ with tempfile.TemporaryDirectory() as home, serve(Pages) as origin:
     assert launch("fresh") is None and not Pages.requests
     seed(saved, restore=False)
     assert launch("fresh") is None and not Pages.requests
-    # A bound, non-listening loopback port refuses the first load.
-    with socket.socket() as refused:
-        refused.bind(("127.0.0.1", 0))
-        url = f"http://127.0.0.1:{refused.getsockname()[1]}/offline"
-        seed(dict(saved, windows=[dict(tabs=[url], selected=0, pinned=[0])]))
-        launch("offline")
+    seed(dict(saved, windows=[dict(tabs=[origin + "offline"], selected=0, pinned=[0])]))
+    launch("offline")
+    assert "/offline" in Pages.requests
     # Never partially load a snapshot with invalid layout metadata.
     seed(dict(saved, windows=[windows[0], dict(windows[1], pinned=[0, True])]))
     assert launch("fresh") is None and not Pages.requests
