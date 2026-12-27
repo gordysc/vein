@@ -2,3 +2,4 @@
 *.o
 /vein
 .DS_Store
+/build/

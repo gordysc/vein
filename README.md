@@ -4,7 +4,45 @@
 
 A web browser written in [Blood](https://blood-lang.org/).
 
-The project is at its start.
+## Build and run
+
+Use an Apple silicon Mac running macOS 15 or later. Install Xcode with the
+macOS SDK and make sure `blood`, `clang` and `make` are on your PATH. The
+project pins Blood 0.0.25. The build was tested on macOS 27.3 with Blood
+0.0.25, Xcode 27.3 (Apple Clang 21.0.0) and GNU Make 3.81.
+
+From the root of a clean checkout, run these commands in order.
+
+```sh
+make build
+make run
+make test
+```
+
+`make build` creates `build/Vein.app` and signs it locally with an ad hoc
+signature. It uses the system AppKit and WebKit frameworks and needs no
+developer account or external packages.
+
+`make run` builds and runs `build/Vein.app/Contents/MacOS/Vein` in the
+terminal. The current entry point prints `Vein loaded AppKit and WebKit.`
+and exits. The browser window is still to come.
+
+`make test` builds the app, runs the Blood tests and checks the app bundle.
+A failed assertion or script stops the command with a nonzero exit status.
+Build output stays in the ignored `build/` directory. Blood caches compiler
+data under `$XDG_CACHE_HOME/blood`, which defaults to `~/.cache/blood`.
+
+## Extend the app
+
+- Put application logic in root-level `.blood` files in `namespace vein`.
+  Add Blood `test` blocks inline or in a sibling `*_tests.blood` file.
+- `main.blood` calls `uint8_t vein_run(void)` in `native/App.m` and returns
+  its exit status. List each new Objective-C source under `c_sources` in
+  `package.blood`. All compile with ARC. Use `vein_` names for C symbols and
+  `@export("vein_name")` to call a Blood function from Objective-C.
+- Add integration tests as `tests/*.sh`. Make runs each with `/bin/bash`
+  from the repository root and passes the relative executable path as `$1`.
+  Use disposable data and return a nonzero status on failure.
 
 ## License
 

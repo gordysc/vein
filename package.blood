@@ -1,0 +1,15 @@
+Package {
+    name: "vein"
+    toolchain: "0.0.25"
+    entry: "vein.main"
+    ffi: Ffi {
+        symbols: ["vein_*"]
+        macos: Link {
+            c_sources: [
+                "native/App.m"
+            ]
+            c_flags: ["-fobjc-arc"]
+            frameworks: ["AppKit", "WebKit", "Foundation"]
+        }
+    }
+}
