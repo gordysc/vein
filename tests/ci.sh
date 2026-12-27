@@ -59,3 +59,22 @@ grep -Fxq 'Profile failure signin second timeout' log
 test "$(grep -c '^Profile failure' log)" -eq 1
 grep -Fxq 'Running tests/window.sh' log
 if grep -q 'private' log; then exit 1; fi
+
+cat >Makefile <<'MAKE'
+test:
+	@echo 'Running tests/window.sh'
+	@echo 'Window case fixture'
+	@echo 'Window failure title' >&2
+	@echo 'Window case private'
+	@echo 'Window failure title /private/example' >&2
+	@echo 'Window smoke test failed: private' >&2
+	@echo 'Running tests/other.sh'
+	@echo 'Window failure layout' >&2
+	@exit 1
+MAKE
+
+if bash "$check" >log 2>&1; then exit 1; fi
+grep -Fxq 'Window case fixture' log
+grep -Fxq 'Window failure title' log
+test "$(grep -c '^Window ' log)" -eq 2
+if grep -q 'private' log; then exit 1; fi
