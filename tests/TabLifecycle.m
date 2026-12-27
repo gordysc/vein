@@ -51,10 +51,16 @@ static void DragToEdge(NSButton *button, BOOL right, CGFloat leftLimit) {
     NSPoint edge = NSMakePoint(right ? NSMaxX(visible) + 4 : NSMinX(visible) - 4, start.y);
     CHECK(NSPointInRect(start, visible));
     NSTimeInterval down = NSProcessInfo.processInfo.systemUptime;
+    CGFloat initialLeft = NSMinX(strip.visibleRect);
     __block BOOL followed = NO;
     NSTimer *release = [NSTimer timerWithTimeInterval:0.02 repeats:YES block:^(NSTimer *timer) {
-        if (NSMinX(strip.visibleRect) > leftLimit + NSWidth(tab.bounds) &&
-            NSMaxX(strip.visibleRect) < NSWidth(strip.bounds) - NSWidth(tab.bounds)) {
+        // After the strip moves, check every sample where the grabbed tab
+        // fits within its group. A full tab margin at both ends left only
+        // a few frames to observe on a strip with two pinned tabs.
+        CGFloat left = NSMinX(strip.visibleRect);
+        CGFloat target = [strip convertPoint:edge fromView:nil].x - grab;
+        if ((right ? left > initialLeft : left < initialLeft) &&
+            target >= leftLimit && target + NSWidth(tab.bounds) <= NSMaxX(strip.bounds)) {
             CHECK(fabs([tab convertPoint:edge fromView:nil].x - grab) < 1);
             followed = YES;
         }

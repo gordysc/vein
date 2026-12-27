@@ -91,8 +91,19 @@ scrolled strip and cancel with Escape while another tab closes. The
 editing test uses a disposable pasteboard. A check of **Copy Link** on
 the macOS clipboard is still pending.
 
-The physical pointer walkthrough is pending at both 1× and 2× display
-scales. On an isolated desktop, narrow the window and open seven tabs.
+The automated pointer test passed on V2 revision `2fb217b` at 1× and 2×.
+The test used system pointer events in isolated macOS 15.7.7 arm64 guests.
+Each window was 560 points wide with seven tabs. The strip scrolled at
+both edges. The drops landed in slots 1, 4 and 7. The horizontal error
+at the grab point was zero in all 186 samples where the tab was
+free to move.
+
+Escape restored the order, selection, scroll position, address focus and
+draft. The page kept its form value. The test called both menu actions
+directly.
+
+A physical mouse check and a visual check are still pending. To repeat
+the test, use an isolated desktop. Make the window narrow. Open seven tabs.
 Hold a tab at each edge until the strip stops scrolling. Check that the
 grabbed spot follows the pointer, then drop in the first, middle and last
 positions. Repeat with Escape and check the order, focus and page state.

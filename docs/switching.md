@@ -171,9 +171,8 @@ device never started, use **Stop camera** or **Stop microphone** in
 the toolbar to cancel the pending request. You can then move the tab
 without leaving the page.
 
-Pins stay together at the left. Drag within a group or Control-click and
-choose **Move Tab Left** or **Move Tab Right**. Unpinning places the tab
-first among ordinary tabs. To close a pin, use **File → Close Pinned Tab**
+Pins stay together at the left. When you unpin a tab, Vein puts it first
+among the ordinary tabs. To close a pin, use **File → Close Pinned Tab**
 (**Command-W**). Moving a pin to another window keeps it pinned. Reopening
 a closed pin from History opens an ordinary tab. Bookmark pages you want
 to keep independently of recovery.
@@ -184,6 +183,15 @@ window, only that window's tabs appear. Check the window, tab number and
 address for similar titles. Use **Up Arrow** or **Down Arrow** and
 **Return** to switch, or **Escape** to go back. Vein searches locally
 and discards the query when you dismiss the list.
+
+### Reorder tabs
+
+Drag a tab within its group of pinned or ordinary tabs. To scroll the
+strip, hold the tab at either edge. Release the tab at the new position.
+To cancel, press **Escape** before you release the tab.
+
+To move a tab one place, Control-click the tab. Choose **Move Tab Left**
+or **Move Tab Right**.
 
 ### Get local address matches
 
