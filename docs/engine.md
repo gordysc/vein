@@ -8,7 +8,11 @@ system WebKit `WKWebView` in an AppKit window.
 This gives Vein a maintained renderer, JavaScript runtime and network stack
 without shipping an engine binary. The minimum matches Blood's supported Mac
 build host. The tradeoff is that WebKit features and patches vary by system
-version. Users should install macOS and Safari updates through **System Settings
+version. Bundling Chromium would give Vein control of the engine version,
+but would also require distributing the engine and delivering its security
+updates. System WebKit fits the first desktop without adding that release work.
+
+Users should install macOS and Safari updates through **System Settings
 → General → Software Update**. Apple ships [WebKit fixes in Safari updates](https://support.apple.com/en-us/150293)
 as well as OS updates. Maintainers should check [Apple security releases](https://support.apple.com/en-us/100100)
 for each supported OS and raise the minimum if Apple stops delivering fixes.
@@ -29,7 +33,11 @@ blood test
 ```
 
 The smoke script builds in a temporary directory, checks arm64 and the Mach-O
-minimum of 15.0, runs with a disposable home and removes the directory on exit.
+minimum of 15.0 and runs with a temporary home. macOS can still write
+WebKit preferences outside that directory. The script uses a unique executable
+name and removes its new preferences domain and temporary directory on exit.
+The proof ran on macOS 27.3 arm64. Execution on macOS 15 remains unverified.
+
 A small window opens briefly. Expect exit status 0 and
 `PASS: title received, view rendered and closed`. To keep a binary for
 inspection, run `./build.sh` and then `xcrun otool -L .blood/engine`.
