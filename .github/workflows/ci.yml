@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Build and test on Apple silicon
+    runs-on: macos-15
+    timeout-minutes: 15
+    env:
+      BLOOD_TOOLCHAIN_AUTO: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Blood 0.0.25
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: |
+          test "$(uname -m)" = arm64
+          curl -qfsSL --proto '=https' --retry 3 --max-time 120 -o blood.tar.gz \
+            https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-macos-arm64.tar.gz
+          echo 'd480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566  blood.tar.gz' | shasum -a 256 -c -
+          mkdir toolchain
+          tar -xzf blood.tar.gz -C toolchain
+          toolchain/blood --version
+          echo "$RUNNER_TEMP/toolchain" >> "$GITHUB_PATH"
+
+      - name: Build and run the suite
+        run: bash .github/workflows/check.sh
