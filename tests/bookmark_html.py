@@ -59,8 +59,14 @@ class Tripwire(BaseHTTPRequestHandler):
 
 def launch(home, phase):
     env = dict(os.environ, VEIN_TEST_HOME=str(home), VEIN_HTML_PHASE=phase)
-    subprocess.run(["/bin/bash", "tests/support/run-app.sh", sys.argv[1], "tests/BookmarkHTML.m"],
-                   env=env, check=True)
+    command = ["/bin/bash", "tests/support/run-app.sh", sys.argv[1], "tests/BookmarkHTML.m"]
+    if phase == "interrupt":
+        result = subprocess.run(command, env=env, capture_output=True)
+        lines = result.stderr.splitlines()
+        assert result.returncode != 0 and b"Interrupted bookmark write" in lines, result.stderr
+        assert lines[-1] == b"Vein test failed (exit -9)", result.stderr
+    else:
+        subprocess.run(command, env=env, check=True)
     assert Tripwire.requests == 0
 
 
@@ -114,3 +120,18 @@ with tempfile.TemporaryDirectory() as tmp, serve(Tripwire) as url:
     assert Reader(home / "many.html").items == [
         ('<Folder> & "Quotes"', [(f"Page {i}", f"https://example.test/{i}") for i in range(5000)])
     ]
+
+    # Isolate the killed process from the clean relaunch checks above.
+    with tempfile.TemporaryDirectory() as directory:
+        destination = Path(directory) / "interrupted.html"
+        original = (home / "roundtrip.html").read_bytes()
+        destination.write_bytes(original)
+        before = destination.stat()
+        launch(Path(directory), "interrupt")
+        # The size limit is process-wide. Require the interrupted export's
+        # header in a partial sibling, independent of the temporary filename.
+        partials = (path.read_bytes() for path in destination.parent.iterdir()
+                    if path.is_file() and path != destination)
+        assert original[:64] in partials, "Missing partial bookmark export"
+        assert destination.read_bytes() == original
+        assert os.path.samestat(before, destination.stat())

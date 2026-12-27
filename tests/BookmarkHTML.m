@@ -4,6 +4,7 @@
 #import <sys/stat.h>
 #import <sys/resource.h>
 #import <signal.h>
+#import <unistd.h>
 
 #define Check(...) do { if (!(__VA_ARGS__)) { \
     fprintf(stderr, "Bookmark HTML check failed at line %d\n", __LINE__); exit(1); \
@@ -256,14 +257,35 @@ static void Export(void) {
     Check([Rows() isEqual:many]);
 }
 
+// Stop before Foundation can clean up the partial file. The parent checks
+// its contents to distinguish the export from an unrelated oversized write.
+static void InterruptWrite(int signalNumber) {
+    static const char marker[] = "Interrupted bookmark write\n";
+    write(STDERR_FILENO, marker, sizeof(marker) - 1);
+    kill(getpid(), SIGKILL);
+}
+
+static void InterruptedExport(void) {
+    NSURL *file = File(@"interrupted.html");
+    Check([NSData dataWithContentsOfURL:file].length > 0);
+    Set(Key, @[@{@"title": @"Interrupted export", @"url": @"https://example.test/"}]);
+    struct rlimit limit;
+    Check(!getrlimit(RLIMIT_FSIZE, &limit));
+    limit.rlim_cur = 64;
+    Check(signal(SIGXFSZ, InterruptWrite) != SIG_ERR && !setrlimit(RLIMIT_FSIZE, &limit));
+    Choose(@"Export Bookmarks…", file, NO);
+    Check(NO);
+}
+
 void VeinTest(VeinBrowser *browser) {
     owner = browser;
     class_replaceMethod(object_getClass(NSOpenPanel.class), @selector(openPanel),
         imp_implementationWithBlock(^id(id cls) { return [BookmarkPicker new]; }), "@@:");
-    NSString *phase = NSProcessInfo.processInfo.environment[@"VEIN_HTML_PHASE"];
     class_replaceMethod(object_getClass(NSSavePanel.class), @selector(savePanel),
         imp_implementationWithBlock(^id(id cls) { return [BookmarkPicker new]; }), "@@:");
-    if ([phase isEqual:@"empty"]) {
+    NSString *phase = NSProcessInfo.processInfo.environment[@"VEIN_HTML_PHASE"];
+    if ([phase isEqual:@"interrupt"]) InterruptedExport();
+    else if ([phase isEqual:@"empty"]) {
         Choose(@"Export Bookmarks…", File(@"empty.html"), NO);
         Check([NSData dataWithContentsOfURL:choice].length && !Rows().count);
     } else if ([phase isEqual:@"import"]) Import();
