@@ -191,6 +191,7 @@ static void ScrollAtEdge(NSView *strip, NSPoint point, NSTimeInterval elapsed) {
 @property(nonatomic, readonly) NSStackView *accessories;
 @property(nonatomic, readonly) VeinTabButton *button;
 @property(nonatomic, readonly) VeinMoveCommands *moves;
+@property(nonatomic) NSURL *deferredURL;
 @property(nonatomic) BOOL confirming;
 @end
 
@@ -248,18 +249,36 @@ static void ScrollAtEdge(NSView *strip, NSPoint point, NSTimeInterval elapsed) {
     }
 }
 
-- (void)refresh {
+- (NSString *)displayTitle {
+    if (_deferredURL) return [NSString stringWithFormat:@"%@ (Not loaded)", _deferredURL.host];
     NSString *title = _view.title.length ? _view.title : _view.URL.host;
-    if (!title.length) title = @"New Tab";
+    return title.length ? title : @"New Tab";
+}
+
+- (void)refresh {
+    NSString *title = self.displayTitle;
     _button.title = _view.loading ? [@"… " stringByAppendingString:title] : title;
-    _button.toolTip = title;
-    _button.accessibilityLabel = _view.loading ? [@"Loading " stringByAppendingString:title] : title;
-    _close.accessibilityLabel = [@"Close Tab, " stringByAppendingString:title];
+    NSString *label = _deferredURL ? [@"Not loaded, " stringByAppendingString:_deferredURL.absoluteString] : title;
+    _button.toolTip = label;
+    _button.accessibilityLabel = _view.loading ? [@"Loading " stringByAppendingString:title] : label;
+    _close.accessibilityLabel = [@"Close Tab, " stringByAppendingString:label];
+}
+
+// Consume before calling WebKit. Loading and URL observations can run
+// synchronously, including when a different navigation wins the race.
+- (void)consumeDeferredURL {
+    NSURL *url = _deferredURL;
+    if (!url) return;
+    _deferredURL = nil;
+    if (!_view.loading && !_view.URL) [_view loadRequest:[NSURLRequest requestWithURL:url]];
+    [self refresh];
+    [NSNotificationCenter.defaultCenter postNotificationName:VeinTabsDidChangeNotification object:_button.tabs];
 }
 
 - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
                        change:(NSDictionary *)change context:(void *)context {
-    if (object == _view) [self refresh];
+    if (object == _view && _deferredURL && (_view.loading || _view.URL)) [self consumeDeferredURL];
+    else if (object == _view) [self refresh];
     else [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
 }
 
@@ -331,6 +350,14 @@ VEIN_FEATURE(VeinTabs)
     return [self tabForView:view].accessories;
 }
 
+- (NSString *)titleForWebView:(WKWebView *)view {
+    return [self tabForView:view].displayTitle;
+}
+
+- (NSURL *)deferredURLForWebView:(WKWebView *)view {
+    return [self tabForView:view].deferredURL;
+}
+
 - (void)layoutTabs {
     [_strip setFrameSize:NSMakeSize(tabWidth * _tabs.count, tabHeight)];
     CGFloat x = 0;
@@ -360,12 +387,32 @@ VEIN_FEATURE(VeinTabs)
 
 - (void)didShowWebView:(WKWebView *)view {
     // The browser creates the initial view before asking for a startup page.
-    if (![self tabForView:view]) {
+    VeinTab *tab = [self tabForView:view];
+    if (!tab) {
         [self appendView:view background:NO];
         [self tabsChanged];
     } else {
+        [tab consumeDeferredURL];
         [self layoutTabs];
     }
+}
+
+- (NSArray<WKWebView *> *)restoreURLs:(NSArray<NSURL *> *)urls reusing:(WKWebView *)initial {
+    NSMutableArray *views = [NSMutableArray arrayWithCapacity:urls.count];
+    for (NSURL *url in urls) {
+        VeinTab *tab = initial ? [self tabForView:initial] : nil;
+        if (!tab) {
+            [self appendView:[_browser newWebView] background:YES];
+            tab = _tabs.lastObject;
+        }
+        initial = nil;
+        tab.deferredURL = url;
+        [tab refresh];
+        [views addObject:tab.view];
+    }
+    // Lay out the strip and rebuild menus just once, even at the session limit.
+    [self tabsChanged];
+    return views;
 }
 
 - (void)newTab:(id)sender {
@@ -409,8 +456,11 @@ VEIN_FEATURE(VeinTabs)
 }
 
 - (void)selectWebView:(WKWebView *)view {
-    if (![self tabForView:view]) return;
+    VeinTab *tab = [self tabForView:view];
+    if (!tab) return;
     if (_browser.webView == view) {
+        // Restore can select the already-visible startup placeholder.
+        [tab consumeDeferredURL];
         [self layoutTabs];
         return;
     }

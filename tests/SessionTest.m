@@ -38,6 +38,11 @@ static BOOL Loaded(WKWebView *view, NSString *path) {
     return !view.loading && [view.title isEqual:Request(path).URL.path] && [view.URL isEqual:Request(path).URL];
 }
 
+static BOOL Deferred(VeinTabs *tabs, NSUInteger index, NSString *path) {
+    WKWebView *view = tabs.webViews[index];
+    return !view.loading && !view.URL && [[tabs deferredURLForWebView:view] isEqual:Request(path).URL];
+}
+
 static NSButton *Button(NSView *view, NSString *title) {
     if ([view isKindOfClass:NSButton.class] && [[(NSButton *)view title] isEqual:title]) return (id)view;
     for (NSView *child in view.subviews) {
@@ -262,7 +267,8 @@ static void CheckWindows(VeinBrowser *front) {
     VeinBrowser *middle = windows[1], *back = windows[2];
     VeinTabs *tabs = [middle featureOfClass:VeinTabs.class];
     CHECK(tabs.webViews.count == 2 && middle.webView == tabs.webViews[0]);
-    WAIT(Loaded(middle.webView, @"/middle") && Loaded(tabs.webViews[1], @"/background"));
+    WAIT(Loaded(middle.webView, @"/middle"));
+    CHECK(Deferred(tabs, 1, @"/background"));
     VeinTabs *backTabs = [back featureOfClass:VeinTabs.class];
     CHECK(backTabs.webViews.count == 1);
     WAIT(Loaded(back.webView, @"/back"));
@@ -285,8 +291,8 @@ static void CheckPending(VeinBrowser *browser, VeinTabs *tabs, NSString *phase) 
         CHECK(tabs.webViews.count == 2 && !Saved(@"/three"));
     } else {
         WAIT(tabs.webViews.count == 4);
-        WAIT(Loaded(tabs.webViews[cold ? 1 : 0], @"/three") &&
-             Loaded(tabs.webViews[2], @"/one") && Loaded(tabs.webViews[3], @"/two"));
+        CHECK(Deferred(tabs, cold ? 1 : 0, @"/three") &&
+              Deferred(tabs, 2, @"/one") && Deferred(tabs, 3, @"/two"));
     }
     CHECK(browser.webView == external && Loaded(external, @"/external"));
     if (discard) {
@@ -389,7 +395,8 @@ static void CheckRestored(VeinBrowser *browser, VeinTabs *tabs) {
     WAIT(tabs.webViews.count == 3);
     NSArray *views = tabs.webViews;
     CHECK(browser.webView == views[2]);
-    WAIT(Loaded(views[0], @"/three") && Loaded(views[1], @"/one") && Loaded(views[2], @"/two"));
+    WAIT(Loaded(views[2], @"/two"));
+    CHECK(Deferred(tabs, 0, @"/three") && Deferred(tabs, 1, @"/one"));
     CHECK([Snapshot()[@"clean"] isEqual:@NO]);
 }
 

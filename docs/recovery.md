@@ -17,6 +17,16 @@ Vein reloads eligible regular web addresses. It skips private windows,
 start pages and form submissions that would need to be sent again.
 Save your edits before quitting. Vein doesn't save form contents.
 
+Only the selected page in each window loads at first. The other tabs
+show the saved site and **Not loaded**. Point to a tab to see its full
+address or use **Window → Search Tabs…** to find it. The address comes
+from the saved session. Vein hasn't connected to that page yet.
+
+Selecting a tab loads it. Moving a tab to another window selects it
+there. Reordering or closing a background tab leaves it unloaded.
+Clearing recovery keeps open tabs available in this session. Only new
+navigations, including selecting an unloaded tab, can save them again.
+
 The session holds up to **128 addresses across all windows**. Vein skips
 windows with no eligible tabs and considers the rest in order of most
 recent use.
