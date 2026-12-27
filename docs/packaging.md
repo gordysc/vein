@@ -90,11 +90,13 @@ xcrun notarytool log "$submission_id" "$private_log_path" --keychain-profile "$V
    Library alone.
 4. To uninstall, quit Vein and move the app to the Trash. This leaves user
    data in place. Builds with the [V1 profile](https://github.com/gordysc/vein/issues/10)
-   store it in `~/Library/Application Support/Vein/profile.plist`. WebKit
-   manages site data separately. Depending on the macOS version, check
+   keep `profile.plist`, its recovery copy `recovery.plist` and the lock
+   file `profile.lock` in `~/Library/Application Support/Vein/`. Keep the
+   whole folder together for a reinstall. WebKit manages site data
+   separately. Depending on the macOS version, check
    `~/Library/WebKit/` and `~/Library/HTTPStorages/` for `org.gordysc.vein`
-   data, including sign-in sessions. macOS can retain caches and preferences
-   for that identifier. Downloads remain where the user saved them.
+   data, including sign-in sessions. macOS can retain caches, preferences
+   and camera or microphone choices. Downloads remain where the user saved them.
 
 ## Release acceptance check
 
@@ -111,13 +113,18 @@ For signed builds with site permissions, use a disposable account, approved
 test devices and an HTTPS fixture that neither records nor transmits media.
 Test the camera and microphone separately and together.
 
-1. On first use, check the origin and device in Vein's prompt. Deny access
-   and verify capture never starts. Repeat with a fresh origin, allow in
-   Vein and deny at the macOS prompt. Verify the system denial wins.
-2. With both approvals, verify the toolbar identifies active and muted
-   devices. Choose Stop and confirm capture ends. A saved Allow must not
-   restart capture in the same document. Revoke the saved choice and check
-   that a new document prompts again.
+1. Record the order of the first-use prompts. Allow the device in macOS
+   when prompted. Check the origin and device in Vein's prompt, deny the
+   site without remembering the choice and verify capture never starts.
+2. Load a fresh document, request capture again and save an Allow in Vein.
+   Grant macOS access if prompted. Verify capture starts with both approvals.
+3. Quit Vein. In **System Settings → Privacy & Security**, turn off Vein's
+   access to the device under **Camera** or **Microphone**. Relaunch and
+   verify the site's saved Allow cannot start capture.
+4. Quit, turn access back on and relaunch. Verify the toolbar identifies
+   active and muted devices. Choose Stop and confirm capture ends and
+   cannot restart in the same document. Forget the saved site choice and
+   verify a new document prompts again.
 
 Record both versions, macOS version, checksum result and any failures.
 Keep paths and browsing data out of shared logs.
