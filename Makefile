@@ -88,8 +88,9 @@ test: test/all
 ifeq ($(shell /usr/sbin/sysctl -n kern.hv_vmm_present 2>/dev/null),1)
 # Time the compiler only for guest tests. Bash's time preserves the exit status.
 test/all test/blood test/journeys $(SUITE_TARGETS): SHELL := /bin/bash
-test/all test/journeys $(SUITE_TARGETS): BUILD_TIMER := TIMEFORMAT='Elapsed compile %3Rs'; time
-test/all: app/build test/blood
+test/journeys $(SUITE_TARGETS): BUILD_TIMER := TIMEFORMAT='Elapsed compile %3Rs'; time
+test/all:
+	@/bin/bash tests/support/build-all.sh
 	@/bin/bash tests/support/run-suites.sh $(EXE) tests/*.sh
 
 test/blood:

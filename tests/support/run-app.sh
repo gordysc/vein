@@ -31,7 +31,7 @@ ln "$driver" "$work/test.dylib"
 app="$work/Vein.app"
 ditto "$(dirname "$exe")/../.." "$app"
 # Reuse the same identity across launches of one disposable profile.
-identity=$(python3 -c 'import os, sys, uuid; print(uuid.uuid5(uuid.NAMESPACE_URL, os.path.realpath(sys.argv[1])))' "${VEIN_TEST_HOME:-$work/home}")
+identity=$(python3 -S -c 'import os, sys, uuid; print(uuid.uuid5(uuid.NAMESPACE_URL, os.path.realpath(sys.argv[1])))' "${VEIN_TEST_HOME:-$work/home}")
 domain="org.gordysc.vein.test.$identity"
 plist="$HOME/Library/Preferences/$domain.plist"
 if [[ -e "$plist" || -L "$plist" ]] || defaults read "$domain" >/dev/null 2>&1; then
@@ -57,7 +57,7 @@ exe="$app/Contents/MacOS/Vein"
 
 # Set DYLD_INSERT_LIBRARIES only on the ad hoc signed test target. Wait for
 # this exact process, including normal shutdown, and reap it even on timeout.
-python3 - "$work" "$exe" "$@" <<'PY'
+python3 -S - "$work" "$exe" "$@" <<'PY'
 import os
 import subprocess
 import sys
