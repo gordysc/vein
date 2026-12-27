@@ -81,15 +81,17 @@ static void CancelDrag(VeinBrowser *browser, VeinTabs *tabs) {
     [editor insertText:@"unsent draft"];
     NSString *draft = [editor.string copy];
     NSArray *order = tabs.webViews;
-    WKWebView *background = order[2];
+    WKWebView *background = order[3];
     NSView *tab = [tabs accessoriesForWebView:background].superview;
     NSButton *button = (NSButton *)tab.subviews.firstObject;
+    NSView *strip = tab.superview;
+    [strip scrollPoint:NSMakePoint(NSWidth(tab.bounds), 0)];
     NSPoint start = [button convertPoint:NSMakePoint(50, 10) toView:nil];
     NSPoint left = NSMakePoint(start.x - 2 * NSWidth(tab.bounds), start.y);
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     id token = [center addObserverForName:@"VeinTabsDidChange" object:tabs queue:nil
                               usingBlock:^(__unused NSNotification *note) {
-        if (tabs.webViews.firstObject == background) [tabs closeWebViewWithoutConfirmation:order[1]];
+        if (tabs.webViews[1] == background) [tabs closeWebViewWithoutConfirmation:order[1]];
     }];
     NSEvent *escape = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
         timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber context:nil
@@ -104,6 +106,44 @@ static void CancelDrag(VeinBrowser *browser, VeinTabs *tabs) {
     CHECK([tabs.webViews isEqual:expected]);
     CHECK(browser.webView == order.firstObject && window.firstResponder == editor);
     CHECK([editor.string isEqual:draft]);
+    CHECK(NSMinX(strip.visibleRect) == NSWidth(tab.bounds));
+}
+
+static void DropBackground(VeinBrowser *browser, VeinTabs *tabs) {
+    NSWindow *window = browser.window;
+    NSArray *order = tabs.webViews;
+    WKWebView *background = order[4];
+    NSView *tab = [tabs accessoriesForWebView:background].superview;
+    NSButton *button = (NSButton *)tab.subviews.firstObject;
+    NSView *strip = tab.superview;
+    CGFloat offset = 3 * NSWidth(tab.bounds);
+    [strip scrollPoint:NSMakePoint(offset, 0)];
+    CHECK(browser.webView == order.firstObject && NSMinX(strip.visibleRect) == offset);
+    NSPoint start = [button convertPoint:NSMakePoint(70, 10) toView:nil];
+    NSPoint drop = NSMakePoint(start.x - NSWidth(tab.bounds), start.y);
+    [NSApp postEvent:Mouse(window, NSEventTypeLeftMouseUp, drop) atStart:YES];
+    [NSApp postEvent:Mouse(window, NSEventTypeLeftMouseDragged, drop) atStart:YES];
+    [button mouseDown:Mouse(window, NSEventTypeLeftMouseDown, start)];
+    CHECK(tabs.webViews[3] == background && browser.webView == background);
+    // Revealing the previous selection first would jump to the opposite edge.
+    CHECK(NSMinX(strip.visibleRect) == offset);
+    CHECK(NSPointInRect([tab convertPoint:drop fromView:nil], tab.bounds));
+    [tabs selectWebView:order.firstObject];
+
+    // A close during tracking must never redirect the drop to a neighbor.
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    id token = [center addObserverForName:@"VeinTabsDidChange" object:tabs queue:nil
+                              usingBlock:^(__unused NSNotification *note) {
+        [tabs closeWebViewWithoutConfirmation:background];
+    }];
+    [strip scrollPoint:NSMakePoint(offset, 0)];
+    [NSApp postEvent:Mouse(window, NSEventTypeLeftMouseUp, start) atStart:YES];
+    [NSApp postEvent:Mouse(window, NSEventTypeLeftMouseDragged, start) atStart:YES];
+    [button mouseDown:Mouse(window, NSEventTypeLeftMouseDown, drop)];
+    [center removeObserver:token];
+    NSMutableArray *remaining = [order mutableCopy];
+    [remaining removeObject:background];
+    CHECK([tabs.webViews isEqual:remaining] && browser.webView == order.firstObject);
 }
 
 static void CheckOverflow(VeinBrowser *browser, VeinTabs *tabs) {
@@ -141,6 +181,7 @@ static void CheckOverflow(VeinBrowser *browser, VeinTabs *tabs) {
     CHECK([tabs.webViews isEqual:original]);
     CHECK(browser.webView == first && [tabs accessoriesForWebView:first] == accessories);
     CancelDrag(browser, tabs);
+    DropBackground(browser, tabs);
     for (WKWebView *view in original) if (view != first) [tabs closeWebViewWithoutConfirmation:view];
 }
 

@@ -41,18 +41,23 @@ static void ScrollAtEdge(NSView *strip, NSPoint point) {
     // remove this tab or one of its original neighbors.
     NSView *tab = self.superview;
     NSView *strip = tab.superview;
-    NSArray *order = tabs.webViews;
-    NSUInteger index = [order indexOfObjectIdenticalTo:self.view];
-    if (!window || index == NSNotFound) return;
+    if (!window || !tabs) return;
+    NSHashTable *before = [NSHashTable weakObjectsHashTable];
+    @autoreleasepool {
+        for (WKWebView *view in tabs.webViews) {
+            if (view == self.view) break;
+            [before addObject:view];
+        }
+    }
     NSPoint origin = strip.visibleRect.origin;
     NSPoint point = event.locationInWindow;
     CGFloat grab = [tab convertPoint:point fromView:nil].x;
     CGFloat start = [strip convertPoint:point fromView:nil].x;
     BOOL wasKey = window.keyWindow;
     BOOL dropped = NO;
-    NSEventMask mask = NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp | NSEventMaskKeyDown;
+    NSEventMask mask = NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp;
     NSDate *tick = [NSDate dateWithTimeIntervalSinceNow:1.0 / 60];
-    while (tab.window == window && tab.superview == strip) {
+    while (tab.window == window && tab.superview == strip) @autoreleasepool {
         NSEvent *next = [window nextEventMatchingMask:mask untilDate:tick
                                               inMode:NSEventTrackingRunLoopMode dequeue:YES];
         if (tab.window != window || tab.superview != strip || (wasKey && !window.keyWindow)) break;
@@ -68,6 +73,7 @@ static void ScrollAtEdge(NSView *strip, NSPoint point) {
             if (dropped) break;
             if (!next || fabs(point.x - event.locationInWindow.x) < 3) continue;
             tabs.dragging = YES;
+            mask |= NSEventMaskKeyDown;
             tab.wantsLayer = YES;
             tab.layer.zPosition = 1;
             tab.layer.backgroundColor = NSColor.windowBackgroundColor.CGColor;
@@ -81,23 +87,23 @@ static void ScrollAtEdge(NSView *strip, NSPoint point) {
         if (dropped) break;
     }
 
+    // Select before re-enabling automatic reveal. Otherwise layout can
+    // scroll back to the old selection and displace the dropped tab.
+    if (dropped && tab.superview == strip) [self sendAction:self.action to:self.target];
     if (tabs.dragging) {
         tab.layer.zPosition = 0;
         tab.layer.backgroundColor = NULL;
         // Escape or dragging back to the starting point undoes the move.
         // Count only surviving predecessors so a close cannot shift the undo.
         if (tab.superview == strip && (!dropped || fabs([strip convertPoint:point fromView:nil].x - start) < 3)) {
-            NSMutableSet *before = [NSMutableSet setWithArray:[order subarrayWithRange:NSMakeRange(0, index)]];
-            [before intersectSet:[NSSet setWithArray:tabs.webViews]];
-            [tabs moveWebView:self.view toIndex:before.count];
+            NSUInteger index = 0;
+            for (WKWebView *view in tabs.webViews) if ([before containsObject:view]) ++index;
+            [tabs moveWebView:self.view toIndex:index];
         }
         tabs.dragging = NO;
         [tabs layoutTabs];
         if (!dropped) [strip scrollPoint:origin];
     }
-    // Leave selection and any active address edit alone until release.
-    // Clicks, keyboard activation and VoiceOver share the same action.
-    if (dropped && tab.superview == strip) [self sendAction:self.action to:self.target];
 }
 
 - (BOOL)becomeFirstResponder {
