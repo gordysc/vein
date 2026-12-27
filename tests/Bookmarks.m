@@ -411,7 +411,8 @@ static void CheckFolderRelaunch(VeinBrowser *browser, VeinBookmarks *feature, NS
     Click(browser, @"Open");
     WaitUntil(!Sheet(browser) && !browser.webView.loading &&
               [browser.webView.URL.absoluteString isEqual:[page stringByAppendingString:@"#two"]]);
-    Check(Find(browser.trailingControls, NSButton.class, @"Edit Bookmark…"));
+    // Navigation publishes the committed address on its next main-queue sync.
+    WaitUntil(Find(browser.trailingControls, NSButton.class, @"Edit Bookmark…") != nil);
     // A transient failed read must not strand Command-D on the stale cache.
     Class profile = NSClassFromString(@"VeinProfile");
     Check([profile setObject:@[@"malformed"] forKey:Key error:NULL]);
