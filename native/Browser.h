@@ -12,6 +12,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly) NSStackView *bottomRows;
 
 - (void)focusAddress;
+- (nullable id)featureOfClass:(Class)featureClass;
 - (WKWebView *)newWebView;
 - (void)showWebView:(WKWebView *)view;
 - (void)loadStartPage:(WKWebView *)view;
@@ -23,6 +24,7 @@ NS_ASSUME_NONNULL_BEGIN
 @protocol VeinFeature <NSObject>
 - (instancetype)initWithBrowser:(VeinBrowser *)browser;
 @optional
+- (void)configureWebViewConfiguration:(WKWebViewConfiguration *)configuration;
 - (void)configureWebView:(WKWebView *)view;
 - (void)didShowWebView:(WKWebView *)view;
 - (BOOL)submitAddress:(NSString *)address;
@@ -34,6 +36,6 @@ void VeinRegisterFeature(Class<VeinFeature> feature);
 #define VEIN_FEATURE(ClassName) \
     + (void)load { VeinRegisterFeature([ClassName class]); }
 
-int32_t vein_run(void);
+uint8_t vein_run(void);
 
 NS_ASSUME_NONNULL_END
