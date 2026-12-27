@@ -67,25 +67,57 @@ NSURL *VeinBookmarkDestination(NSString *text) {
     return [VeinTrust isWebURL:parts.URL] ? parts.URL : nil;
 }
 
-// A bounded parent walk checks missing parents, cycles and the entire
-// subtree depth after a move, regardless of the order of the input.
+// A bounded parent walk with memoized folder depths checks missing parents,
+// cycles and the entire subtree depth after a move, regardless of input order.
 static BOOL ValidTree(NSArray<VeinBookmark> *rows) {
-    NSMutableDictionary<NSString *, VeinBookmark> *items = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSString *, VeinBookmark> *items =
+        [NSMutableDictionary dictionaryWithCapacity:rows.count];
     for (VeinBookmark row in rows) {
-        if (![row isKindOfClass:NSDictionary.class] || ![row[@"id"] isKindOfClass:NSString.class] ||
-            !row[@"id"].length || items[row[@"id"]] || ![row[@"title"] isKindOfClass:NSString.class] ||
-            ![row[@"parent"] isKindOfClass:NSString.class] ||
-            (row[@"url"] && ![row[@"url"] isKindOfClass:NSString.class])) return NO;
-        items[row[@"id"]] = row;
-    }
-    for (VeinBookmark row in rows) {
-        NSUInteger depth = row[@"url"] ? 0 : 1;
+        if (![row isKindOfClass:NSDictionary.class]) return NO;
+        NSString *rowID = row[@"id"];
+        NSString *title = row[@"title"];
         NSString *parent = row[@"parent"];
-        while (parent.length) {
-            VeinBookmark folder = items[parent];
-            if (!folder || folder[@"url"] || ++depth > VeinBookmarkMaxDepth) return NO;
-            parent = folder[@"parent"];
+        NSString *url = row[@"url"];
+        if (![rowID isKindOfClass:NSString.class] || !rowID.length || items[rowID] ||
+            ![title isKindOfClass:NSString.class] || ![parent isKindOfClass:NSString.class] ||
+            (url && ![url isKindOfClass:NSString.class])) return NO;
+        items[rowID] = row;
+    }
+    NSMutableDictionary<NSString *, NSNumber *> *depths = [NSMutableDictionary dictionary];
+    __unsafe_unretained NSString *trail[VeinBookmarkMaxDepth];
+    for (VeinBookmark row in rows) {
+        NSUInteger base = row[@"url"] ? 0 : 1;
+        NSString *parent = row[@"parent"];
+        if (!parent.length) {
+            if (base) depths[row[@"id"]] = @1;
+            continue;
         }
+        NSNumber *cached = depths[parent];
+        if (cached) {
+            NSUInteger depth = base + cached.unsignedIntegerValue;
+            if (depth > VeinBookmarkMaxDepth) return NO;
+            if (base) depths[row[@"id"]] = @(depth);
+            continue;
+        }
+        NSUInteger steps = 0;
+        NSUInteger ancestorDepth = 0;
+        NSString *cursor = parent;
+        while (cursor.length) {
+            NSNumber *known = depths[cursor];
+            if (known) {
+                ancestorDepth = known.unsignedIntegerValue;
+                break;
+            }
+            VeinBookmark folder = items[cursor];
+            if (!folder || folder[@"url"] || steps >= VeinBookmarkMaxDepth) return NO;
+            trail[steps++] = cursor;
+            cursor = folder[@"parent"];
+        }
+        if (base + steps + ancestorDepth > VeinBookmarkMaxDepth) return NO;
+        for (NSUInteger i = 0; i < steps; i++) {
+            depths[trail[i]] = @(ancestorDepth + (steps - i));
+        }
+        if (base) depths[row[@"id"]] = @(base + steps + ancestorDepth);
     }
     return YES;
 }

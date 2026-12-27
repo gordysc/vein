@@ -6,13 +6,18 @@
 #import "BookmarkCollection.h"
 
 extern bool vein_bookmark_matches(const char *, size_t, const char *, size_t, const char *, size_t);
+extern uint64_t vein_bookmark_search_batch(const uint8_t *, size_t,
+                                           const uint32_t *, size_t,
+                                           const uint32_t *, size_t,
+                                           const uint8_t *, size_t,
+                                           uint32_t *, size_t);
 extern int64_t vein_bookmark_write_index(int64_t, bool, int64_t, int64_t);
 
 NSNotificationName const VeinBookmarksDidReloadNotification = @"VeinBookmarksDidReload";
 static NSNotificationName const Changed = @"VeinBookmarksChanged";
 typedef VeinBookmark Bookmark;
 
-#define UTF8(s) (s).UTF8String, [(s) lengthOfBytesUsingEncoding:NSUTF8StringEncoding]
+#define UTF8(s) ((s).UTF8String ?: ""), ((s).UTF8String ? [(s) lengthOfBytesUsingEncoding:NSUTF8StringEncoding] : 0)
 
 static NSString *Fold(NSString *text) {
     return [text.precomposedStringWithCanonicalMapping
@@ -26,15 +31,168 @@ static BOOL Matches(Bookmark row, NSString *query) {
     return vein_bookmark_matches(UTF8(title), UTF8(url), UTF8(query));
 }
 
-static NSInteger IndexForURL(NSArray<Bookmark> *rows, NSURL *url, NSString *parent) {
-    if (url) {
-        for (NSUInteger i = 0; i < rows.count; i++) {
-            if ((!parent || [rows[i][@"parent"] isEqual:parent]) &&
-                [rows[i][@"url"] isEqual:url.absoluteString]) return i;
+// Fast-path pure ASCII strings when the current locale uses standard ASCII
+// case folding (bypassing ICU for ~95% of URLs and English titles while
+// matching Fold() bit-for-bit, including Turkish/Azerbaijani locales).
+static void AppendFoldedUTF8(NSMutableData *corpus, NSString *text, BOOL asciiSimpleFold) {
+    NSUInteger len = text.length;
+    if (!len) return;
+    const char *ascii = CFStringGetCStringPtr((__bridge CFStringRef)text, kCFStringEncodingASCII);
+    if (ascii) {
+        BOOL pure = YES;
+        for (NSUInteger i = 0; i < len; i++) {
+            unsigned char c = (unsigned char)ascii[i];
+            if (c == 0 || c >= 0x80 || (!asciiSimpleFold && c >= 'A' && c <= 'Z')) {
+                pure = NO;
+                break;
+            }
+        }
+        if (pure) {
+            NSUInteger base = corpus.length;
+            corpus.length = base + len;
+            uint8_t *dst = (uint8_t *)corpus.mutableBytes + base;
+            for (NSUInteger i = 0; i < len; i++) {
+                unsigned char c = (unsigned char)ascii[i];
+                dst[i] = (c >= 'A' && c <= 'Z') ? (uint8_t)(c + ('a' - 'A')) : (uint8_t)c;
+            }
+            return;
         }
     }
-    return -1;
+    NSString *folded = Fold(text);
+    const char *utf8 = folded.UTF8String;
+    if (!utf8) return;
+    NSUInteger utf8Len = [folded lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+    if (utf8Len) [corpus appendBytes:utf8 length:utf8Len];
 }
+
+@interface VeinBookmarkSearchIndex : NSObject
+- (instancetype)initWithRows:(NSArray<Bookmark> *)rows;
+- (void)enumerateMatchesForFoldedQuery:(NSString *)query
+                                  rows:(NSArray<Bookmark> *)rows
+                            usingBlock:(BOOL (^)(NSUInteger rowIndex))block;
+- (NSArray<Bookmark> *)matchingRowsForFoldedQuery:(NSString *)query
+                                             rows:(NSArray<Bookmark> *)rows;
+@end
+
+@implementation VeinBookmarkSearchIndex {
+    NSMutableData *_corpus;
+    NSMutableData *_recOffsets;
+    NSMutableData *_titleEnds;
+    NSUInteger _count;
+    BOOL _valid;
+}
+
+- (instancetype)initWithRows:(NSArray<Bookmark> *)rows {
+    if (!(self = [super init])) return nil;
+    _count = rows.count;
+    if (!_count || _count > UINT32_MAX) {
+        _valid = (_count == 0);
+        return self;
+    }
+    NSUInteger initialBytes = MIN(_count * 128, (NSUInteger)(16 * 1024 * 1024));
+    _corpus = [NSMutableData dataWithCapacity:initialBytes];
+    _recOffsets = [NSMutableData dataWithLength:(_count + 1) * sizeof(uint32_t)];
+    _titleEnds = [NSMutableData dataWithLength:_count * sizeof(uint32_t)];
+    uint32_t *offsets = _recOffsets.mutableBytes;
+    uint32_t *titleEnds = _titleEnds.mutableBytes;
+    BOOL asciiSimpleFold = [Fold(@"ABCDEFGHIJKLMNOPQRSTUVWXYZ") isEqualToString:@"abcdefghijklmnopqrstuvwxyz"];
+    offsets[0] = 0;
+    for (NSUInteger base = 0; base < _count; base += 1024) {
+        @autoreleasepool {
+            NSUInteger end = MIN(base + 1024, _count);
+            for (NSUInteger i = base; i < end; i++) {
+                Bookmark row = rows[i];
+                AppendFoldedUTF8(_corpus, row[@"title"], asciiSimpleFold);
+                if (_corpus.length > UINT32_MAX) {
+                    _valid = NO;
+                    return self;
+                }
+                titleEnds[i] = (uint32_t)_corpus.length;
+                NSString *url = row[@"url"];
+                if (url.length) AppendFoldedUTF8(_corpus, url, asciiSimpleFold);
+                if (_corpus.length > UINT32_MAX) {
+                    _valid = NO;
+                    return self;
+                }
+                offsets[i + 1] = (uint32_t)_corpus.length;
+            }
+        }
+    }
+    _valid = YES;
+    return self;
+}
+
+- (void)enumerateMatchesForFoldedQuery:(NSString *)query
+                                  rows:(NSArray<Bookmark> *)rows
+                            usingBlock:(BOOL (^)(NSUInteger rowIndex))block {
+    if (!_count) return;
+    if (!_valid) {
+        for (NSUInteger i = 0; i < rows.count; i++) {
+            if (Matches(rows[i], query) && !block(i)) break;
+        }
+        return;
+    }
+    const char *qPtr = query.UTF8String;
+    const uint8_t *qBytes = qPtr ? (const uint8_t *)qPtr : (const uint8_t *)"";
+    size_t qLen = qPtr ? [query lengthOfBytesUsingEncoding:NSUTF8StringEncoding] : 0;
+    const uint8_t *corpusBytes = _corpus.bytes ?: (const uint8_t *)"";
+    size_t corpusLen = _corpus.length;
+    const uint32_t *offsets = _recOffsets.bytes;
+    const uint32_t *titleEnds = _titleEnds.bytes;
+    uint32_t chunk[32];
+    NSUInteger start = 0;
+    while (start < _count) {
+        size_t remaining = _count - start;
+        uint64_t found = vein_bookmark_search_batch(
+            corpusBytes, corpusLen,
+            offsets + start, remaining + 1,
+            titleEnds + start, remaining,
+            qBytes, qLen,
+            chunk, 32);
+        for (uint64_t j = 0; j < found; j++) {
+            if (!block(start + chunk[j])) return;
+        }
+        if (found < 32) break;
+        start += (NSUInteger)chunk[found - 1] + 1;
+    }
+}
+
+- (NSArray<Bookmark> *)matchingRowsForFoldedQuery:(NSString *)query
+                                             rows:(NSArray<Bookmark> *)rows {
+    NSMutableArray<Bookmark> *results = [NSMutableArray array];
+    if (!_count) return results;
+    if (!_valid) {
+        for (Bookmark row in rows) {
+            if (Matches(row, query)) [results addObject:row];
+        }
+        return results;
+    }
+    const char *qPtr = query.UTF8String;
+    const uint8_t *qBytes = qPtr ? (const uint8_t *)qPtr : (const uint8_t *)"";
+    size_t qLen = qPtr ? [query lengthOfBytesUsingEncoding:NSUTF8StringEncoding] : 0;
+    const uint8_t *corpusBytes = _corpus.bytes ?: (const uint8_t *)"";
+    size_t corpusLen = _corpus.length;
+    const uint32_t *offsets = _recOffsets.bytes;
+    const uint32_t *titleEnds = _titleEnds.bytes;
+    uint32_t chunk[1024];
+    NSUInteger start = 0;
+    while (start < _count) {
+        size_t remaining = _count - start;
+        uint64_t found = vein_bookmark_search_batch(
+            corpusBytes, corpusLen,
+            offsets + start, remaining + 1,
+            titleEnds + start, remaining,
+            qBytes, qLen,
+            chunk, 1024);
+        for (uint64_t j = 0; j < found; j++) {
+            [results addObject:rows[start + chunk[j]]];
+        }
+        if (found < 1024) break;
+        start += (NSUInteger)chunk[found - 1] + 1;
+    }
+    return results;
+}
+@end
 
 // Bound repeated path text for large trees. Keep the original title for
 // search and editing, and avoid cutting a UTF-16 surrogate pair in half.
@@ -77,17 +235,35 @@ static NSDictionary *FolderPaths(NSArray<Bookmark> *rows) {
 }
 
 static NSSet *Subtree(NSArray<Bookmark> *rows, Bookmark folder) {
-    NSMutableSet *ids = [NSMutableSet set];
+    NSMutableSet<NSString *> *ids = [NSMutableSet set];
     if (!folder || folder[@"url"]) return ids;
-    [ids addObject:folder[@"id"]];
-    // Parents can follow their children in storage. Validated depth is bounded.
-    NSUInteger before;
-    do {
-        before = ids.count;
-        for (Bookmark row in rows) {
-            if ([ids containsObject:row[@"parent"]]) [ids addObject:row[@"id"]];
+    NSString *root = folder[@"id"];
+    if (!root) return ids;
+    // Parents can follow their children in storage. Build a single-pass
+    // adjacency map and BFS from root, guarding against cycles via ids.
+    NSMutableDictionary<NSString *, NSMutableArray<NSString *> *> *children = [NSMutableDictionary dictionary];
+    for (Bookmark row in rows) {
+        NSString *parent = row[@"parent"];
+        NSString *rowID = row[@"id"];
+        if (!parent || !rowID || (!parent.length && root.length)) continue;
+        NSMutableArray<NSString *> *list = children[parent];
+        if (!list) {
+            list = [NSMutableArray array];
+            children[parent] = list;
         }
-    } while (ids.count != before);
+        [list addObject:rowID];
+    }
+    [ids addObject:root];
+    NSMutableArray<NSString *> *queue = [NSMutableArray arrayWithObject:root];
+    for (NSUInteger head = 0; head < queue.count; head++) {
+        NSString *current = queue[head];
+        for (NSString *child in children[current]) {
+            if (![ids containsObject:child]) {
+                [ids addObject:child];
+                if (children[child]) [queue addObject:child];
+            }
+        }
+    }
     return ids;
 }
 
@@ -138,6 +314,9 @@ static void FillFolders(NSPopUpButton *picker, NSArray<Bookmark> *rows, NSDictio
     NSButton *_star;
     NSMenuItem *_bookmarkItem;
     NSArray<Bookmark> *_rows;
+    VeinBookmarkSearchIndex *_searchIndex;
+    NSMutableDictionary<NSString *, NSNumber *> *_urlIndex;
+    NSMutableDictionary<NSString *, id> *_destinationCache;
     VeinBookmarkPanel *_sheet;
     NSString *_folder;
     NSDictionary *_paths;
@@ -172,8 +351,68 @@ VEIN_FEATURE(VeinBookmarks)
     [browser.trailingControls addArrangedSubview:_star];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(reload:)
                                               name:Changed object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(localeChanged:)
+                                              name:NSCurrentLocaleDidChangeNotification object:nil];
     [self reload:nil];
     return self;
+}
+
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+
+- (void)invalidateCaches {
+    _searchIndex = nil;
+    _urlIndex = nil;
+    _destinationCache = nil;
+}
+
+- (void)localeChanged:(NSNotification *)note {
+    _searchIndex = nil;
+}
+
+- (VeinBookmarkSearchIndex *)searchIndex {
+    if (!_searchIndex && _rows.count) {
+        _searchIndex = [[VeinBookmarkSearchIndex alloc] initWithRows:_rows];
+    }
+    return _searchIndex;
+}
+
+- (NSInteger)indexForURL:(NSURL *)url {
+    if (!url || !_rows.count) return -1;
+    if (!_urlIndex) {
+        NSMutableDictionary<NSString *, NSNumber *> *index =
+            [NSMutableDictionary dictionaryWithCapacity:_rows.count];
+        for (NSUInteger i = 0; i < _rows.count; i++) {
+            NSString *entry = _rows[i][@"url"];
+            if (entry && !index[entry]) index[entry] = @(i);
+        }
+        _urlIndex = index;
+    }
+    NSNumber *found = _urlIndex[url.absoluteString];
+    return found ? found.integerValue : -1;
+}
+
+- (NSInteger)indexForURL:(NSURL *)url inParent:(NSString *)parent {
+    if (!url || !_rows.count) return -1;
+    NSInteger first = [self indexForURL:url];
+    if (first < 0) return -1;
+    if (!parent || [_rows[first][@"parent"] isEqual:parent]) return first;
+    NSString *target = url.absoluteString;
+    for (NSUInteger i = (NSUInteger)first + 1; i < _rows.count; i++) {
+        if ([_rows[i][@"parent"] isEqual:parent] && [_rows[i][@"url"] isEqual:target]) return (NSInteger)i;
+    }
+    return -1;
+}
+
+- (NSURL *)destinationForURLString:(NSString *)raw {
+    if (!raw.length) return nil;
+    if (!_destinationCache) _destinationCache = [NSMutableDictionary dictionary];
+    id cached = _destinationCache[raw];
+    if (cached) return cached == NSNull.null ? nil : cached;
+    NSURL *url = VeinBookmarkDestination(raw);
+    _destinationCache[raw] = url ?: NSNull.null;
+    return url;
 }
 
 - (void)reload:(NSNotification *)note {
@@ -184,6 +423,7 @@ VEIN_FEATURE(VeinBookmarks)
 
 - (void)reloadSelecting:(Bookmark)bookmark {
     _rows = VeinReadBookmarks();
+    [self invalidateCaches];
     [self refreshStar];
     if (_table) {
         _paths = FolderPaths(_rows);
@@ -195,12 +435,17 @@ VEIN_FEATURE(VeinBookmarks)
 }
 
 - (void)enumerateMatchesForQuery:(NSString *)query usingBlock:(BOOL (^)(NSString *, NSURL *))block {
+    NSArray<Bookmark> *rows = _rows;
+    if (!rows.count) return;
     NSString *folded = Fold(query);
-    for (Bookmark row in _rows) {
-        if (!row[@"url"] || !Matches(row, folded)) continue;
-        NSURL *url = VeinBookmarkDestination(row[@"url"]);
-        if (url && !block(row[@"title"], url)) break;
-    }
+    VeinBookmarkSearchIndex *index = [self searchIndex];
+    [index enumerateMatchesForFoldedQuery:folded rows:rows usingBlock:^BOOL(NSUInteger idx) {
+        Bookmark row = rows[idx];
+        NSString *raw = row[@"url"];
+        if (!raw) return YES;
+        NSURL *url = [self destinationForURLString:raw];
+        return !url || block(row[@"title"], url);
+    }];
 }
 
 - (void)didShowWebView:(WKWebView *)view {
@@ -227,7 +472,7 @@ VEIN_FEATURE(VeinBookmarks)
 
 - (void)refreshStar {
     NSURL *url = [self currentURL];
-    BOOL saved = IndexForURL(_rows, url, nil) >= 0;
+    BOOL saved = [self indexForURL:url] >= 0;
     NSString *label = saved ? @"Edit Bookmark…" : @"Bookmark This Page…";
     _bookmarkItem.title = label;
     _star.enabled = url != nil;
@@ -247,7 +492,7 @@ VEIN_FEATURE(VeinBookmarks)
     NSURL *url = [self currentURL];
     if (!url || _browser.window.attachedSheet) return;
     [self reload:nil];
-    NSInteger index = IndexForURL(_rows, url, nil);
+    NSInteger index = [self indexForURL:url];
     [self editBookmark:index < 0 ? nil : _rows[index] page:url];
 }
 
@@ -337,7 +582,7 @@ VEIN_FEATURE(VeinBookmarks)
     NSMutableArray<Bookmark> *rows = [latest mutableCopy];
     NSUInteger original = _original ? [rows indexOfObject:_original] : NSNotFound;
     NSInteger index = vein_bookmark_write_index(rows.count, _original != nil,
-        original == NSNotFound ? -1 : (NSInteger)original, IndexForURL(rows, url, parent));
+        original == NSNotFound ? -1 : (NSInteger)original, [self indexForURL:url inParent:parent]);
     if (index < 0) {
         _message.stringValue = index == -1 ? @"This URL is already bookmarked in that folder."
                                            : @"Bookmarks changed. Cancel and try again.";
@@ -455,9 +700,16 @@ VEIN_FEATURE(VeinBookmarks)
 
 - (void)filterSelecting:(Bookmark)bookmark {
     NSString *query = Fold(_search.stringValue);
-    NSMutableArray<Bookmark> *results = [NSMutableArray array];
-    for (Bookmark row in _rows) {
-        if (query.length ? Matches(row, query) : [row[@"parent"] isEqual:_folder]) [results addObject:row];
+    NSArray<Bookmark> *results;
+    if (query.length) {
+        NSArray<Bookmark> *rows = _rows;
+        results = rows.count ? [[self searchIndex] matchingRowsForFoldedQuery:query rows:rows] : @[];
+    } else {
+        NSMutableArray<Bookmark> *inFolder = [NSMutableArray array];
+        for (Bookmark row in _rows) {
+            if ([row[@"parent"] isEqual:_folder]) [inFolder addObject:row];
+        }
+        results = inFolder;
     }
     _results = results;
     [_table reloadData];
