@@ -3,7 +3,8 @@ set -euo pipefail
 
 # make test builds the app first. Keep raw compiler and browser output off CI.
 echo 'Building Vein'
-make test 2>&1 | awk '
+# Read bytes so awk never echoes malformed UTF-8 in a conversion error.
+make test 2>&1 | LC_ALL=C awk '
     /^BLOOD_NO_VERDICT_CACHE=1 blood test$/ {
         blood = 1
         print "Running Blood tests"

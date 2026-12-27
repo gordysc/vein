@@ -9,6 +9,16 @@ cd "$sandbox"
 
 cat >Makefile <<'MAKE'
 test:
+	@printf '\377 /private/example\n' >&2
+	@echo 'Running tests/window.sh'
+MAKE
+
+LC_ALL=en_US.UTF-8 bash "$check" >log 2>&1
+grep -Fxq 'Running tests/window.sh' log
+if grep -q 'private' log; then exit 1; fi
+
+cat >Makefile <<'MAKE'
+test:
 	@echo 'BLOOD_NO_VERDICT_CACHE=1 blood test'
 	@echo 'vein.detect failure (depth 0, Direct) native' >&2
 	@echo 'vein.refused test (depth 0, Direct) unprepared' >&2
