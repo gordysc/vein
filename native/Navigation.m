@@ -122,19 +122,24 @@ VEIN_FEATURE(VeinNavigation)
     return ParseAddress(input, Classify(input));
 }
 
+- (id<VeinSearchProvider>)searchProvider {
+    for (id feature in self.browser.features) {
+        if ([feature conformsToProtocol:@protocol(VeinSearchProvider)]) return feature;
+    }
+    return nil;
+}
+
 - (BOOL)submitAddress:(NSString *)address {
     NSString *input = [address stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     AddressKind kind = Classify(input);
     NSURL *url = nil;
     if (kind == SearchTerms) {
-        for (id feature in self.browser.features) {
-            if ([feature conformsToProtocol:@protocol(VeinSearchProvider)]) {
-                url = [feature searchURLForTerms:input];
-                break;
-            }
-        }
+        url = [self.searchProvider searchURLForTerms:input];
     } else {
         url = ParseAddress(input, kind);
+        if (!url && input.length && [self.searchProvider respondsToSelector:@selector(showInvalidAddressMessage)]) {
+            [self.searchProvider showInvalidAddressMessage];
+        }
     }
     if (!url || ![self openURL:url]) return NO;
     [NSNotificationCenter.defaultCenter postNotificationName:VeinUserInteraction object:self.browser.webView];
