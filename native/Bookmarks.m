@@ -80,6 +80,7 @@ static NSInteger IndexForURL(NSArray<Bookmark> *rows, NSURL *url) {
     NSTableView *_table;
     NSArray<Bookmark> *_results;
     NSButton *_open, *_newTab, *_edit, *_remove;
+    dispatch_block_t _openAfterDismissal;
 }
 
 VEIN_FEATURE(VeinBookmarks)
@@ -333,14 +334,25 @@ VEIN_FEATURE(VeinBookmarks)
     if (sender == _table && _table.clickedRow < 0) return;
     NSURL *url = Destination([self selected][@"url"]);
     if (!url) return;
+    BOOL newTab = sender == _newTab;
+    __weak VeinBrowser *owner = _browser;
+    WKWebView *view = _browser.webView;
+    _openAfterDismissal = ^{
+        VeinBrowser *browser = owner;
+        if (!view || browser.webView != view) return;
+        if (newTab) {
+            VeinTabs *tabs = [browser featureOfClass:VeinTabs.class];
+            [tabs openRequest:[NSURLRequest requestWithURL:url] background:NO];
+        } else {
+            // Sheet clicks bypass the browser's event monitor. Allow a
+            // fresh leave prompt even if the previous one was cancelled.
+            [browser prepareForNavigationCommand];
+            VeinNavigation *navigation = [browser featureOfClass:VeinNavigation.class];
+            [navigation openURL:url];
+        }
+        [browser.window makeFirstResponder:browser.webView];
+    };
     [self endSheet:NSModalResponseOK];
-    if (sender == _newTab) {
-        VeinTabs *tabs = [_browser featureOfClass:VeinTabs.class];
-        [tabs openRequest:[NSURLRequest requestWithURL:url] background:NO];
-    } else {
-        [_browser.window makeFirstResponder:_browser.webView];
-        [_navigation openURL:url];
-    }
 }
 
 - (void)present:(NSString *)heading views:(NSArray<NSView *> *)views
@@ -366,9 +378,12 @@ VEIN_FEATURE(VeinBookmarks)
     _sheet.contentView = stack;
     if (!_sheet.sheetParent) {
         dispatch_block_t restore = VeinCaptureFocus(_browser);
-        __weak VeinBrowser *browser = _browser;
         [_browser.window beginSheet:_sheet completionHandler:^(NSModalResponse result) {
-            if (result == NSModalResponseOK) [browser.window makeFirstResponder:browser.webView];
+            dispatch_block_t open = self->_openAfterDismissal;
+            self->_openAfterDismissal = nil;
+            // AppKit finishes detaching this sheet after the completion
+            // handler returns. A leave prompt needs the sheet slot free.
+            if (result == NSModalResponseOK && open) dispatch_async(dispatch_get_main_queue(), open);
             else restore();
         }];
     }

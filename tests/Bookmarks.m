@@ -12,6 +12,7 @@ static NSString *const Key = @"bookmarks.items.v1";
 static NSString *const Title = @"Café 東京 🌸 한글 <b>plain text</b>";
 
 static id Find(NSView *view, Class type, NSString *label) {
+    if (type == NSButton.class && [view isKindOfClass:type] && [[(NSButton *)view title] isEqual:label]) return view;
     if ([view isKindOfClass:type] && (!label || [view.accessibilityLabel isEqual:label])) return view;
     for (NSView *child in view.subviews) {
         id match = Find(child, type, label);
@@ -24,12 +25,6 @@ static NSView *Sheet(VeinBrowser *browser) {
     return browser.window.attachedSheet.contentView;
 }
 
-static void Click(VeinBrowser *browser, NSString *label) {
-    NSButton *button = Find(Sheet(browser), NSButton.class, label);
-    Check(button.enabled);
-    [button performClick:nil];
-}
-
 #define WaitUntil(condition) Wait(__LINE__, ^BOOL{ return (condition); })
 static void Wait(int line, BOOL (^ready)(void)) {
     NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:6];
@@ -40,6 +35,12 @@ static void Wait(int line, BOOL (^ready)(void)) {
         }
         [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.03]];
     }
+}
+
+#define Click(browser, label) ClickButton(browser, label, __LINE__)
+static void ClickButton(VeinBrowser *browser, NSString *label, int line) {
+    Wait(line, ^BOOL{ return [(NSButton *)Find(Sheet(browser), NSButton.class, label) isEnabled]; });
+    [Find(Sheet(browser), NSButton.class, label) performClick:nil];
 }
 
 static NSArray *Bookmarks(void) {
@@ -68,7 +69,9 @@ static void CheckCurrentPage(VeinBrowser *browser, VeinBookmarks *feature, NSStr
     [feature bookmarkPage:nil];
     NSTextField *title = Find(Sheet(browser), NSTextField.class, @"Title");
     NSTextField *url = Find(Sheet(browser), NSTextField.class, @"URL");
-    Check([url.stringValue isEqual:expected] && [title.stringValue isEqual:browser.webView.title]);
+    // Provisional history loads may change WebKit's current title. The
+    // saved title must still be the one from the committed fixture page.
+    Check([url.stringValue isEqual:expected] && [title.stringValue isEqual:@"/p11-0"]);
     Click(browser, save ? @"Save" : @"Cancel");
     WaitUntil(!Sheet(browser));
 }
@@ -81,7 +84,7 @@ static void CheckInterruptedBack(VeinBrowser *browser, VeinBookmarks *feature, N
     WKBackForwardListItem *(^visit)(NSString *, NSString *) = ^(NSString *origin, NSString *path) {
         NSURL *url = [NSURL URLWithString:[origin stringByAppendingString:path]];
         [view loadRequest:[NSURLRequest requestWithURL:url]];
-        WaitUntil(!view.loading && [view.URL isEqual:url]);
+        WaitUntil(!view.loading && [view.URL isEqual:url] && [view.backForwardList.currentItem.URL isEqual:url]);
         return view.backForwardList.currentItem;
     };
     BOOL (^signal)(NSString *) = ^BOOL(NSString *name) {
@@ -93,7 +96,7 @@ static void CheckInterruptedBack(VeinBrowser *browser, VeinBookmarks *feature, N
     // Evict both destinations so Back has to contact the fixture again.
     for (int i = 0; i < 12; i++) visit(base, [NSString stringWithFormat:@"/p%d", i]);
     NSString *expected = [base stringByAppendingString:@"/p11"];
-    WaitUntil([browser.addressField.stringValue isEqual:expected] && [view.title hasPrefix:@"/p11-"]);
+    WaitUntil([browser.addressField.stringValue isEqual:expected] && [view.title isEqual:@"/p11-0"]);
     CheckCurrentPage(browser, feature, expected, YES);
     Check([view goToBackForwardListItem:slow]);
     WaitUntil(signal(@"once") && view.loading);
@@ -104,6 +107,29 @@ static void CheckInterruptedBack(VeinBrowser *browser, VeinBookmarks *feature, N
     Check([view goToBackForwardListItem:drop]);
     WaitUntil(signal(@"dropped") && !view.loading);
     CheckCurrentPage(browser, feature, expected, NO);
+
+    // A bookmark sheet handles its own clicks. Retrying after Cancel must
+    // ask before discarding the form, even without a browser-window event.
+    NSURL *form = visit(base, @"/p12").URL;
+    [browser.window makeFirstResponder:view];
+    [view evaluateJavaScript:@"const field = document.body.appendChild(document.createElement('input'));"
+                              "field.oninput = () => document.title = field.value; field.focus();"
+                              "if (document.activeElement === field) document.title = 'Focused';"
+           completionHandler:nil];
+    WaitUntil([view.title isEqual:@"Focused"]);
+    [browser.window sendEvent:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
+        timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:browser.window.windowNumber context:nil
+        characters:@"x" charactersIgnoringModifiers:@"x" isARepeat:NO keyCode:7]];
+    WaitUntil([view.title isEqual:@"x"]);
+    for (NSString *choice in @[@"Cancel", @"Leave"]) {
+        Check([view.URL isEqual:form] && [view.title isEqual:@"x"]);
+        [feature showBookmarks:nil];
+        Click(browser, @"Open");
+        WaitUntil(Find(Sheet(browser), NSButton.class, @"Leave") != nil);
+        Click(browser, choice);
+        WaitUntil(!Sheet(browser) && !view.loading);
+    }
+    WaitUntil([view.URL.absoluteString isEqual:expected] && !view.loading);
 }
 
 static void CheckEditing(VeinBrowser *browser, VeinBookmarks *feature, NSString *page) {
@@ -179,12 +205,12 @@ void VeinTest(VeinBrowser *browser) {
         WaitUntil(browser.window.miniaturized);
         Check(![feature validateMenuItem:add] && ![feature validateMenuItem:list]);
         [browser.window deminiaturize:nil];
-        WaitUntil(!browser.window.miniaturized);
+        WaitUntil(!browser.window.miniaturized && browser.window.visible);
         [feature bookmarkPage:nil];
         NSTextField *title = Find(Sheet(browser), NSTextField.class, @"Title");
         NSTextField *url = Find(Sheet(browser), NSTextField.class, @"URL");
         Check([title.stringValue isEqual:initial.title] && [url.stringValue isEqual:page]);
-        Check(title.window && url.window && title.frame.size.width > 200 && url.frame.size.width > 200);
+        WaitUntil(title.window && url.window && title.frame.size.width > 200 && url.frame.size.width > 200);
         title.stringValue = Title;
         for (NSString *bad in @[@"javascript:alert(1)", @"file:///tmp/", @"https://", @"http://x@127.0.0.1/",
                                  @"https://127.0.0.1:99999999999999999999/"]) {
