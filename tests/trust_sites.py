@@ -15,6 +15,13 @@ class Site(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def handle(self):
+        try:
+            super().handle()
+        except ConnectionResetError:
+            # WebKit may close the socket when it rejects the certificate.
+            pass
+
     def do_GET(self):
         if self.path == "/" and self.server.redirect:
             self.send_response(302)
