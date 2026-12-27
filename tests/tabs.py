@@ -12,6 +12,13 @@ release = threading.Event()
 
 
 class Pages(BaseHTTPRequestHandler):
+    def handle(self):
+        try:
+            super().handle()
+        except (BrokenPipeError, ConnectionResetError):
+            # A tab can close before sending headers or during the response.
+            pass
+
     def do_GET(self):
         if self.path == "/release":
             release.set()
@@ -28,13 +35,10 @@ class Pages(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/html")
         self.send_header("Content-Length", str(len(body) + len(tail)))
         self.end_headers()
-        try:
-            self.wfile.write(body)
-            if self.path in ("/left", "/right"):
-                release.wait(30)
-            self.wfile.write(tail)
-        except (BrokenPipeError, ConnectionResetError):
-            pass  # A tab may close while the response is still in flight.
+        self.wfile.write(body)
+        if self.path in ("/left", "/right"):
+            release.wait(30)
+        self.wfile.write(tail)
 
 
 with serve(Pages) as url:
