@@ -13,6 +13,7 @@ built-in WebKit to display pages.
 and choosing Vein as your default browser.
 
 - [Browsing and shortcuts](docs/quick-start.md#browsing-and-shortcuts)
+  and the [keyboard and VoiceOver walkthrough](docs/keyboard.md)
 - [Known limits](docs/quick-start.md#known-limits)
 - [What Vein stores](docs/quick-start.md#what-vein-stores) and
   [how to clear data](docs/quick-start.md#clear-browsing-data)

@@ -1,8 +1,9 @@
 # Vein V1 quick start
 
 **V1 is in development.** There is no public V1 download yet. This guide
-describes the planned release. Features and menu names may change as work
-continues. To try the current code, see [Build and run](../README.md#build-and-run).
+describes the planned release. The installation and upgrade steps apply
+once a signed, notarized build is available. To try the current code, see
+[Build and run](../README.md#build-and-run).
 
 ## Install Vein
 
@@ -68,13 +69,25 @@ Command-click a link to open it in a background tab. Control-click a link
 for **Copy Link** or **Open Link in New Tab**. Each tab has its own
 **Back** and **Forward** history.
 
-Drag a tab to reorder it, or Control-click it and choose **Move Tab Left**
-or **Move Tab Right**. **Close Tab** opens a fresh start page if you close
-the last tab. **Close Window** cancels that window's unfinished downloads.
-Vein quits when you close the last window.
+Drag a tab within its window to reorder it. If the tab strip scrolls,
+the tab can drift away from the pointer. To move a tab one place,
+Control-click it and choose **Move Tab Left** or **Move Tab Right**.
+
+**Close Tab** opens a fresh start page if you close the last tab.
+**Close Window** cancels that window's unfinished downloads. Vein quits
+when you close the last window.
 
 Use the speaker button on a tab to mute or unmute its audio or video.
-Press **Escape** to leave full screen.
+Press **Escape** to leave full screen. See [media controls and format
+limits](media.md#format-and-control-limits).
+
+### Text and clipboard
+
+Select text on the page or in the address field and press **Command-C**
+to copy it. **Cut** and **Paste** require an editable field. Check which
+field has focus before you paste. A website can read text you paste into
+its forms. Pasting into the address field does not open a page or start
+a search.
 
 ### Find and zoom
 
@@ -90,8 +103,8 @@ resets it to 100%.
 
 Use the menu beside the address field to choose **Google** (the default)
 or **DuckDuckGo**. Type search terms and press **Return** to send them to
-the selected provider over HTTPS. Typing, pasting and cancelling an edit
-send no search request. Vein does not retry a failed page load as a search.
+the selected provider over HTTPS. Vein sends no search request as you type,
+paste or cancel an edit. Failed page loads never trigger a search.
 
 A single word can be a search. For an internal site, enter its full URL,
 including `https://`. A dot or slash can change how Vein reads your text.
@@ -103,9 +116,9 @@ To disable address-field searches, choose **Search Off**
 in the same menu or under **Vein → Settings… → Search provider**. Your choice
 applies to the next search in every window and survives a restart.
 
-You can still visit a search website directly. Opening a results page
-from a bookmark, history or a restored tab can send the query again,
-even with search off.
+**Search Off** applies to the address field. You can still use a search
+website directly. Opening a results page from a bookmark, history or a
+restored tab can send the query again, even with search off.
 
 ### Bookmarks and history
 
@@ -117,11 +130,16 @@ In **Bookmarks → Show Bookmarks** (**Command-Option-B**), search by title
 or URL. Select a result and choose **Open**, **Open in New Tab**, **Edit…**
 or **Remove**.
 
-Vein keeps the **1,000 most recent visits** in history. Older visits
-drop off as you visit more pages. Use **History → Show All History**
-(**Command-Y**) to search titles and URLs. Check **Visited** to distinguish
-repeated visits. **Delete Visit** removes only the selected record.
-Bookmarks stay in place.
+Vein keeps the **1,000 most recent visits** in history. Repeat visits
+count separately. Each new visit beyond the limit replaces the oldest.
+Vein skips private visits, failed loads and addresses longer than 16,384
+bytes, including any fragment after `#`.
+
+Use **History → Show All History** (**Command-Y**) to search titles and
+URLs. Searches in History and Bookmarks filter local records without
+contacting a search provider. Check **Visited** to distinguish repeated
+visits. **Delete Visit** removes only the selected record. Bookmarks stay
+in place.
 
 ### Downloads and uploads
 
@@ -150,9 +168,12 @@ prompted.
 
 ## What Vein stores
 
-Normal windows share a local profile on this Mac. Vein keeps its records
-in `~/Library/Application Support/Vein/profile.plist`. WebKit manages website
-data separately. Removing the app leaves both kinds of data on the Mac.
+Regular windows share a local profile in `~/Library/Application Support/Vein/`.
+Vein saves its records in `profile.plist` and keeps a recovery copy in
+`recovery.plist` when space permits. The `profile.lock` file prevents two
+copies of Vein from changing the profile at once. WebKit manages website
+data separately. Removing the app leaves the profile and website data on
+the Mac.
 
 | Data | What can remain after you quit |
 | --- | --- |
@@ -171,6 +192,9 @@ the site can associate your activity with your account.
 Choose **File → New Private Window** (**Command-Shift-N**). Check for
 **Private** in the toolbar. Select it for a reminder of what Vein keeps.
 Private tabs stay out of history, recently closed tabs and session recovery.
+Downloads appear only in the private window that started them. Its list
+disappears when you close that window. Vein does not clear the macOS
+clipboard, so text and links you copied can remain there.
 
 Private windows share a temporary session separate from regular logins.
 Close **all** private windows to discard its cookies, site storage, cache
@@ -178,9 +202,10 @@ and temporary permissions.
 
 ### Site permissions
 
-Check the site and the device it wants to use. **Allow** or **Don’t Allow**
-answers a camera or microphone request. Select **Remember for this site**
-to save the choice in a regular window. macOS can still block access.
+Check the site and the device it wants to use. Choose **Allow** or
+**Don’t Allow** for the current camera or microphone request. To save
+your choice in a regular window, first select **Remember for this site**.
+macOS can still block access.
 
 Use **Stop camera** or **Stop microphone** in the toolbar to end capture.
 The current page loses access even if you saved **Allow**. Reload the
@@ -188,7 +213,8 @@ page to use the device again.
 
 To revoke a saved choice, open **Vein → Settings… → Site Permissions…**
 in a regular window. Select the entry and choose **Forget Selected**.
-This stops capture for that site and lets Vein ask again.
+This stops capture for that site and lets Vein ask again. See
+[Site permissions on macOS](permissions.md) for system limits.
 
 If a page asks to open a link in another app, check the requesting site.
 Choose **Cancel** to stay in Vein or **Open** to hand the link to macOS.
@@ -211,7 +237,8 @@ more categories.
 | Site permissions | Remembered decisions |
 
 Choose **Clear Selected…**, review the list, then choose **Clear Data** or
-**Cancel**.
+**Cancel**. If Vein reports **Some data still needs attention**, close the
+affected pages and retry the listed categories.
 
 A site reset can also sign you out of subdomains that WebKit groups with
 the site. Your visits remain in history. Select the site's name instead
@@ -272,9 +299,12 @@ Software Update** to keep the system WebKit up to date.
 - **Vein is missing from the browser list.** Open the installed app from
   **Applications**, then reopen System Settings and search for
   “Default web browser”.
+- **Connection blocked.** Check the site named in the warning. Choose
+  **Go Back** if Vein can't verify its certificate.
 - **Server not found.** Check the full address and your connection, then
-  choose **Retry**. If Vein reports a certificate error, go back.
-- **The page stopped working.** Choose **Retry** to reload the page.
+  choose **Retry** if available.
+- **The page stopped working.** Choose **Retry** if available. Vein avoids
+  resubmitting forms.
 - **Words stay in the address field.** Check for **Search Off**. If search
   is on, [start with a plain word](#search-the-web) or enter a full URL.
 - **Vein is using a temporary profile.** Vein cannot save bookmarks or

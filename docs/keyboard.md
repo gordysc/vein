@@ -1,14 +1,16 @@
 # Keyboard and VoiceOver walkthrough
 
-Use a disposable profile and the loopback pages in the tab test fixture. Run
-`make test` to repeat the automated checks. The menu test sends AppKit key
-events within Vein. It does not send keystrokes to other apps.
+Use an isolated test desktop, a disposable profile and the loopback pages
+in the tab test fixture. Run `make test` there to repeat the automated
+checks. The menu test sends AppKit key events within Vein. It does not
+send keystrokes to other apps.
 
 | Action | Keys |
 | --- | --- |
 | Select the address | Command-L |
 | Move between the address and the page | F6 (Fn-F6 on some keyboards) |
 | Open or close a tab | Command-T or Command-W |
+| New Private Window | Command-Shift-N |
 | Reopen the most recently closed eligible tab | Command-Shift-T |
 | Move to the next or previous tab | Control-Tab or Control-Shift-Tab |
 | Select one of the first eight tabs | Command-1 through Command-8 |
@@ -23,6 +25,8 @@ events within Vein. It does not send keystrokes to other apps.
 | Close Find and focus the page | Escape |
 | Zoom in or out in this tab | Command-plus or Command-minus |
 | Reset this tab to 100% | Command-0 |
+| Show Downloads | Command-Option-L |
+| Settings… | Command-Comma |
 | Close the window | Command-Shift-W |
 
 Find searches visible text in the main HTML document. It ignores case
@@ -52,6 +56,8 @@ count. Zoom uses 10-point steps from 50% to 200%.
 6. Open a transient panel and press Escape. Check that the panel dismisses
    and focus returns to its opener. If the opener has gone away, check that
    the active page receives focus.
+7. Use the **New Private Window** shortcut and check for **Private** in
+   the toolbar. Close the window and check that the regular window remains.
 
 ## VoiceOver and larger text
 
@@ -64,7 +70,7 @@ Check that the address, navigation and tab commands remain reachable.
 
 ## Verification record
 
-On macOS 27.3 arm64, the automated walkthrough exercised the shortcuts,
+On macOS 27.3 arm64, the automated walkthrough exercised tab shortcuts,
 editing inside a WebKit input, the address focus ring setting, a test panel
 with an Escape button, draft and selection restoration, overflow and
 window routing. It also checked that an attached sheet blocks tab commands
@@ -76,6 +82,10 @@ field at minimum window width. The test used local pages and disposable data.
 A separate disposable build with #8 verified the error group's accessible
 name and role, and that F6 reached a visible recovery button and returned
 to the address field. All nine recovery steps passed.
+
+The tab test simulates a drag. The editing test uses a disposable
+pasteboard. A manual drag while the tab strip scrolls and a check of
+**Copy Link** on the macOS clipboard are still pending.
 
 Manual keyboard traversal, Command-W in a separate key panel, spoken
 VoiceOver output including failure announcements, and system-wide text
