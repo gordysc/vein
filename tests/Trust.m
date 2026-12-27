@@ -2,6 +2,12 @@
 #import "Profile.h"
 #import "Trust.h"
 #import <Security/Security.h>
+#import <objc/runtime.h>
+
+@interface VeinTrust (TestInternals)
+- (NSArray *)observersFor:(SEL)selector;
+- (void)refresh:(WKWebView *)view;
+@end
 
 #define CHECK(condition) do { if (!(condition)) { \
     fprintf(stderr, "Trust check failed at line %d: %s\n", __LINE__, #condition); exit(1); \
@@ -19,6 +25,7 @@
 - (id)targetFrame { return self; }
 - (id)sourceFrame { return nil; }
 - (BOOL)isForMainFrame { return self.isMainFrame; }
+- (WKNavigationType)navigationType { return WKNavigationTypeOther; }
 - (NSURLResponse *)response {
     return [[NSURLResponse alloc] initWithURL:self.request.URL MIMEType:@"text/plain"
                        expectedContentLength:0 textEncodingName:nil];
@@ -83,6 +90,73 @@ static void checkPolicy(VeinBrowser *browser, NSURL *file) {
         expect(url, YES);
     }
     observer.acceptsDownloads = NO;
+
+    // Verify observer lookup caching, start-page short-circuiting, and refresh idempotence.
+    NSArray *commitObs1 = [trust observersFor:@selector(webView:didCommitNavigation:)];
+    NSArray *commitObs2 = [trust observersFor:@selector(webView:didCommitNavigation:)];
+    CHECK(commitObs1.count > 0 && commitObs1 == commitObs2);
+    NSArray *emptyObs1 = [trust observersFor:@selector(nonexistentNavigationObserverSelector:)];
+    NSArray *emptyObs2 = [trust observersFor:@selector(nonexistentNavigationObserverSelector:)];
+    CHECK(emptyObs1.count == 0 && emptyObs1 == emptyObs2);
+
+    // Non-file URLs and subframe file URLs must never invoke -[VeinBrowser isStartPage:].
+    __block NSUInteger startPageCalls = 0;
+    Method startM = class_getInstanceMethod(VeinBrowser.class, @selector(isStartPage:));
+    BOOL (*origStart)(id, SEL, NSURL *) = (void *)method_getImplementation(startM);
+    IMP repStart = imp_implementationWithBlock(^BOOL(id self_, NSURL *u) {
+        if (self_ == browser) startPageCalls++;
+        return origStart(self_, @selector(isStartPage:), u);
+    });
+    method_setImplementation(startM, repStart);
+
+    test.shouldPerformDownload = NO;
+    test.isMainFrame = NO;
+    test.request = [NSURLRequest requestWithURL:[NSURL URLWithString:@"https://cdn.example.com/sub.html"]];
+    [trust webView:browser.webView decidePolicyForNavigationAction:(id)test
+        decisionHandler:^(WKNavigationActionPolicy p) { CHECK(p == WKNavigationActionPolicyAllow); }];
+    [trust webView:browser.webView decidePolicyForNavigationResponse:(id)test
+        decisionHandler:^(WKNavigationResponsePolicy p) { CHECK(p == WKNavigationResponsePolicyAllow); }];
+    test.request = [NSURLRequest requestWithURL:file];
+    [trust webView:browser.webView decidePolicyForNavigationAction:(id)test
+        decisionHandler:^(WKNavigationActionPolicy p) { CHECK(p == WKNavigationActionPolicyCancel); }];
+    [trust webView:browser.webView decidePolicyForNavigationResponse:(id)test
+        decisionHandler:^(WKNavigationResponsePolicy p) { CHECK(p == WKNavigationResponsePolicyCancel); }];
+
+    test.isMainFrame = YES;
+    test.request = [NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/page"]];
+    [trust webView:browser.webView decidePolicyForNavigationAction:(id)test
+        decisionHandler:^(WKNavigationActionPolicy p) { CHECK(p == WKNavigationActionPolicyAllow); }];
+    [trust webView:browser.webView decidePolicyForNavigationResponse:(id)test
+        decisionHandler:^(WKNavigationResponsePolicy p) { CHECK(p == WKNavigationResponsePolicyAllow); }];
+    CHECK(startPageCalls == 0);
+
+    // Even main-frame start-page checks should hit the cached URL once observed.
+    test.request = [NSURLRequest requestWithURL:browser.webView.URL];
+    [trust webView:browser.webView decidePolicyForNavigationResponse:(id)test
+        decisionHandler:^(WKNavigationResponsePolicy p) { CHECK(p == WKNavigationResponsePolicyAllow); }];
+    CHECK(startPageCalls == 0);
+
+    method_setImplementation(startM, (IMP)origStart);
+    imp_removeBlock(repStart);
+
+    // Repeated refresh: on an unchanged view must not rewrite _identity.stringValue.
+    NSTextField *identity = nil;
+    for (NSView *row in browser.topRows.arrangedSubviews) {
+        if ([row.identifier isEqual:@"VeinOrigin"]) identity = (NSTextField *)row;
+    }
+    CHECK(identity);
+    __block NSUInteger setStringCalls = 0;
+    Method setStrM = class_getInstanceMethod(NSControl.class, @selector(setStringValue:));
+    void (*origSetStr)(id, SEL, NSString *) = (void *)method_getImplementation(setStrM);
+    IMP repSetStr = imp_implementationWithBlock(^(id self_, NSString *val) {
+        if (self_ == identity) setStringCalls++;
+        origSetStr(self_, @selector(setStringValue:), val);
+    });
+    method_setImplementation(setStrM, repSetStr);
+    for (int i = 0; i < 20; i++) [trust refresh:browser.webView];
+    CHECK(setStringCalls == 0);
+    method_setImplementation(setStrM, (IMP)origSetStr);
+    imp_removeBlock(repSetStr);
 }
 
 // Loaded only by the test harness, only after the production delegate has

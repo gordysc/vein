@@ -1,5 +1,20 @@
 #import "TestApp.h"
 #import "Navigation.h"
+#import <objc/runtime.h>
+
+@interface VeinNavigation (TestSync)
+- (void)sync;
+@end
+
+@interface VisibleURLObserver : NSObject
+@property(nonatomic) NSUInteger count;
+@end
+@implementation VisibleURLObserver
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
+                        change:(NSDictionary *)change context:(void *)context {
+    self.count++;
+}
+@end
 
 #define CHECK(condition) do { if (!(condition)) { \
     fprintf(stderr, "Navigation check failed at line %d: %s\n", __LINE__, #condition); exit(1); \
@@ -77,6 +92,87 @@ static void CheckParsing(void) {
                               @"ftp://example.org", @"example.org:99999"]) {
         CHECK(![VeinNavigation URLForAddress:input]);
     }
+}
+
+static void CheckControlReuse(VeinBrowser *browser, WKWebView *view, VeinNavigation *nav) {
+    // Steady-state syncs must not re-animate the spinner or re-notify visibleDocumentURL.
+    NSProgressIndicator *spinner = Spinner(browser);
+    CHECK(spinner);
+    __block NSUInteger startCount = 0;
+    __block NSUInteger stopCount = 0;
+    Method startM = class_getInstanceMethod(NSProgressIndicator.class, @selector(startAnimation:));
+    Method stopM = class_getInstanceMethod(NSProgressIndicator.class, @selector(stopAnimation:));
+    void (*origStart)(id, SEL, id) = (void *)method_getImplementation(startM);
+    void (*origStop)(id, SEL, id) = (void *)method_getImplementation(stopM);
+    IMP repStart = imp_implementationWithBlock(^(id self_, id sender) {
+        if (self_ == spinner) startCount++;
+        origStart(self_, @selector(startAnimation:), sender);
+    });
+    IMP repStop = imp_implementationWithBlock(^(id self_, id sender) {
+        if (self_ == spinner) stopCount++;
+        origStop(self_, @selector(stopAnimation:), sender);
+    });
+    method_setImplementation(startM, repStart);
+    method_setImplementation(stopM, repStop);
+
+    VisibleURLObserver *observer = [VisibleURLObserver new];
+    [nav addObserver:observer forKeyPath:@"visibleDocumentURL" options:0 context:NULL];
+    NSButton *reloadBtn = Button(browser, @selector(reload:));
+    CHECK(reloadBtn && reloadBtn.image);
+    NSImage *reloadImage = reloadBtn.image;
+
+    for (int i = 0; i < 50; i++) [nav sync];
+    CHECK(startCount == 0 && stopCount == 0);
+    CHECK(observer.count == 0);
+    CHECK(reloadBtn.image == reloadImage);
+
+    // Alternating loading transitions must reuse cached Stop/Reload symbol images
+    // and only toggle spinner animation on actual state changes.
+    __block BOOL fakeLoading = NO;
+    Method loadM = class_getInstanceMethod(WKWebView.class, @selector(isLoading));
+    BOOL (*origLoad)(id, SEL) = (void *)method_getImplementation(loadM);
+    IMP repLoad = imp_implementationWithBlock(^BOOL(id self_) {
+        return self_ == view ? fakeLoading : origLoad(self_, @selector(isLoading));
+    });
+    method_setImplementation(loadM, repLoad);
+
+    fakeLoading = YES;
+    [nav sync];
+    NSButton *stopBtn = Button(browser, @selector(stop:));
+    CHECK(stopBtn == reloadBtn && stopBtn.image && !spinner.hidden);
+    NSImage *stopImage = stopBtn.image;
+    CHECK(startCount == 1 && stopCount == 0);
+    // Repeated sync while still loading must be a no-op for animation.
+    for (int i = 0; i < 10; i++) [nav sync];
+    CHECK(startCount == 1 && stopCount == 0);
+
+    // Hiding a loading tab stops the spinner; showing another loading tab must restart it.
+    [nav willHideWebView:view];
+    CHECK(spinner.hidden && stopCount == 1);
+    [nav didShowWebView:view];
+    CHECK(!spinner.hidden && startCount == 2 && Button(browser, @selector(stop:)) == stopBtn);
+
+    fakeLoading = NO;
+    [nav sync];
+    CHECK(spinner.hidden && stopCount == 2);
+    CHECK(Button(browser, @selector(reload:)) == reloadBtn && reloadBtn.image == reloadImage);
+
+    fakeLoading = YES;
+    [nav sync];
+    CHECK(Button(browser, @selector(stop:)).image == stopImage && startCount == 3);
+
+    fakeLoading = NO;
+    [nav sync];
+    CHECK(Button(browser, @selector(reload:)).image == reloadImage && stopCount == 3);
+
+    method_setImplementation(loadM, (IMP)origLoad);
+    imp_removeBlock(repLoad);
+    [nav removeObserver:observer forKeyPath:@"visibleDocumentURL"];
+    method_setImplementation(startM, (IMP)origStart);
+    method_setImplementation(stopM, (IMP)origStop);
+    imp_removeBlock(repStart);
+    imp_removeBlock(repStop);
+    [nav sync];
 }
 
 void VeinTest(VeinBrowser *browser) {
@@ -212,6 +308,7 @@ void VeinTest(VeinBrowser *browser) {
                 break;
             case 17:
                 if (!view.hidden && !at(@"/a")) return;
+                CheckControlReuse(browser, view, nav);
                 [browser.window makeFirstResponder:nil];
                 [browser closeWebView:view];
                 CHECK(!back.enabled && !forward.enabled && !Button(browser, @selector(reload:)).enabled);
