@@ -85,11 +85,13 @@ xcrun notarytool log "$submission_id" "$private_log_path" --keychain-profile "$V
    Stop unless the matching ZIP reports `OK`.
 2. Expand the verified ZIP in Finder. Drag `Vein.app` to Applications and launch it
    there. If macOS blocks it, stop and report the failure.
-3. To upgrade, quit Vein with Command-Q. Replace the entire app in Applications
+3. To upgrade, quit Vein with Command-Q. Before the first V2 launch,
+   [back up the V1 profile](quick-start.md#keep-a-way-back-to-v1).
+   Replace the entire app in Applications
    with the verified new copy. Keep the same macOS account and leave its
    Library alone.
 4. To uninstall, quit Vein and move the app to the Trash. This leaves user
-   data in place. Builds with the [V1 profile](https://github.com/gordysc/vein/issues/10)
+   data in place. V1 and V2
    keep `profile.plist`, its recovery copy `recovery.plist` and the lock
    file `profile.lock` in `~/Library/Application Support/Vein/`. Keep the
    whole folder together for a reinstall. WebKit manages site data

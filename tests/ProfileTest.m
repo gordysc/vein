@@ -1,8 +1,48 @@
 #import "TestApp.h"
 #import "Profile.h"
+#import "Permissions.h"
+#import "Search.h"
+#import "Session.h"
+#import <objc/runtime.h>
 #import <sys/stat.h>
+#import <unistd.h>
 
 #define CHECK(condition) do { if (!(condition)) { fprintf(stderr, "Profile assertion %d\n", __LINE__); exit(1); } } while (0)
+
+// Install before the first window opens. Fail only the primary write or
+// interrupt immediately after its atomic replacement, before mirror refresh.
+@interface ProfileFault : NSObject
+@end
+@implementation ProfileFault
++ (void)load {
+    if (!getenv("PROFILE_FAULT")) return;
+    SEL selector = @selector(writeToURL:options:error:);
+    Method method = class_getInstanceMethod(NSData.class, selector);
+    BOOL (*writeData)(id, SEL, NSURL *, NSDataWritingOptions, NSError **) = (void *)method_getImplementation(method);
+    method_setImplementation(method, imp_implementationWithBlock(
+        ^BOOL(NSData *data, NSURL *url, NSDataWritingOptions options, NSError **error) {
+            if (![url.lastPathComponent isEqual:@"profile.plist"]) {
+                return writeData(data, selector, url, options, error);
+            }
+            CHECK(options & NSDataWritingAtomic);
+            if (!strcmp(getenv("PROFILE_FAULT"), "full")) {
+                if (error) *error = [NSError errorWithDomain:NSCocoaErrorDomain
+                                                       code:NSFileWriteOutOfSpaceError userInfo:nil];
+                return NO;
+            }
+            CHECK(writeData(data, selector, url, options, error));
+            VeinTestMarkPassed();
+            _exit(0);
+        }));
+}
+@end
+
+static BOOL containsText(NSView *view, NSString *text) {
+    if ([view isKindOfClass:NSButton.class] && [((NSButton *)view).title isEqual:text]) return YES;
+    if ([view isKindOfClass:NSTextField.class] && [((NSTextField *)view).stringValue containsString:text]) return YES;
+    for (NSView *child in view.subviews) if (containsText(child, text)) return YES;
+    return NO;
+}
 
 static void waitForPage(WKWebView *view, NSURL *url, NSString *title, dispatch_block_t done) {
     if (!view.loading && [url isEqual:view.URL] && view.title.length) {
@@ -40,7 +80,9 @@ void VeinTest(VeinBrowser *browser) {
     WKWebsiteDataStore *store = view.configuration.websiteDataStore;
     // Let the initial file navigation commit before starting a loopback load.
     BOOL unavailable = [phase isEqual:@"unavailable"];
-    if (unavailable ? !browser.window.attachedSheet : (view.loading || !view.title.length)) {
+    BOOL pending = [phase isEqual:@"pending"];
+    CHECK(![phase isEqual:@"interrupt"]);
+    if ((unavailable || pending) ? !browser.window.attachedSheet : (view.loading || !view.title.length)) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50000000), dispatch_get_main_queue(), ^{
             VeinTest(browser);
         });
@@ -55,12 +97,26 @@ void VeinTest(VeinBrowser *browser) {
     id saved = [profile objectForKey:key error:&error];
     if (unavailable) {
         CHECK(!store.persistent && !saved && error);
+        CHECK(containsText(browser.window.attachedSheet.contentView, @"will not be saved"));
+        CHECK([VeinSearch.providerIdentifier isEqual:@"off"]);
+        if (getenv("PROFILE_FAULT")) CHECK(containsText(browser.window.attachedSheet.contentView, @"Free up disk space"));
         CHECK(![profile setObject:value forKey:key error:&error] && error);
         [browser.window endSheet:browser.window.attachedSheet];
         finish(browser);
         return;
     }
     CHECK(store.persistent && store.identifier && !error);
+    if (pending) {
+        CHECK([store.identifier.UUIDString isEqual:NSProcessInfo.processInfo.environment[@"PROFILE_STORE"]]);
+        CHECK(containsText(browser.window.attachedSheet.contentView, @"Restore Tabs"));
+        CHECK([[VeinSearch providerIdentifierWithError:&error] isEqual:@"off"] && !error);
+        CHECK([VeinSession restoreOnStartup:&error] && !error);
+        NSDictionary *choices = [VeinPermissions decisionsWithError:&error][@"https://example.test"];
+        CHECK([choices[@"camera"] isEqual:@NO] && [choices[@"microphone"] isEqual:@YES] && !error);
+        CHECK([[profile objectForKey:@"history.visits" error:&error] count] == 1000 && !error);
+        VeinTestMarkPassed();
+        _exit(0);
+    }
     NSString *site = @"127.0.0.1";
     if ([phase isEqual:@"signin"]) {
         CHECK(!saved);
