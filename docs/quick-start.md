@@ -314,10 +314,13 @@ identifier. The recovery copy changes as you browse.
    Application Support. Check that the copy contains `profile.plist`.
    Keep this copy untouched. Save the verified V1 ZIP or copy the
    entire V1 app to a separate folder before replacing it.
-3. To go back, quit Vein. Move the current `Vein` folder aside. Copy
-   the saved V1 folder back into Application Support under the name
-   `Vein`. Open V1 and check your bookmarks and settings. Do not combine
-   files from the two versions or edit version numbers.
+3. To go back, quit all copies of Vein. If you saved the verified V1
+   ZIP, expand it first. Replace V2 in Applications with the saved V1
+   app. In Finder, use **Get Info** to check the version before opening it.
+4. Move the current `Vein` folder in Application Support aside. Copy the
+   saved V1 folder back under the name `Vein`. Open V1 from Applications
+   and check your bookmarks and settings. Do not combine files from the
+   two versions or edit version numbers.
 
 This restores records as of the backup. You lose later changes in the
 restored copy and can bring back deleted visits and old permissions.
