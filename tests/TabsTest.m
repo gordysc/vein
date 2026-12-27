@@ -98,7 +98,7 @@ void VeinTest(VeinBrowser *browser) {
     WKWebView *start = browser.webView;
     CHECK(start != second && tabs.webViews.count == 3);
     CHECK(browser.addressField.currentEditor != nil);
-    WAIT(!start.loading && [browser isStartPage:start.URL]);
+    WAIT(!start.loading && [browser isStartPage:start.URL] && start.title.length);
     NSStackView *accessories = [tabs accessoriesForWebView:start];
     NSButton *startButton = Button(browser.topRows, start.title);
     CHECK(accessories && startButton);
