@@ -30,7 +30,7 @@ class Pages(BaseHTTPRequestHandler):
             self.send_header("Location", "/b")
             self.end_headers()
             return
-        if self.path in ("/stop", "/superseded", "/image") or (self.path == "/once" and revisit):
+        if self.path in ("/stop", "/superseded", "/image") or (self.path in ("/once", "/prior") and revisit):
             # Don't send headers. Only the client can end this pending load.
             name = self.server.signals / self.path[1:]
             name.touch()

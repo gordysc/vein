@@ -8,10 +8,12 @@ Package {
             c_sources: [
                 "native/App.m"
                 "native/Browser.m"
+                "native/Search.m"
                 "native/Profile.m"
                 "native/Trust.m"
                 "native/Navigation.m"
-                "native/Search.m"
+                "native/Tabs.m"
+                "native/Contexts.m"
             ]
             c_flags: ["-fobjc-arc"]
             frameworks: ["AppKit", "WebKit", "Foundation"]

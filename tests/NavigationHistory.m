@@ -31,6 +31,16 @@ void VeinTest(VeinBrowser *browser) {
     Wait(^BOOL{ return !view.loading; });
     [browser.window makeFirstResponder:view];
 
+    WKBackForwardListItem *(^visit)(NSString *, NSString *) = ^(NSString *origin, NSString *path) {
+        NSString *url = [origin stringByAppendingString:path];
+        CHECK([nav openURL:[NSURL URLWithString:url]]);
+        Wait(^BOOL{ return !view.loading && [view.URL.absoluteString isEqual:url]; });
+        return view.backForwardList.currentItem;
+    };
+
+    WKBackForwardListItem *prior = visit(other, @"/prior");
+    for (int i = 0; i < 12; i++) visit(base, [NSString stringWithFormat:@"/p%d", i]);
+
     // The document can change its URL while waiting on an image.
     CHECK([nav openURL:[NSURL URLWithString:[base stringByAppendingString:@"/busy"]]]);
     Wait(^BOOL{ return Signal(@"image") && [browser.addressField.stringValue hasSuffix:@"/busy"]; });
@@ -38,20 +48,37 @@ void VeinTest(VeinBrowser *browser) {
     Wait(^BOOL{ return [view.URL.fragment isEqual:@"one"] && [browser.addressField.stringValue hasSuffix:@"/busy#one"]; });
     [view evaluateJavaScript:@"location.hash = 'two'" completionHandler:nil];
     Wait(^BOOL{ return [browser.addressField.stringValue hasSuffix:@"/busy#two"]; });
+
+    // Reload with two fragment entries already in history. Back must
+    // still follow the hash even while the reloaded image is pending.
+    [nav stop:nil];
+    Wait(^BOOL{ return Signal(@"image.closed") && !view.loading; });
+    NSString *dir = NSProcessInfo.processInfo.environment[@"VEIN_NAV_SIGNALS"];
+    CHECK([NSFileManager.defaultManager removeItemAtPath:[dir stringByAppendingPathComponent:@"image"] error:NULL]);
+    [nav reload:nil];
+    Wait(^BOOL{ return Signal(@"image") && nav.canStop; });
+    [nav goBack:nil];
+    Wait(^BOOL{ return [browser.addressField.stringValue hasSuffix:@"/busy#one"]; });
+
     [view evaluateJavaScript:@"history.pushState({}, '', '/pushed')" completionHandler:nil];
     Wait(^BOOL{ return [browser.addressField.stringValue hasSuffix:@"/pushed"]; });
     [view evaluateJavaScript:@"location.hash = 'h'" completionHandler:nil];
     Wait(^BOOL{ return [browser.addressField.stringValue hasSuffix:@"/pushed#h"]; });
-    CHECK(nav.canStop);
-    [nav stop:nil];
-    Wait(^BOOL{ return !view.loading; });
+    CHECK(nav.canStop && !nav.canGoForward);
+    [nav goBack:nil];
+    Wait(^BOOL{ return [browser.addressField.stringValue hasSuffix:@"/pushed"]; });
+    [nav goForward:nil];
+    Wait(^BOOL{ return [browser.addressField.stringValue hasSuffix:@"/pushed#h"]; });
 
-    WKBackForwardListItem *(^visit)(NSString *, NSString *) = ^(NSString *origin, NSString *path) {
-        NSString *url = [origin stringByAppendingString:path];
-        CHECK([nav openURL:[NSURL URLWithString:url]]);
-        Wait(^BOOL{ return !view.loading && [view.URL.absoluteString isEqual:url]; });
-        return view.backForwardList.currentItem;
-    };
+    // A cross-document traversal can move both URL and currentItem while
+    // the visible document is still loading its image.
+    CHECK(nav.canStop && !nav.canGoForward);
+    CHECK([view goToBackForwardListItem:prior]);
+    Wait(^BOOL{ return Signal(@"prior") && nav.canStop && nav.canGoForward; });
+    CHECK([browser.addressField.stringValue isEqual:[base stringByAppendingString:@"/pushed#h"]]);
+    [nav stop:nil];
+    Wait(^BOOL{ return Signal(@"prior.closed") && !view.loading; });
+
     // Both submissions happen before WebKit starts either one. A transient
     // idle notification must not discard the second submission.
     visit(base, @"/a");
