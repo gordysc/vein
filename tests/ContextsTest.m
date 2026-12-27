@@ -289,6 +289,13 @@ void VeinTest(VeinBrowser *browser) {
     CHECK(interrupted);
     WAIT(secondObserver.failed == interrupted && !other.loading);
     CHECK([other.URL.path isEqual:@"/page11"]);
+    // A request with no content dismisses recovery without committing a
+    // replacement document or restoring the failed traversal's cursor.
+    CHECK(other.hidden && Find(other.superview, @"Retry", YES));
+    NSURL *empty = [NSURL URLWithString:[site stringByAppendingString:@"/empty"]];
+    CHECK([other loadRequest:[NSURLRequest requestWithURL:empty]]);
+    WAIT(!other.hidden && !other.loading);
+    CHECK([other.URL.path isEqual:@"/page11"] && other.backForwardList.currentItem == item);
     Edit(other);
     Evaluate(other, @"document.getElementById('leave').href='/history#section'");
     Click(other, 5);
