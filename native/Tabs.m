@@ -1,0 +1,306 @@
+#import "Tabs.h"
+#import "Trust.h"
+
+extern bool vein_tab_foreground(uint64_t count, bool background);
+extern uint64_t vein_tab_after_close(uint64_t count, uint64_t selected, uint64_t closing);
+extern uint64_t vein_tab_destination(uint64_t count, int64_t proposed);
+
+NSNotificationName const VeinTabsDidChangeNotification = @"VeinTabsDidChange";
+static const CGFloat tabWidth = 208;
+static const CGFloat tabHeight = 30;
+
+@interface VeinTabs () <VeinNavigationObserver>
+@end
+
+@interface VeinTabButton : NSButton
+@property(nonatomic, weak) VeinTabs *tabs;
+@property(nonatomic, weak) WKWebView *view;
+@end
+
+@implementation VeinTabButton
+
+// Keep a drag local to this strip. A plain click, keyboard activation and
+// VoiceOver all use the same action.
+- (void)mouseDown:(NSEvent *)event {
+    NSWindow *window = self.window;
+    NSPoint start = event.locationInWindow;
+    NSInteger index = [self.tabs.webViews indexOfObjectIdenticalTo:self.view];
+    if (index == NSNotFound) return;
+    [self sendAction:self.action to:self.target];
+    while (self.window == window) {
+        NSEvent *next = [window nextEventMatchingMask:NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp];
+        if (!next || next.type == NSEventTypeLeftMouseUp) break;
+        NSInteger delta = lround((next.locationInWindow.x - start.x) / tabWidth);
+        NSUInteger target = vein_tab_destination(self.tabs.webViews.count, index + delta);
+        [self.tabs moveWebView:self.view toIndex:target];
+    }
+}
+
+- (BOOL)becomeFirstResponder {
+    [self.superview scrollRectToVisible:self.superview.bounds];
+    return [super becomeFirstResponder];
+}
+
+@end
+
+// Tie observations and controls to the live view, never to a strip index.
+@interface VeinTab : NSStackView
+@property(nonatomic, readonly) WKWebView *view;
+@property(nonatomic, readonly) NSStackView *accessories;
+@property(nonatomic, readonly) VeinTabButton *button;
+@property(nonatomic) BOOL confirming;
+@end
+
+@implementation VeinTab {
+    NSButton *_close;
+}
+
+- (instancetype)initWithView:(WKWebView *)view tabs:(VeinTabs *)tabs {
+    self = [super initWithFrame:NSMakeRect(0, 0, tabWidth, tabHeight)];
+    if (!self) return nil;
+    _view = view;
+    self.spacing = 3;
+    self.edgeInsets = NSEdgeInsetsMake(0, 2, 0, 4);
+    self.detachesHiddenViews = NO;
+    _button = [VeinTabButton new];
+    _button.tabs = tabs;
+    _button.view = view;
+    _button.target = self;
+    _button.action = @selector(selectTab:);
+    _button.bezelStyle = NSBezelStyleAccessoryBarAction;
+    [_button setButtonType:NSButtonTypePushOnPushOff];
+    _button.lineBreakMode = NSLineBreakByTruncatingTail;
+    [_button setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
+                                     forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [_button setContentHuggingPriority:1 forOrientation:NSLayoutConstraintOrientationHorizontal];
+    _button.menu = [NSMenu new];
+    for (NSString *title in @[@"Move Tab Left", @"Move Tab Right"]) {
+        NSMenuItem *item = [_button.menu addItemWithTitle:title action:@selector(moveTab:) keyEquivalent:@""];
+        item.target = self;
+        item.tag = _button.menu.numberOfItems == 1 ? -1 : 1;
+    }
+    _accessories = [NSStackView new];
+    _close = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"xmark"
+                                             accessibilityDescription:@"Close Tab"]
+                                target:self action:@selector(closeTab:)];
+    _close.bordered = NO;
+    _close.toolTip = @"Close Tab";
+    [self addArrangedSubview:_button];
+    [self addArrangedSubview:_accessories];
+    [self addArrangedSubview:_close];
+    for (NSString *key in @[@"title", @"URL", @"loading"]) {
+        [view addObserver:self forKeyPath:key options:0 context:NULL];
+    }
+    [self refresh];
+    return self;
+}
+
+- (void)dealloc {
+    for (NSString *key in @[@"title", @"URL", @"loading"]) {
+        [_view removeObserver:self forKeyPath:key];
+    }
+}
+
+- (void)refresh {
+    NSString *title = _view.title.length ? _view.title : _view.URL.host;
+    if (!title.length) title = @"New Tab";
+    _button.title = _view.loading ? [@"… " stringByAppendingString:title] : title;
+    _button.toolTip = title;
+    _button.accessibilityLabel = _view.loading ? [@"Loading " stringByAppendingString:title] : title;
+    _close.accessibilityLabel = [@"Close Tab, " stringByAppendingString:title];
+}
+
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
+                       change:(NSDictionary *)change context:(void *)context {
+    if (object == _view) [self refresh];
+    else [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+}
+
+- (void)selectTab:(id)sender {
+    [_button.tabs selectWebView:_view];
+}
+
+- (void)closeTab:(id)sender {
+    [_button.tabs closeWebView:_view];
+}
+
+- (void)moveTab:(NSMenuItem *)sender {
+    NSArray *views = _button.tabs.webViews;
+    NSInteger index = [views indexOfObjectIdenticalTo:_view];
+    if (index == NSNotFound) return;
+    [_button.tabs moveWebView:_view toIndex:vein_tab_destination(views.count, index + sender.tag)];
+}
+
+@end
+
+@implementation VeinTabs {
+    __weak VeinBrowser *_browser;
+    NSMutableArray<VeinTab *> *_tabs;
+    NSView *_strip;
+}
+
+VEIN_FEATURE(VeinTabs)
+
+- (instancetype)initWithBrowser:(VeinBrowser *)browser {
+    self = [super init];
+    if (!self) return nil;
+    _browser = browser;
+    _tabs = [NSMutableArray array];
+    _strip = [NSView new];
+    NSScrollView *scroll = [NSScrollView new];
+    scroll.drawsBackground = NO;
+    scroll.hasHorizontalScroller = YES;
+    scroll.autohidesScrollers = YES;
+    scroll.documentView = _strip;
+    CGFloat extra = [NSScroller preferredScrollerStyle] == NSScrollerStyleLegacy ?
+        [NSScroller scrollerWidthForControlSize:NSControlSizeRegular scrollerStyle:NSScrollerStyleLegacy] : 0;
+    [scroll.heightAnchor constraintEqualToConstant:tabHeight + extra].active = YES;
+    NSButton *add = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"plus"
+                                          accessibilityDescription:@"New Tab"]
+                                    target:self action:@selector(newTab:)];
+    add.bordered = NO;
+    add.toolTip = add.accessibilityLabel = @"New Tab";
+    NSStackView *row = [NSStackView stackViewWithViews:@[scroll, add]];
+    [browser.topRows addArrangedSubview:row];
+    [row.widthAnchor constraintEqualToAnchor:browser.topRows.widthAnchor].active = YES;
+    return self;
+}
+
+- (NSArray<WKWebView *> *)webViews {
+    return [_tabs valueForKey:@"view"];
+}
+
+- (VeinTab *)tabForView:(WKWebView *)view {
+    for (VeinTab *tab in _tabs) {
+        if (tab.view == view) return tab;
+    }
+    return nil;
+}
+
+- (NSStackView *)accessoriesForWebView:(WKWebView *)view {
+    return [self tabForView:view].accessories;
+}
+
+- (void)layoutTabs {
+    [_strip setFrameSize:NSMakeSize(tabWidth * _tabs.count, tabHeight)];
+    CGFloat x = 0;
+    for (VeinTab *tab in _tabs) {
+        [tab setFrameOrigin:NSMakePoint(x, 0)];
+        x += tabWidth;
+        BOOL selected = tab.view == _browser.webView;
+        tab.button.state = selected ? NSControlStateValueOn : NSControlStateValueOff;
+        tab.button.accessibilitySelected = selected;
+        if (selected) [tab scrollRectToVisible:tab.bounds];
+    }
+}
+
+- (void)tabsChanged {
+    [self layoutTabs];
+    [NSNotificationCenter.defaultCenter postNotificationName:VeinTabsDidChangeNotification object:self];
+}
+
+- (void)appendView:(WKWebView *)view {
+    VeinTab *tab = [[VeinTab alloc] initWithView:view tabs:self];
+    [_tabs addObject:tab];
+    [_strip addSubview:tab];
+}
+
+- (void)didShowWebView:(WKWebView *)view {
+    // The browser creates the initial view before asking for a startup page.
+    if (![self tabForView:view]) {
+        [self appendView:view];
+        [self tabsChanged];
+    } else {
+        [self layoutTabs];
+    }
+}
+
+- (void)newTab:(id)sender {
+    [self openRequest:nil background:NO];
+}
+
+- (WKWebView *)openRequest:(NSURLRequest *)request background:(BOOL)background {
+    WKWebView *view = [_browser newWebView];
+    BOOL foreground = vein_tab_foreground(_tabs.count, background);
+    [self appendView:view];
+    if (foreground) [self selectWebView:view];
+    if (request) {
+        [view loadRequest:request];
+    } else {
+        [_browser loadStartPage:view];
+        if (foreground) [_browser focusAddress];
+    }
+    [self tabsChanged];
+    return view;
+}
+
+- (WKWebView *)openWithConfiguration:(WKWebViewConfiguration *)configuration background:(BOOL)background {
+    WKWebView *view = [_browser newWebViewWithConfiguration:configuration];
+    BOOL foreground = vein_tab_foreground(_tabs.count, background);
+    [self appendView:view];
+    if (foreground) [self selectWebView:view];
+    [self tabsChanged];
+    return view;
+}
+
+- (BOOL)webView:(WKWebView *)view handleModifiedClick:(WKNavigationAction *)action {
+    if (action.navigationType != WKNavigationTypeLinkActivated ||
+        (!(action.modifierFlags & NSEventModifierFlagCommand) && action.buttonNumber != 2) ||
+        ![VeinTrust isWebURL:action.request.URL]) return NO;
+    if ([self tabForView:view]) [self openRequest:action.request background:YES];
+    return YES;
+}
+
+- (void)selectWebView:(WKWebView *)view {
+    if (![self tabForView:view]) return;
+    if (_browser.webView != view) [_browser showWebView:view];
+    else [self layoutTabs];
+}
+
+- (void)moveWebView:(WKWebView *)view toIndex:(NSUInteger)index {
+    VeinTab *tab = [self tabForView:view];
+    if (!tab || index >= _tabs.count || _tabs[index] == tab) return;
+    [_tabs removeObjectIdenticalTo:tab];
+    [_tabs insertObject:tab atIndex:index];
+    [self tabsChanged];
+}
+
+- (void)closeWebView:(WKWebView *)view {
+    VeinTab *tab = [self tabForView:view];
+    if (!tab || tab.confirming) return;
+    for (id feature in _browser.features) {
+        if (![feature conformsToProtocol:@protocol(VeinTabClosePolicy)]) continue;
+        tab.confirming = YES;
+        __weak VeinTabs *weakSelf = self;
+        [feature confirmCloseWebView:view completion:^(BOOL allow) {
+            tab.confirming = NO;
+            if (allow) [weakSelf closeWebViewWithoutConfirmation:view];
+        }];
+        return;
+    }
+    [self closeWebViewWithoutConfirmation:view];
+}
+
+- (void)closeWebViewWithoutConfirmation:(WKWebView *)view {
+    NSArray *views = self.webViews;
+    NSUInteger closing = [views indexOfObjectIdenticalTo:view];
+    if (closing == NSNotFound) return;
+    NSUInteger selected = [views indexOfObjectIdenticalTo:_browser.webView];
+    NSUInteger next = vein_tab_after_close(views.count, selected, closing);
+    [_tabs[closing] removeFromSuperview];
+    [_tabs removeObjectAtIndex:closing];
+    if (next == views.count) {
+        [self openRequest:nil background:NO];
+    } else if (next != selected) {
+        [self selectWebView:views[next]];
+    }
+    [_browser closeWebView:view];
+    if (next != views.count) [self tabsChanged];
+}
+
+- (void)windowWillClose {
+    [_tabs removeAllObjects];
+    [_strip removeFromSuperview];
+}
+
+@end

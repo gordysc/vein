@@ -1,0 +1,135 @@
+#import "TestApp.h"
+#import "Navigation.h"
+#import "Tabs.h"
+
+#define CHECK(condition) do { if (!(condition)) { \
+    fprintf(stderr, "Tab check failed on line %d: %s\n", __LINE__, #condition); exit(1); \
+} } while (0)
+
+static NSURLRequest *Request(NSString *path) {
+    NSString *origin = NSProcessInfo.processInfo.environment[@"VEIN_TABS_URL"];
+    CHECK([origin hasPrefix:@"http://127.0.0.1:"]);
+    return [NSURLRequest requestWithURL:[NSURL URLWithString:[origin stringByAppendingString:path]]];
+}
+
+static void Wait(int line, BOOL (^ready)(void)) {
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:6];
+    while (!ready()) {
+        if (deadline.timeIntervalSinceNow < 0) {
+            fprintf(stderr, "Timed out waiting for tab check on line %d\n", line);
+            exit(1);
+        }
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    }
+}
+#define WAIT(condition) Wait(__LINE__, ^BOOL { return (condition); })
+
+static id Evaluate(WKWebView *view, NSString *script) {
+    __block id value;
+    __block BOOL done = NO;
+    [view evaluateJavaScript:script completionHandler:^(id result, NSError *error) {
+        CHECK(!error);
+        value = result;
+        done = YES;
+    }];
+    WAIT(done);
+    return value;
+}
+
+static NSButton *Button(NSView *root, NSString *label) {
+    if ([root isKindOfClass:NSButton.class] && [root.accessibilityLabel isEqual:label]) return (id)root;
+    for (NSView *child in root.subviews) {
+        NSButton *found = Button(child, label);
+        if (found) return found;
+    }
+    return nil;
+}
+
+static void CommandClick(WKWebView *view) {
+    NSPoint point = [view convertPoint:NSMakePoint(40, view.flipped ? 30 : NSHeight(view.bounds) - 30)
+                               toView:nil];
+    for (NSNumber *type in @[@(NSEventTypeLeftMouseDown), @(NSEventTypeLeftMouseUp)]) {
+        NSEvent *event = [NSEvent mouseEventWithType:type.integerValue location:point
+            modifierFlags:NSEventModifierFlagCommand timestamp:NSProcessInfo.processInfo.systemUptime
+            windowNumber:view.window.windowNumber context:nil eventNumber:1 clickCount:1 pressure:1];
+        [view.window sendEvent:event];
+    }
+}
+
+void VeinTest(VeinBrowser *browser) {
+    VeinTabs *tabs = [browser featureOfClass:NSClassFromString(@"VeinTabs")];
+    VeinNavigation *navigation = [browser featureOfClass:NSClassFromString(@"VeinNavigation")];
+    WKWebView *first = browser.webView;
+    CHECK(tabs.webViews.count == 1 && tabs.webViews.firstObject == first);
+    [first loadRequest:Request(@"/first")];
+    WAIT(!first.loading && [first.title isEqual:@"First"]);
+    WAIT([browser.addressField.stringValue isEqual:first.URL.absoluteString]);
+    Evaluate(first, @"entry.value = 'keep me'");
+    CommandClick(first);
+    WAIT(tabs.webViews.count == 2);
+    WKWebView *second = tabs.webViews.lastObject;
+    WAIT(!second.loading && [second.title isEqual:@"Second"]);
+    CHECK(browser.webView == first && [first.URL.path isEqual:@"/first"]);
+    CHECK([browser.addressField.stringValue isEqual:first.URL.absoluteString]);
+    Evaluate(first, @"window.scrollTo(0, 850)");
+    WAIT([Evaluate(first, @"scrollY") intValue] == 850);
+    [Button(browser.topRows, @"Second") performClick:nil];
+    CHECK(browser.webView == second && !navigation.canGoBack);
+    [second loadRequest:Request(@"/third")];
+    WAIT(!second.loading && [second.title isEqual:@"Third"] && navigation.canGoBack);
+    [navigation goBack:nil];
+    WAIT(!second.loading && [second.title isEqual:@"Second"] && navigation.canGoForward);
+    [tabs selectWebView:first];
+    CHECK([browser.addressField.stringValue isEqual:first.URL.absoluteString]);
+    CHECK(!navigation.canGoForward && !navigation.canStop);
+    CHECK([Evaluate(first, @"entry.value") isEqual:@"keep me"]);
+    CHECK([Evaluate(first, @"scrollY") intValue] == 850);
+    [tabs selectWebView:second];
+    CHECK(navigation.canGoForward && [browser.addressField.stringValue isEqual:second.URL.absoluteString]);
+    CHECK(Button(browser.topRows, @"Second").accessibilitySelected);
+
+    [Button(browser.topRows, @"New Tab") performClick:nil];
+    WKWebView *start = browser.webView;
+    CHECK(start != second && tabs.webViews.count == 3);
+    CHECK(browser.addressField.currentEditor != nil);
+    WAIT(!start.loading && [browser isStartPage:start.URL]);
+    [tabs moveWebView:start toIndex:1];
+    CHECK(([tabs.webViews isEqual:@[first, start, second]]));
+    CHECK(browser.webView == start);
+    [tabs closeWebView:start];
+    WAIT(browser.webView == second);
+    [Button(browser.topRows, @"Close Tab, Second") performClick:nil];
+    WAIT(browser.webView == first && tabs.webViews.count == 1);
+    [tabs closeWebView:second];
+    [tabs selectWebView:second];
+    CHECK(browser.webView == first);
+
+    // Both pages have committed their titles but are waiting for the final bytes.
+    WKWebView *left = [tabs openRequest:Request(@"/left") background:NO];
+    WKWebView *right = [tabs openRequest:Request(@"/right") background:YES];
+    WAIT([left.title isEqual:@"Left"] && [right.title isEqual:@"Right"]);
+    CHECK(left.loading && right.loading && browser.webView == left && navigation.canStop);
+    [tabs selectWebView:right];
+    CHECK(navigation.canStop && [browser.addressField.stringValue isEqual:right.URL.absoluteString]);
+    [tabs selectWebView:left];
+    CHECK(navigation.canStop && [browser.addressField.stringValue isEqual:left.URL.absoluteString]);
+    [tabs closeWebView:left];
+    WAIT(browser.webView == right && !left.loading);
+    CHECK(navigation.canStop && right.loading);
+    // Force a late KVO change from the retained, detached view.
+    Evaluate(left, @"document.title = 'Closed'");
+    WAIT([left.title isEqual:@"Closed"]);
+    CHECK(!Button(browser.topRows, @"Closed") && !Button(browser.topRows, @"Loading Closed"));
+    CHECK([browser.addressField.stringValue isEqual:right.URL.absoluteString]);
+    CHECK(navigation.canStop && browser.webView == right);
+    Evaluate(right, @"fetch('/release'); void 0");
+    WAIT(!right.loading && !navigation.canStop);
+    CHECK([right.title isEqual:@"Right"] && [browser.addressField.stringValue isEqual:right.URL.absoluteString]);
+    [tabs closeWebView:first];
+    WAIT(tabs.webViews.count == 1 && browser.webView == right);
+    [tabs closeWebView:right];
+    WAIT(browser.webView != right && [browser isStartPage:browser.webView.URL] && !browser.webView.loading);
+    CHECK(tabs.webViews.count == 1 && tabs.webViews.firstObject == browser.webView);
+    CHECK(browser.addressField.currentEditor != nil && !navigation.canGoBack);
+    VeinTestPass(browser);
+}
