@@ -17,8 +17,9 @@ pub fn bookmark_matches(title: [u8], url: [u8], query: [u8]) -> bool {
         std.bytes.find(url, 0, url.len(), query) < url.len()
 }
 
-// Look up both rows in the latest profile snapshot. A missing row is -1.
-// A second window may have changed or removed the original during editing.
+// Look up the original and any URL match in the destination folder using
+// the editor's snapshot. A missing row is -1. The profile write separately
+// checks the snapshot against changes from other windows.
 // Return the insertion/replacement index, -1 for conflict or -2 for stale.
 @export("vein_bookmark_write_index")
 pub fn bookmark_write_index(count: i64, editing: bool, original: i64, destination: i64) -> i64 {
@@ -46,7 +47,7 @@ test "bookmarks match part of either field including Unicode" {
     assert !bookmark_matches("東京 🌸", "https://example.org/", "other")
 }
 
-test "bookmark writes keep one entry per URL and preserve concurrent edits" {
+test "bookmark writes keep one entry per URL in each folder and reject missing originals" {
     assert bookmark_write_index(2, false, -1, -1) == 2
     assert bookmark_write_index(2, true, 0, 0) == 0
     assert bookmark_write_index(2, true, 1, -1) == 1

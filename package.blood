@@ -20,6 +20,7 @@ Package {
                 "native/Navigation.m"
                 "native/History.m"
                 "native/Tabs.m"
+                "native/BookmarkCollection.m"
                 "native/Bookmarks.m"
                 "native/Contexts.m"
                 "native/Session.m"
