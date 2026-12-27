@@ -9,6 +9,7 @@ Package {
                 "native/App.m"
                 "native/Links.m"
                 "native/Browser.m"
+                "native/Search.m"
                 "native/Profile.m"
                 "native/Trust.m"
                 "native/Navigation.m"
