@@ -495,7 +495,7 @@ VEIN_FEATURE(VeinSession)
     [self restoreWindow:windows.firstObject reusing:initial];
     // Automatic startup runs before showWindow:. Its insertion will save
     // the completed layout. A prompt or external link runs after insertion.
-    if (_browser.window.visible && windows.count > 1) [_browser.window makeKeyAndOrderFront:nil];
+    if (_browser.window.visible && windows.count > 1) [_browser showWindow:nil];
     restoring = NO;
     if ([VeinBrowser.regularWindows containsObject:_browser]) [self save];
     return YES;
