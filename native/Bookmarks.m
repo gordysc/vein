@@ -148,6 +148,7 @@ static void FillFolders(NSPopUpButton *picker, NSArray<Bookmark> *rows, NSDictio
     NSTextField *_title;
     NSTextField *_url;
     Bookmark _original;
+    Bookmark _selectionBeforeCreation;
     NSSearchField *_search;
     NSTableView *_table;
     NSArray<Bookmark> *_results;
@@ -256,6 +257,7 @@ VEIN_FEATURE(VeinBookmarks)
 }
 
 - (void)newFolder:(id)sender {
+    _selectionBeforeCreation = [self selected];
     [self editBookmark:nil page:nil];
 }
 
@@ -347,6 +349,7 @@ VEIN_FEATURE(VeinBookmarks)
     rows[index] = item;
     if ([self write:rows replacing:latest]) {
         _folder = parent;
+        if (!_original && !_url) _search.stringValue = @"";
         [self finishEditingSelecting:item];
     }
 }
@@ -577,11 +580,12 @@ VEIN_FEATURE(VeinBookmarks)
 }
 
 - (void)cancel:(id)sender {
-    [self finishEditingSelecting:_original];
+    [self finishEditingSelecting:_original ?: _selectionBeforeCreation];
 }
 
 - (void)finishEditingSelecting:(Bookmark)selection {
     _original = nil;
+    _selectionBeforeCreation = nil;
     _sheet.folderPicker = nil;
     _destination = nil;
     _snapshot = nil;
@@ -589,6 +593,7 @@ VEIN_FEATURE(VeinBookmarks)
     _title = _url = nil;
     if (_search) {
         [self presentList:_search.stringValue selecting:selection];
+        if (!selection) [_table deselectAll:nil];
     } else {
         [self dismiss:nil];
     }
