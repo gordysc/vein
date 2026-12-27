@@ -473,13 +473,14 @@ void VeinTest(VeinBrowser *browser) {
         CHECK([Snapshot()[@"windows"][1][@"selected"] isEqual:@1]);
         [middle selectWebView:middle.webViews[0]];
         CheckWindows(browser);
-        // Quit with a private page in front and a background sheet open.
+        // Quit with a private window and a sheet in front.
         // A late external link must not replace the saved layout.
-        [[NSAlert new] beginSheetModalForWindow:second.window completionHandler:nil];
         VeinBrowser *private = [VeinPrivate openWindow];
+        WAIT(!private.webView.loading && [private isStartPage:private.webView.URL]);
         [private.webView loadRequest:Request(@"/private")];
         WAIT(Loaded(private.webView, @"/private"));
         CHECK(!Saved(@"/private"));
+        [[NSAlert new] beginSheetModalForWindow:private.window completionHandler:nil];
         [NSNotificationCenter.defaultCenter addObserverForName:NSWindowWillCloseNotification
             object:browser.window queue:nil usingBlock:^(NSNotification *note) {
             [NSRunLoop.mainRunLoop performInModes:@[NSRunLoopCommonModes] block:^{
