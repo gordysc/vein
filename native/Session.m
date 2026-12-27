@@ -27,6 +27,23 @@ static BOOL quitting;
 static NSDictionary *pendingRecovery;
 static NSDictionary *latest;
 static BOOL snapshotSynced;
+static NSTimer *saveTimer;
+static BOOL deferredSave;
+static const NSTimeInterval SaveCoalesceInterval = 0.25;
+
+static void CancelPendingSave(void) {
+    [saveTimer invalidate];
+    saveTimer = nil;
+    deferredSave = NO;
+}
+
+static BOOL AnyRegularTabsDragging(void) {
+    for (VeinBrowser *browser in VeinBrowser.regularWindows) {
+        VeinTabs *tabs = [browser featureOfClass:VeinTabs.class];
+        if (tabs.dragging) return YES;
+    }
+    return NO;
+}
 
 static BOOL IsBoolean(id value) {
     return [value isKindOfClass:NSNumber.class] &&
@@ -136,6 +153,7 @@ VEIN_FEATURE(VeinSession)
 
 - (BOOL)clearRecoveryData:(NSError **)error {
     if (![VeinProfile setObject:nil forKey:SnapshotKey error:error]) return NO;
+    CancelPendingSave();
     latest = nil;
     snapshotSynced = YES;
     pendingRecovery = nil;
@@ -171,7 +189,7 @@ VEIN_FEATURE(VeinSession)
     [_closed removeLastObject];
     // Keep the destination through an immediate reclose or a failed load.
     [_committed setObject:text forKey:view];
-    [self save];
+    [self saveNow];
 }
 
 - (void)configureWebView:(WKWebView *)view {
@@ -199,7 +217,7 @@ VEIN_FEATURE(VeinSession)
     // Keep GET eligibility across a temporarily unsavable history item.
     NSString *text = Destination(url.absoluteString) ? url.absoluteString : @"";
     [_committed setObject:text forKey:view];
-    [self save];
+    [self saveNow];
 }
 
 - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
@@ -306,7 +324,7 @@ VEIN_FEATURE(VeinSession)
     } else {
         [_committed removeObjectForKey:view];
     }
-    [self save];
+    [self saveNow];
 }
 
 - (void)webView:(WKWebView *)view didFinishNavigation:(WKNavigation *)navigation {
@@ -320,7 +338,7 @@ VEIN_FEATURE(VeinSession)
 }
 
 - (void)tabsChanged:(NSNotification *)note {
-    if (note.object == self.tabs) [self save];
+    if (note.object == self.tabs) [self scheduleSave];
 }
 
 - (void)didShowWebView:(WKWebView *)view {
@@ -331,6 +349,8 @@ VEIN_FEATURE(VeinSession)
         NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
         [center addObserver:VeinSession.class selector:@selector(windowsChanged:)
                        name:VeinOpenBrowsersDidChangeNotification object:nil];
+        [center addObserver:VeinSession.class selector:@selector(tabsDidEndDragging:)
+                       name:VeinTabsDidEndDraggingNotification object:nil];
         [center addObserver:VeinSession.class selector:@selector(terminating:)
                        name:NSApplicationWillTerminateNotification object:nil];
         // An external URL may have claimed the initial load before us.
@@ -338,7 +358,7 @@ VEIN_FEATURE(VeinSession)
             if (!started && !self->_finished) [self startInBackground:YES];
         });
     });
-    [self save];
+    [self scheduleSave];
 }
 
 - (NSDictionary *)windowRecord {
@@ -407,12 +427,53 @@ VEIN_FEATURE(VeinSession)
     snapshotSynced = [VeinProfile setObject:record forKey:SnapshotKey error:NULL];
 }
 
-- (void)save {
-    if (!_finished && !quitting && !_browser.privateBrowsing) [VeinSession saveSnapshot];
++ (void)flushSnapshot {
+    CancelPendingSave();
+    [self saveSnapshot];
+}
+
++ (void)scheduleSave {
+    if (!started || restoring || pendingRecovery || quitting) return;
+    if (AnyRegularTabsDragging()) {
+        [saveTimer invalidate];
+        saveTimer = nil;
+        deferredSave = YES;
+        return;
+    }
+    deferredSave = YES;
+    NSDate *fireDate = [NSDate dateWithTimeIntervalSinceNow:SaveCoalesceInterval];
+    if (saveTimer.valid) {
+        saveTimer.fireDate = fireDate;
+        return;
+    }
+    saveTimer = [NSTimer timerWithTimeInterval:SaveCoalesceInterval repeats:NO block:^(__unused NSTimer *timer) {
+        saveTimer = nil;
+        if (!deferredSave || quitting) {
+            deferredSave = NO;
+            return;
+        }
+        if (AnyRegularTabsDragging()) return;
+        deferredSave = NO;
+        [self saveSnapshot];
+    }];
+    // Keep coalesced saves out of NSEventTrackingRunLoopMode during drags and menus.
+    [NSRunLoop.mainRunLoop addTimer:saveTimer forMode:NSDefaultRunLoopMode];
+}
+
+- (void)scheduleSave {
+    if (!_finished && !quitting && !_browser.privateBrowsing) [VeinSession scheduleSave];
+}
+
+- (void)saveNow {
+    if (!_finished && !quitting && !_browser.privateBrowsing) [VeinSession flushSnapshot];
 }
 
 + (void)windowsChanged:(NSNotification *)note {
-    if (!quitting) [self saveSnapshot];
+    if (!quitting) [self scheduleSave];
+}
+
++ (void)tabsDidEndDragging:(NSNotification *)note {
+    if (deferredSave && !quitting) [self scheduleSave];
 }
 
 + (void)prepareForQuit {
@@ -420,11 +481,12 @@ VEIN_FEATURE(VeinSession)
     // removal notifications belong to teardown, not explicit window closes.
     if (quitting) return;
     quitting = YES;
-    [self saveSnapshot];
+    [self flushSnapshot];
 }
 
 - (void)windowWillClose {
     _finished = YES;
+    if (!quitting && !_browser.privateBrowsing) [VeinSession flushSnapshot];
 }
 
 + (void)terminating:(NSNotification *)note {
@@ -454,7 +516,7 @@ VEIN_FEATURE(VeinSession)
         // Keep the initial view unloaded until the user decides.
         return YES;
     }
-    [self save];
+    [self saveNow];
     return NO;
 }
 
@@ -482,7 +544,7 @@ VEIN_FEATURE(VeinSession)
         if (snapshot && response == NSAlertSecondButtonReturn) {
             if ([self restore:snapshot reusing:view]) return;
         } else {
-            [self save];
+            [self saveNow];
         }
         if (view) [self->_browser loadStartPage:view];
     }];
@@ -504,6 +566,7 @@ VEIN_FEATURE(VeinSession)
         });
         return NO;
     }
+    CancelPendingSave();
     latest = dirty;
     snapshotSynced = YES;
     restoring = YES;
@@ -521,7 +584,7 @@ VEIN_FEATURE(VeinSession)
     BOOL registered = [VeinBrowser.regularWindows containsObject:_browser];
     if (registered && windows.count > 1) [_browser showWindow:nil];
     restoring = NO;
-    if (registered) [self save];
+    if (registered) [self saveNow];
     return YES;
 }
 
