@@ -26,6 +26,13 @@ void VeinTest(VeinBrowser *browser) {
     NSString *phase = NSProcessInfo.processInfo.environment[@"PROFILE_PHASE"];
     WKWebView *view = browser.webView;
     WKWebsiteDataStore *store = view.configuration.websiteDataStore;
+    // Let the initial file navigation commit before starting a loopback load.
+    if (store.persistent && (view.loading || !view.title.length)) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50000000), dispatch_get_main_queue(), ^{
+            VeinTest(browser);
+        });
+        return;
+    }
     Class profile = NSClassFromString(@"VeinProfile");
     NSError *error;
     NSString *key = @"test.preference";
