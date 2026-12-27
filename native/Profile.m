@@ -1,6 +1,8 @@
 #import "Profile.h"
 #import "Trust.h"
 #import <fcntl.h>
+#import <os/lock.h>
+#import <sys/stat.h>
 #import <unistd.h>
 
 extern uint64_t vein_profile_version(void);
@@ -16,14 +18,90 @@ static NSError *openError;
 static WKWebsiteDataStore *store;
 static BOOL usedPersistentSite;
 
+static os_unfair_lock profileLock = OS_UNFAIR_LOCK_INIT;
+static NSDictionary *cachedProfile;
+static struct stat cachedStat;
+static BOOL hasCachedStat;
+
 static NSError *profileError(NSString *message) {
     // File and serialization errors can contain paths, keys or record contents.
     return [NSError errorWithDomain:@"org.gordysc.vein.profile" code:1
                           userInfo:@{NSLocalizedDescriptionKey: message}];
 }
 
-static BOOL commit(NSDictionary *profile, BOOL migrating, NSError **error) {
-    if (![NSPropertyListSerialization propertyList:profile isValidForFormat:NSPropertyListBinaryFormat_v1_0]) {
+static BOOL statMatches(const struct stat *a, const struct stat *b) {
+    return S_ISREG(a->st_mode) &&
+           a->st_dev == b->st_dev &&
+           a->st_ino == b->st_ino &&
+           a->st_size == b->st_size &&
+           a->st_mode == b->st_mode &&
+           a->st_uid == b->st_uid &&
+           a->st_gid == b->st_gid &&
+           a->st_gen == b->st_gen &&
+           a->st_mtimespec.tv_sec == b->st_mtimespec.tv_sec &&
+           a->st_mtimespec.tv_nsec == b->st_mtimespec.tv_nsec &&
+           a->st_ctimespec.tv_sec == b->st_ctimespec.tv_sec &&
+           a->st_ctimespec.tv_nsec == b->st_ctimespec.tv_nsec;
+}
+
+static void invalidateCache(void) {
+    cachedProfile = nil;
+    hasCachedStat = NO;
+}
+
+static void updateCache(NSDictionary *profile, const struct stat *st) {
+    if (profile && st && S_ISREG(st->st_mode)) {
+        cachedProfile = profile;
+        cachedStat = *st;
+        hasCachedStat = YES;
+    } else {
+        invalidateCache();
+    }
+}
+
+static id freezePropertyList(id value) {
+    if ([value isKindOfClass:NSArray.class]) {
+        NSArray *array = value;
+        NSUInteger count = array.count;
+        if (!count) return @[];
+        NSMutableArray *frozen = nil;
+        for (NSUInteger i = 0; i < count; i++) {
+            id item = array[i];
+            id copy = freezePropertyList(item);
+            if (copy != item && !frozen) {
+                frozen = [NSMutableArray arrayWithCapacity:count];
+                for (NSUInteger j = 0; j < i; j++) [frozen addObject:array[j]];
+            }
+            if (frozen) [frozen addObject:copy];
+        }
+        return frozen ? [frozen copy] : [array copy];
+    }
+    if ([value isKindOfClass:NSDictionary.class]) {
+        NSDictionary *dict = value;
+        if (!dict.count) return @{};
+        NSMutableDictionary *frozen = nil;
+        for (id k in dict) {
+            id item = dict[k];
+            id keyCopy = [k copy];
+            id itemCopy = freezePropertyList(item);
+            if (keyCopy != k || itemCopy != item) {
+                if (!frozen) frozen = [dict mutableCopy];
+                if (keyCopy != k) [frozen removeObjectForKey:k];
+                frozen[keyCopy] = itemCopy;
+            }
+        }
+        return frozen ? [frozen copy] : [dict copy];
+    }
+    if ([value isKindOfClass:NSString.class] || [value isKindOfClass:NSData.class]) {
+        return [value copy];
+    }
+    return value;
+}
+
+static BOOL commit(NSDictionary *profile, BOOL migrating, BOOL validateAll, NSError **error) {
+    if (validateAll &&
+        ![NSPropertyListSerialization propertyList:profile isValidForFormat:NSPropertyListBinaryFormat_v1_0]) {
+        invalidateCache();
         if (error) *error = profileError(@"Vein cannot save this type of record.");
         return NO;
     }
@@ -38,8 +116,15 @@ static BOOL commit(NSDictionary *profile, BOOL migrating, NSError **error) {
         // A full disk can prevent this extra copy, even after a successful
         // commit. Only offer it when it exists.
         [data writeToURL:recovery options:NSDataWritingAtomic error:nil];
+        struct stat st;
+        if (stat(file.fileSystemRepresentation, &st) == 0) {
+            updateCache(profile, &st);
+        } else {
+            invalidateCache();
+        }
         return YES;
     }
+    invalidateCache();
     if (error) {
         BOOL full = [failure.domain isEqual:NSCocoaErrorDomain] && failure.code == NSFileWriteOutOfSpaceError;
         *error = profileError(full ? @"Vein could not save the profile. Free up disk space and try again." :
@@ -49,6 +134,15 @@ static BOOL commit(NSDictionary *profile, BOOL migrating, NSError **error) {
 }
 
 static NSDictionary *readProfile(NSError **error) {
+    const char *path = file.fileSystemRepresentation;
+    struct stat beforeStat;
+    BOOL haveBefore = (path != NULL && stat(path, &beforeStat) == 0);
+    if (cachedProfile && hasCachedStat && identifier != nil &&
+        haveBefore && statMatches(&beforeStat, &cachedStat)) {
+        return cachedProfile;
+    }
+    invalidateCache();
+
     NSError *failure;
     NSData *bytes = [NSData dataWithContentsOfURL:file options:0 error:&failure];
     BOOL missing = [failure.domain isEqual:NSCocoaErrorDomain] && failure.code == NSFileReadNoSuchFileError;
@@ -57,7 +151,7 @@ static NSDictionary *readProfile(NSError **error) {
         NSUUID *fresh = NSUUID.UUID;
         NSDictionary *profile = @{@"version": @(vein_profile_version()),
                                   @"store": fresh.UUIDString, @"records": @{}};
-        if (!commit(profile, NO, error)) return nil;
+        if (!commit(profile, NO, YES, error)) return nil;
         identifier = fresh;
         return profile;
     }
@@ -79,14 +173,20 @@ static NSDictionary *readProfile(NSError **error) {
             if (vein_profile_can_migrate(identifier != nil, schema)) {
                 NSMutableDictionary *updated = [profile mutableCopy];
                 updated[@"version"] = @(vein_profile_version());
-                if (!commit(updated, YES, error)) return nil;
-                profile = updated;
+                NSDictionary *migrated = [updated copy];
+                if (!commit(migrated, YES, YES, error)) return nil;
+                identifier = saved;
+                return migrated;
             } else if (!vein_profile_can_open(false, identifier != nil, schema)) {
                 if (error) *error = profileError(@"Vein cannot use this profile version. "
                                                  "Quit Vein and reopen it with a compatible version.");
                 return nil;
             }
             identifier = saved;
+            struct stat afterStat;
+            if (haveBefore && stat(path, &afterStat) == 0 && statMatches(&beforeStat, &afterStat)) {
+                updateCache(profile, &afterStat);
+            }
             return profile;
         }
     }
@@ -99,6 +199,26 @@ static NSDictionary *readProfile(NSError **error) {
              "Use a compatible version or restore the file from a backup.");
     }
     return nil;
+}
+
+static BOOL writeRecord(id value, NSString *key, NSError **error) {
+    NSDictionary *current = readProfile(error);
+    if (!current) return NO;
+    if (value && (![key isKindOfClass:NSString.class] ||
+                  ![NSPropertyListSerialization propertyList:value
+                                              isValidForFormat:NSPropertyListBinaryFormat_v1_0])) {
+        if (error) *error = profileError(@"Vein cannot save this type of record.");
+        return NO;
+    }
+    NSMutableDictionary *records = [current[@"records"] mutableCopy];
+    if (value) {
+        records[[key copy]] = freezePropertyList(value);
+    } else {
+        [records removeObjectForKey:key];
+    }
+    NSMutableDictionary *profile = [current mutableCopy];
+    profile[@"records"] = [records copy];
+    return commit([profile copy], NO, NO, error);
 }
 
 static NSError *openProfile(void) {
@@ -117,7 +237,10 @@ static NSError *openProfile(void) {
     file = [directory URLByAppendingPathComponent:@"profile.plist"];
     recovery = [directory URLByAppendingPathComponent:@"recovery.plist"];
     NSError *failure;
-    if (!readProfile(&failure)) close(fd);
+    if (!readProfile(&failure)) {
+        invalidateCache();
+        close(fd);
+    }
     // On success the kernel releases the lock on process exit, even on crash.
     return failure;
 }
@@ -152,17 +275,19 @@ VEIN_FEATURE(VeinProfile)
 
 + (id)objectForKey:(NSString *)key error:(NSError **)error {
     if (![self prepare:error]) return nil;
-    return readProfile(error)[@"records"][key];
+    os_unfair_lock_lock(&profileLock);
+    NSDictionary *profile = readProfile(error);
+    id value = profile ? profile[@"records"][key] : nil;
+    os_unfair_lock_unlock(&profileLock);
+    return value;
 }
 
 + (BOOL)setObject:(id)value forKey:(NSString *)key error:(NSError **)error {
     if (![self prepare:error]) return NO;
-    NSMutableDictionary *profile = [readProfile(error) mutableCopy];
-    if (!profile) return NO;
-    NSMutableDictionary *records = [profile[@"records"] mutableCopy];
-    records[key] = value;
-    profile[@"records"] = records;
-    return commit(profile, NO, error);
+    os_unfair_lock_lock(&profileLock);
+    BOOL ok = writeRecord(value, key, error);
+    os_unfair_lock_unlock(&profileLock);
+    return ok;
 }
 
 - (instancetype)initWithBrowser:(VeinBrowser *)browser {
