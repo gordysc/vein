@@ -162,6 +162,18 @@ static void CheckNavigations(VeinBrowser *browser, VeinTabs *tabs, VeinSession *
     WAIT([stream.title isEqual:@"/stream"] && Saved(@"/stream"));
     [stream evaluateJavaScript:@"history.pushState({}, '', '/reading')" completionHandler:nil];
     WAIT(Saved(@"/reading"));
+    // Moving between middle entries doesn't change canGoBack or canGoForward.
+    [stream evaluateJavaScript:@"history.pushState({}, '', '/middle'); history.pushState({}, '', '/last')"
+             completionHandler:nil];
+    WAIT(Saved(@"/last"));
+    [stream goBack];
+    WAIT(Saved(@"/middle"));
+    [stream goBack];
+    WAIT(Saved(@"/reading"));
+    [stream goBack];
+    WAIT(Saved(@"/stream"));
+    [stream goForward];
+    WAIT(Saved(@"/reading"));
     CHECK(stream.loading);
     [tabs closeWebViewWithoutConfirmation:stream];
     [session reopenClosedTab:nil];

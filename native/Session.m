@@ -151,11 +151,12 @@ VEIN_FEATURE(VeinSession)
 }
 
 - (void)configureWebView:(WKWebView *)view {
-    [view addObserver:self forKeyPath:@"URL" options:0 context:NULL];
     // Native same-document Back/Forward can announce the target URL before
-    // moving the history cursor. Recheck when loading ends, even if WebKit
-    // sends no second URL change or navigation delegate callback.
-    [view addObserver:self forKeyPath:@"loading" options:0 context:NULL];
+    // moving the history cursor. WebKit signals progress when it catches
+    // up, even if a slow subresource keeps the loading flag set.
+    for (NSString *key in @[@"URL", @"loading", @"estimatedProgress"]) {
+        [view addObserver:self forKeyPath:key options:0 context:NULL];
+    }
 }
 
 // WebKit does not send a commit for pushState, replaceState or fragments.
@@ -177,13 +178,15 @@ VEIN_FEATURE(VeinSession)
 
 - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
                         change:(NSDictionary *)change context:(void *)context {
+    if ([keyPath isEqual:@"estimatedProgress"] && ![_committedLoads objectForKey:object]) return;
     // Wait for WebKit to finish updating the back-forward list.
     dispatch_async(dispatch_get_main_queue(), ^{ [self refreshDestination:object]; });
 }
 
 - (void)willCloseWebView:(WKWebView *)view {
-    [view removeObserver:self forKeyPath:@"URL"];
-    [view removeObserver:self forKeyPath:@"loading"];
+    for (NSString *key in @[@"URL", @"loading", @"estimatedProgress"]) {
+        [view removeObserver:self forKeyPath:key];
+    }
     // Back and Forward can move the history cursor before commit. Keep the
     // pending guard in place until we have captured the closed destination.
     [self refreshDestination:view];
