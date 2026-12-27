@@ -324,8 +324,41 @@ void VeinTest(VeinBrowser *browser) {
     // second window open so accepting the first close doesn't end the app.
     VeinBrowser *second = [VeinBrowser new];
     [second showWindow:nil];
-    RequestQuit(window, NO);
-    CHECK(window.visible && second.window.visible);
+    VeinTabs *secondTabs = [second featureOfClass:VeinTabs.class];
+    WKWebView *draft = [secondTabs openRequest:[NSURLRequest requestWithURL:
+        [NSURL URLWithString:[site stringByAppendingString:@"/editor"]]] background:NO];
+    WAIT(!draft.loading && [draft.title isEqual:@"Ready"]);
+    Edit(draft);
+
+    // A single decision covers edits in both windows. A competing Quit
+    // must not bypass a pending close sheet on a different window.
+    [window performClose:nil];
+    WAIT(Find(window.attachedSheet.contentView, @"Close Window", YES));
+    [second.window makeKeyAndOrderFront:nil];
+    CHECK([NSApp.delegate applicationShouldTerminate:NSApp] == NSTerminateCancel);
+    CHECK(!second.window.attachedSheet);
+    Choose(window, @"Cancel");
+    [second.window makeKeyAndOrderFront:nil];
+    if (!second.window.mainWindow) {
+        [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidBecomeMainNotification
+                                                           object:second.window];
+    }
+    RequestQuit(second.window, NO);
+    CHECK(window.visible && second.window.visible && !window.attachedSheet);
+    CHECK([Evaluate(last, @"document.querySelector('input').value") isEqual:@"x"]);
+    CHECK([Evaluate(draft, @"document.querySelector('input').value") isEqual:@"x"]);
+    // External navigation opens one new tab even when both windows have
+    // unsaved changes. Switching back must reveal the original live form.
+    NSURL *incoming = [NSURL URLWithString:[site stringByAppendingString:@"/incoming"]];
+    [NSApp.delegate application:NSApp openURLs:@[incoming]];
+    CHECK(secondTabs.webViews.count == 3 && second.webView != draft && browser.webView == last);
+    WAIT(!second.webView.loading && [second.webView.URL isEqual:incoming]);
+    [secondTabs closeWebView:second.webView];
+    WAIT(second.webView == draft);
+    CHECK([Evaluate(draft, @"document.querySelector('input').value") isEqual:@"x"]);
+    [secondTabs closeWebView:draft];
+    Choose(second.window, @"Close Tab");
+    WAIT(secondTabs.webViews.count == 1);
     [window performClose:nil];
     Choose(window, @"Close Window");
     WAIT(!window.visible);

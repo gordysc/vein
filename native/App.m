@@ -1,7 +1,9 @@
 #import "Browser.h"
+#import "Contexts.h"
 #import "Links.h"
 #import "Profile.h"
 #import "Session.h"
+#import "Transfers.h"
 
 @interface VeinApp : NSObject <NSApplicationDelegate>
 @property(nonatomic) BOOL finishing;
@@ -27,7 +29,7 @@ static NSMenu *addMenu(NSString *title) {
     NSMenu *app = addMenu(@"Vein");
     [app addItemWithTitle:@"Quit Vein" action:@selector(terminate:) keyEquivalent:@"q"];
 
-    [VeinBrowser openWindowWithPrivateDataStore:nil];
+    [VeinBrowser openRegularWindow];
     [NSApp activate];
 }
 
@@ -39,10 +41,8 @@ static NSMenu *addMenu(NSString *title) {
     [NSRunLoop.mainRunLoop performInModes:@[NSRunLoopCommonModes] block:^{
         @autoreleasepool {
             [VeinSession prepareForQuit];
-            for (NSWindow *window in NSApp.windows) {
-                if (![window.windowController isKindOfClass:VeinBrowser.class]) continue;
-                VeinBrowser *browser = (VeinBrowser *)window.windowController;
-                if (browser.webView) [window close];
+            for (VeinBrowser *browser in VeinBrowser.openBrowsers) {
+                [browser.window close];
             }
         }
         NSTimer *timer = [NSTimer timerWithTimeInterval:grace repeats:NO block:^(NSTimer *timer) {
@@ -53,27 +53,51 @@ static NSMenu *addMenu(NSString *title) {
     return NSTerminateLater;
 }
 
+- (void)replyToQuit:(BOOL)allow {
+    if (allow && [self finishQuit] == NSTerminateLater) return;
+    [NSApp replyToApplicationShouldTerminate:allow];
+}
+
+- (BOOL)canContinueQuit:(NSUInteger)generation {
+    // A sheet belongs to one window. Other windows can acquire edits
+    // or start operations that must finish before the app can quit.
+    if (generation != VeinContexts.editGeneration) return NO;
+    for (VeinBrowser *browser in VeinBrowser.openBrowsers) {
+        if (!browser.allowsClose) return NO;
+    }
+    return YES;
+}
+
+- (NSApplicationTerminateReply)checkDownloads:(NSUInteger)generation {
+    return [VeinTransfers confirmClosing:VeinBrowser.openBrowsers quitting:YES reply:^(BOOL allow) {
+        [self replyToQuit:allow && [self canContinueQuit:generation]];
+    }];
+}
+
 - (NSApplicationTerminateReply)checkQuit:(NSApplication *)sender {
     // Quit bypasses NSWindowDelegate's windowShouldClose:. Honor synchronous
     // vetoes first, then let one feature handle any app-wide confirmation.
     id<VeinFeature> confirmation = nil;
-    for (NSWindow *window in sender.windows) {
-        if (![window.windowController isKindOfClass:VeinBrowser.class]) continue;
-        VeinBrowser *browser = (VeinBrowser *)window.windowController;
-        if (!browser.webView) continue; // Already torn down after Close Window.
+    for (VeinBrowser *browser in VeinBrowser.openBrowsers) {
+        if (!browser.allowsClose) return NSTerminateCancel;
         for (id<VeinFeature> feature in browser.features) {
             if ([feature respondsToSelector:@selector(confirmQuit:)]) {
                 if (!confirmation) confirmation = feature;
-            } else if ([feature respondsToSelector:@selector(windowShouldClose)] && ![feature windowShouldClose]) {
-                return NSTerminateCancel;
             }
         }
     }
-    if (!confirmation) return NSTerminateNow;
-    return [confirmation confirmQuit:^(BOOL allow) {
-        if (allow && [self finishQuit] == NSTerminateLater) return;
-        [NSApp replyToApplicationShouldTerminate:allow];
+    NSUInteger generation = VeinContexts.editGeneration;
+    if (!confirmation) return [self checkDownloads:generation];
+    NSApplicationTerminateReply decision = [confirmation confirmQuit:^(BOOL allow) {
+        // Let the edit sheet detach before presenting another sheet, even
+        // inside AppKit's modal termination loop.
+        [NSRunLoop.mainRunLoop performInModes:@[NSRunLoopCommonModes] block:^{
+            NSApplicationTerminateReply next = allow && [self canContinueQuit:generation]
+                ? [self checkDownloads:generation] : NSTerminateCancel;
+            if (next != NSTerminateLater) [self replyToQuit:next == NSTerminateNow];
+        }];
     }];
+    return decision == NSTerminateNow ? [self checkDownloads:generation] : decision;
 }
 
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {

@@ -1,8 +1,14 @@
 #import "Browser.h"
 #import "Editing.h"
+#import "Transfers.h"
 
 static NSMutableArray<Class<VeinFeature>> *featureClasses;
-static NSMutableSet<VeinBrowser *> *openWindows;
+static NSMutableArray<VeinBrowser *> *openWindows;
+NSNotificationName const VeinOpenBrowsersDidChangeNotification = @"VeinOpenBrowsersDidChange";
+
+static void WindowsChanged(void) {
+    [NSNotificationCenter.defaultCenter postNotificationName:VeinOpenBrowsersDidChangeNotification object:nil];
+}
 
 static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray *views) {
     NSStackView *stack = [NSStackView stackViewWithViews:views];
@@ -21,13 +27,47 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
     WKWebsiteDataStore *_privateDataStore;
 }
 
++ (NSArray<VeinBrowser *> *)openBrowsers {
+    return openWindows.copy ?: @[];
+}
+
++ (NSArray<VeinBrowser *> *)regularWindows {
+    NSMutableArray *regular = [NSMutableArray array];
+    for (VeinBrowser *browser in openWindows) {
+        if (!browser.privateBrowsing) [regular addObject:browser];
+    }
+    return regular.copy;
+}
+
++ (instancetype)openRegularWindow {
+    return [self openWindowWithPrivateDataStore:nil];
+}
+
 + (instancetype)openWindowWithPrivateDataStore:(WKWebsiteDataStore *)store {
     NSParameterAssert(!store.persistent);
     VeinBrowser *browser = [[self alloc] initWithPrivateDataStore:store];
-    if (!openWindows) openWindows = [NSMutableSet set];
-    [openWindows addObject:browser];
     [browser showWindow:nil];
     return browser;
+}
+
+- (void)showWindow:(id)sender {
+    if (!self.webView) return;
+    if (!openWindows) openWindows = [NSMutableArray array];
+    // Explicitly showing an existing browser during session restore can
+    // precede app activation, when there is no main-window notification.
+    if (openWindows.firstObject != self) {
+        [openWindows removeObjectIdenticalTo:self];
+        [openWindows insertObject:self atIndex:0];
+        WindowsChanged();
+    }
+    [super showWindow:sender];
+}
+
+- (void)windowDidBecomeMain:(NSNotification *)notification {
+    if (openWindows.firstObject == self || ![openWindows containsObject:self]) return;
+    [openWindows removeObjectIdenticalTo:self];
+    [openWindows insertObject:self atIndex:0];
+    WindowsChanged();
 }
 
 + (void)registerFeature:(Class<VeinFeature>)feature {
@@ -50,7 +90,10 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
     _privateDataStore = store;
     _privateBrowsing = store != nil;
     window.delegate = self;
-    window.title = @"Vein";
+    // AppKit copies window titles into every browser's Window menu. Keep
+    // private page titles on the tab strip and use a stable switch target.
+    static NSUInteger privateWindowNumber;
+    window.title = store ? [NSString stringWithFormat:@"Private Window %lu", ++privateWindowNumber] : @"Vein";
     window.contentMinSize = NSMakeSize(560, 320);
     window.tabbingMode = NSWindowTabbingModeDisallowed;
     [window center];
@@ -155,7 +198,7 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
     for (id<VeinFeature> feature in _features) {
         if ([feature respondsToSelector:@selector(willHideWebView:)]) [feature willHideWebView:_webView];
     }
-    [_webView removeObserver:self forKeyPath:@"title"];
+    if (!self.privateBrowsing) [_webView removeObserver:self forKeyPath:@"title"];
     [_webView removeFromSuperview];
     _webView = nil;
 }
@@ -166,7 +209,9 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
     _webView = view;
     view.frame = _page.bounds;
     [_page addSubview:view];
-    [view addObserver:self forKeyPath:@"title" options:NSKeyValueObservingOptionInitial context:NULL];
+    if (!self.privateBrowsing) {
+        [view addObserver:self forKeyPath:@"title" options:NSKeyValueObservingOptionInitial context:NULL];
+    }
     for (id<VeinFeature> feature in _features) {
         if ([feature respondsToSelector:@selector(didShowWebView:)]) [feature didShowWebView:view];
     }
@@ -175,11 +220,18 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
 - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
                        change:(NSDictionary *)change context:(void *)context {
     if (object == _webView && [keyPath isEqualToString:@"title"]) {
-        NSString *title = _webView.title.length ? _webView.title : @"Vein";
-        self.window.title = self.privateBrowsing ? [@"Private — " stringByAppendingString:title] : title;
+        self.window.title = _webView.title.length ? _webView.title : @"Vein";
     } else {
         [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
     }
+}
+
+- (BOOL)allowsClose {
+    for (id<VeinFeature> feature in _features) {
+        if (![feature respondsToSelector:@selector(confirmQuit:)] &&
+            [feature respondsToSelector:@selector(windowShouldClose)] && ![feature windowShouldClose]) return NO;
+    }
+    return YES;
 }
 
 - (void)closeWebView:(WKWebView *)view {
@@ -196,10 +248,19 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
     for (id<VeinFeature> feature in _features) {
         if ([feature respondsToSelector:@selector(windowShouldClose)] && ![feature windowShouldClose]) return NO;
     }
-    return YES;
+    return [VeinTransfers confirmClosing:@[self] quitting:NO reply:^(BOOL allow) {
+        // performClose: would ask about the same edits a second time.
+        if (allow && self.allowsClose) [sender close];
+    }] == NSTerminateNow;
 }
 
 - (void)windowWillClose:(NSNotification *)notification {
+    // Drop routing ownership before any feature can reenter the app.
+    __attribute__((objc_precise_lifetime)) VeinBrowser *owner = self;
+    if ([openWindows containsObject:owner]) {
+        [openWindows removeObjectIdenticalTo:owner];
+        WindowsChanged();
+    }
     for (id<VeinFeature> feature in _features) {
         if ([feature respondsToSelector:@selector(windowWillClose)]) [feature windowWillClose];
     }
@@ -207,7 +268,6 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
     for (id<VeinFeature> feature in _features) {
         if ([feature respondsToSelector:@selector(didCloseAllWebViews)]) [feature didCloseAllWebViews];
     }
-    [openWindows removeObject:self];
 }
 
 - (NSURL *)startPage {

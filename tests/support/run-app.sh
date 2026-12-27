@@ -7,8 +7,24 @@ shift 2
 work=$(mktemp -d "$PWD/build/test.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 
-clang -fobjc-arc -dynamiclib -undefined dynamic_lookup -framework AppKit -framework WebKit \
-    -Inative -Itests/support tests/support/TestApp.m "$source_file" -o "$work/test.dylib"
+# The snapshot is immutable for the duration of a suite run. Share only the
+# compiled drivers, never a signed bundle, home or success marker. Standalone
+# invocations (including journeys) build in their own launch directory.
+drivers=${VEIN_TEST_DRIVERS:-$work}
+flags=(-fobjc-arc -Inative -Itests/support)
+if [[ ! -f "$drivers/TestApp.o" ]]; then
+    clang "${flags[@]}" -x objective-c-header tests/support/TestApp.h -o "$drivers/TestApp.pch"
+    clang "${flags[@]}" -include-pch "$drivers/TestApp.pch" -c tests/support/TestApp.m -o "$drivers/TestApp.o"
+fi
+# Encode the full source path as a single filename, even for ../ inputs.
+key=${source_file//%/%25}
+driver="$drivers/${key//\//%2F}.dylib"
+if [[ ! -f "$driver" ]]; then
+    clang "${flags[@]}" -include-pch "$drivers/TestApp.pch" -dynamiclib -undefined dynamic_lookup \
+        -framework AppKit -framework WebKit "$drivers/TestApp.o" "$source_file" -o "$work/new.dylib"
+    mv "$work/new.dylib" "$driver"
+fi
+ln "$driver" "$work/test.dylib"
 
 # cfprefsd can ignore home overrides. Give this copy its own preferences
 # domain, retaining the exact executable and resources from the build.

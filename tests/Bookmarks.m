@@ -1,8 +1,10 @@
 #import "TestApp.h"
+#import "BookmarkCollection.h"
 #import "Bookmarks.h"
 #import "Navigation.h"
 #import "Profile.h"
 #import "Tabs.h"
+#import <sys/stat.h>
 
 #define Check(condition) do { if (!(condition)) { \
     fprintf(stderr, "Bookmark check failed at line %d\n", __LINE__); exit(1); \
@@ -201,6 +203,256 @@ static void CheckEditing(VeinBrowser *browser, VeinBookmarks *feature, NSString 
     Click(browser, @"Done");
 }
 
+static NSPopUpButton *DestinationPicker(VeinBrowser *browser) {
+    NSPopUpButton *picker = Find(Sheet(browser), NSPopUpButton.class, @"Destination folder");
+    Check(picker && picker.selectedItem);
+    return picker;
+}
+
+static void SetTitle(VeinBrowser *browser, NSString *name) {
+    NSTextField *field = Find(Sheet(browser), NSTextField.class, @"Title");
+    Check(field);
+    field.stringValue = name;
+}
+
+static BOOL Shows(NSView *view, NSString *text) {
+    if ([view isKindOfClass:NSTextField.class] && [((NSTextField *)view).stringValue containsString:text]) return YES;
+    for (NSView *child in view.subviews) if (Shows(child, text)) return YES;
+    return NO;
+}
+
+static void Shortcut(VeinBrowser *browser, NSString *text, unsigned short code, NSEventModifierFlags flags) {
+    NSWindow *panel = browser.window.attachedSheet;
+    NSEvent *key = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:flags
+        timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:panel.windowNumber context:nil
+        characters:text charactersIgnoringModifiers:text isARepeat:NO keyCode:code];
+    Check([panel performKeyEquivalent:key]);
+}
+
+static void CheckConcurrentEdits(VeinBrowser *browser) {
+    VeinBrowser *other = [VeinBrowser openWindowWithPrivateDataStore:nil];
+    VeinBookmarks *manager = [other featureOfClass:NSClassFromString(@"VeinBookmarks")];
+    [manager showBookmarks:nil];
+    Search(browser, @"Travel", 1);
+    Search(other, @"Travel", 1);
+    Click(browser, @"Remove");
+    Check(Shows(Sheet(browser), @"4 items"));
+    Click(other, @"Open");
+    Click(other, @"New Folder…");
+    SetTitle(other, @"Added elsewhere");
+    Click(other, @"Save");
+    NSArray *updated = Bookmarks();
+    Click(browser, @"Remove Folder");
+    Check([Bookmarks() isEqual:updated] && Shows(Sheet(browser), @"Bookmarks changed"));
+    Click(browser, @"Cancel");
+
+    Search(browser, @"Added elsewhere", 1);
+    Click(browser, @"Edit…");
+    SetTitle(browser, @"Stale");
+    Click(other, @"Edit…");
+    SetTitle(other, @"New title");
+    Click(other, @"Save");
+    updated = Bookmarks();
+    Click(browser, @"Save");
+    Check([Bookmarks() isEqual:updated] && Shows(Sheet(browser), @"Bookmarks changed"));
+    Click(browser, @"Cancel");
+
+    // Changes to different records should both survive.
+    Search(browser, @"Another page", 1);
+    Click(browser, @"Edit…");
+    SetTitle(browser, @"First window");
+    Search(other, @"Moved page", 1);
+    Click(other, @"Edit…");
+    SetTitle(other, @"Second window");
+    Click(other, @"Save");
+    Click(browser, @"Save");
+    Check([Bookmarks()[4][@"title"] isEqual:@"First window"]);
+    Check([Bookmarks()[1][@"title"] isEqual:@"Second window"]);
+
+    // Even a replacement with identical fields must not inherit selection.
+    Search(browser, @"New title", 1);
+    Search(other, @"New title", 1);
+    NSTableView *table = Find(Sheet(browser), NSTableView.class, @"Bookmarks");
+    Check(table.selectedRow == 0);
+    Click(other, @"Remove");
+    Click(other, @"Remove Folder");
+    Click(other, @"New Folder…");
+    SetTitle(other, @"New title");
+    Click(other, @"Save");
+    Check(table.numberOfRows == 1 && table.selectedRow == -1);
+    Check(![(NSButton *)Find(Sheet(browser), NSButton.class, @"Remove") isEnabled]);
+    Click(other, @"Done");
+    WaitUntil(!Sheet(other));
+    [other.window performClose:nil];
+}
+
+static void CheckInvalidMoves(NSArray *rows) {
+    NSMutableDictionary *ancestor = [rows[2] mutableCopy];
+    NSMutableArray *move = [rows mutableCopy];
+    move[2] = ancestor;
+    for (NSString *parent in @[rows[3][@"id"], rows[2][@"id"], rows[0][@"id"], @"missing"]) {
+        ancestor[@"parent"] = parent;
+        Check(!VeinWriteBookmarks(rows, move, NULL));
+        Check([Bookmarks() isEqual:rows]);
+    }
+    NSMutableArray *deep = [rows mutableCopy];
+    NSString *parent = rows[3][@"id"];
+    for (NSUInteger level = 3; level <= VeinBookmarkMaxDepth + 1; level++) {
+        NSString *key = NSUUID.UUID.UUIDString;
+        [deep addObject:@{@"id": key, @"parent": parent, @"title": @"Level"}];
+        parent = key;
+    }
+    Check(!VeinWriteBookmarks(rows, deep, NULL));
+    Check([Bookmarks() isEqual:rows]);
+}
+
+static void CheckFolders(VeinBrowser *browser, VeinBookmarks *feature, NSString *page) {
+    NSArray *legacy = @[@{@"title": @"Zürich", @"url": page},
+                        @{@"title": @"Second", @"url": [page stringByAppendingString:@"#two"]}];
+    Check([Bookmarks() isEqual:legacy]);
+    [feature showBookmarks:nil];
+    Search(browser, @"", 2);
+    Check([Bookmarks() isEqual:legacy]);
+    Check(Find(Sheet(browser), NSButton.class, @"New Folder…"));
+    Click(browser, @"New Folder…");
+    NSTextField *title = Find(Sheet(browser), NSTextField.class, @"Title");
+    title.stringValue = @"Travel";
+    Click(browser, @"Save");
+    NSArray *saved = Bookmarks();
+    Check(saved.count == 3 && [saved[2][@"title"] isEqual:@"Travel"] && !saved[2][@"url"]);
+    for (NSUInteger i = 0; i < legacy.count; i++) {
+        Check([saved[i][@"parent"] isEqual:@""] && [saved[i][@"id"] length]);
+        Check([saved[i][@"title"] isEqual:legacy[i][@"title"]] && [saved[i][@"url"] isEqual:legacy[i][@"url"]]);
+    }
+    // A duplicate name is legal. The picker and stored identities distinguish them.
+    Click(browser, @"New Folder…");
+    SetTitle(browser, @"Travel");
+    Click(browser, @"Save");
+    NSArray *duplicates = Bookmarks();
+    Check(duplicates.count == 4 && ![duplicates[2][@"id"] isEqual:duplicates[3][@"id"]]);
+    Click(browser, @"New Folder…");
+    NSPopUpButton *picker = DestinationPicker(browser);
+    Check(picker.numberOfItems == 3 && ![[picker itemTitleAtIndex:1] isEqual:[picker itemTitleAtIndex:2]]);
+    Click(browser, @"Cancel");
+    Search(browser, @"Travel", 2);
+    NSTableView *table = Find(Sheet(browser), NSTableView.class, @"Bookmarks");
+    [table selectRowIndexes:[NSIndexSet indexSetWithIndex:1] byExtendingSelection:NO];
+    Click(browser, @"Edit…");
+    SetTitle(browser, @"京都");
+    picker = DestinationPicker(browser);
+    Check(picker.numberOfItems == 2);
+    [picker selectItemAtIndex:1];
+    NSDictionary *env = NSProcessInfo.processInfo.environment;
+    NSString *home = env[@"HOME"];
+    Check([[home stringByResolvingSymlinksInPath] isEqual:[env[@"VEIN_TEST_HOME"] stringByResolvingSymlinksInPath]]);
+    Check([home isEqual:env[@"CFFIXED_USER_HOME"]]);
+    NSString *directory = [home stringByAppendingPathComponent:@"Library/Application Support/Vein"];
+    Check(chmod(directory.fileSystemRepresentation, 0500) == 0);
+    Click(browser, @"Save");
+    Check(chmod(directory.fileSystemRepresentation, 0700) == 0);
+    Check([Bookmarks() isEqual:duplicates] && Shows(Sheet(browser), @"Couldn’t save bookmarks"));
+    Click(browser, @"Save");
+    Check([Bookmarks()[3][@"parent"] isEqual:duplicates[2][@"id"]]);
+    CheckInvalidMoves(Bookmarks());
+    Search(browser, @"Travel", 1);
+    Click(browser, @"Edit…");
+    Check(DestinationPicker(browser).numberOfItems == 1); // Neither itself nor its child.
+    Click(browser, @"Cancel");
+
+    // Move the selected search result entirely with keyboard equivalents.
+    Search(browser, @"#two", 1);
+    Shortcut(browser, @"i", 34, NSEventModifierFlagCommand);
+    for (int i = 0; i < 2; i++) {
+        Shortcut(browser, @"\uf701", 125, NSEventModifierFlagCommand | NSEventModifierFlagOption);
+    }
+    Check([DestinationPicker(browser).selectedItem.representedObject isEqual:duplicates[3][@"id"]]);
+    Shortcut(browser, @"\r", 36, 0);
+    Check([Bookmarks()[1][@"parent"] isEqual:duplicates[3][@"id"]]);
+    Click(browser, @"Edit…");
+    SetTitle(browser, @"Moved page");
+    Click(browser, @"Save");
+    Click(browser, @"Done");
+    WaitUntil(!Sheet(browser));
+    NSString *third = [page stringByAppendingString:@"extra"];
+    [browser.webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:third]]];
+    WaitUntil(!browser.webView.loading && [browser.addressField.stringValue isEqual:third]);
+    [feature bookmarkPage:nil];
+    picker = DestinationPicker(browser);
+    [picker selectItemAtIndex:2];
+    SetTitle(browser, @"Another page");
+    Click(browser, @"Save");
+    WaitUntil(!Sheet(browser));
+    Check([Bookmarks()[4][@"parent"] isEqual:duplicates[3][@"id"]]);
+    Check(Find(browser.trailingControls, NSButton.class, @"Edit Bookmark…"));
+}
+
+static void CheckFolderRelaunch(VeinBrowser *browser, VeinBookmarks *feature, NSString *page) {
+    NSArray *rows = Bookmarks();
+    Check(rows.count == 5 && [rows[0][@"title"] isEqual:@"Zürich"] && [rows[0][@"url"] isEqual:page]);
+    Check([rows[1][@"title"] isEqual:@"Moved page"] && [rows[1][@"parent"] isEqual:rows[3][@"id"]]);
+    Check([rows[3][@"title"] isEqual:@"京都"] && [rows[3][@"parent"] isEqual:rows[2][@"id"]]);
+    Check([rows[4][@"parent"] isEqual:rows[3][@"id"]]);
+    [feature showBookmarks:nil];
+    Search(browser, @"", 2);
+    Search(browser, @"京都", 1);
+    Click(browser, @"Open");
+    NSPopUpButton *location = Find(Sheet(browser), NSPopUpButton.class, @"Current folder");
+    Check([location.selectedItem.representedObject isEqual:rows[3][@"id"]]);
+    Search(browser, @"", 2);
+    for (int i = 0; i < 2; i++) {
+        Shortcut(browser, @"\uf700", 126, NSEventModifierFlagCommand | NSEventModifierFlagOption);
+    }
+    Check([location.selectedItem.representedObject isEqual:@""]);
+    Search(browser, @"Moved page", 1);
+    NSTableView *table = Find(Sheet(browser), NSTableView.class, @"Bookmarks");
+    NSTextField *path = [table viewAtColumn:2 row:0 makeIfNecessary:YES];
+    Check([path.stringValue isEqual:@"Travel › 京都"]);
+    Search(browser, @"#two", 1);
+    Click(browser, @"Open");
+    WaitUntil(!Sheet(browser) && !browser.webView.loading &&
+              [browser.webView.URL.absoluteString isEqual:[page stringByAppendingString:@"#two"]]);
+    // Navigation publishes the committed address on its next main-queue sync.
+    WaitUntil(Find(browser.trailingControls, NSButton.class, @"Edit Bookmark…") != nil);
+    // A transient failed read must not strand Command-D on the stale cache.
+    Class profile = NSClassFromString(@"VeinProfile");
+    Check([profile setObject:@[@"malformed"] forKey:Key error:NULL]);
+    [NSNotificationCenter.defaultCenter postNotificationName:@"VeinBookmarksChanged" object:nil];
+    [feature bookmarkPage:nil];
+    Click(browser, @"Save");
+    Check(Shows(Sheet(browser), @"Couldn’t read bookmarks"));
+    Check([profile setObject:rows forKey:Key error:NULL]);
+    Click(browser, @"Cancel");
+    WaitUntil(!Sheet(browser));
+    [feature bookmarkPage:nil];
+    Check([DestinationPicker(browser).selectedItem.representedObject isEqual:rows[3][@"id"]]);
+    Click(browser, @"Save");
+    WaitUntil(!Sheet(browser));
+    [feature showBookmarks:nil];
+    Search(browser, @"Travel", 1);
+    Click(browser, @"Remove");
+    Check(Shows(Sheet(browser), @"4 items"));
+    Click(browser, @"Cancel");
+    Check([Bookmarks() isEqual:rows]);
+    CheckConcurrentEdits(browser);
+    Search(browser, @"Travel", 1);
+    Click(browser, @"Remove");
+    Check(Shows(Sheet(browser), @"5 items"));
+    Click(browser, @"Remove Folder");
+    Check([Bookmarks() isEqual:@[rows[0]]]);
+    Check(Find(browser.trailingControls, NSButton.class, @"Bookmark This Page…"));
+    // Keep long titles intact while bounding repeated parent text in pickers.
+    NSString *prefix = [@"" stringByPaddingToLength:119 withString:@"a" startingAtIndex:0];
+    NSString *name = [prefix stringByAppendingString:@"🌸 long title"];
+    Click(browser, @"New Folder…");
+    SetTitle(browser, name);
+    Click(browser, @"Save");
+    Check([Bookmarks()[1][@"title"] isEqual:name]);
+    Click(browser, @"New Folder…");
+    Check([[DestinationPicker(browser) itemTitleAtIndex:1] isEqual:[prefix stringByAppendingString:@"…"]]);
+    Click(browser, @"Cancel");
+    Click(browser, @"Done");
+}
+
 void VeinTest(VeinBrowser *browser) {
     VeinBookmarks *feature = [browser featureOfClass:NSClassFromString(@"VeinBookmarks")];
     Check(feature);
@@ -326,6 +578,10 @@ void VeinTest(VeinBrowser *browser) {
         Search(browser, @"", 0);
         Check(!Bookmarks().count);
         Click(browser, @"Done");
+    } else if ([phase isEqual:@"folders"]) {
+        CheckFolders(browser, feature, page);
+    } else if ([phase isEqual:@"nested"]) {
+        CheckFolderRelaunch(browser, feature, page);
     } else {
         Check([phase isEqual:@"deleted"] && !Bookmarks().count);
         CheckEditing(browser, feature, page);

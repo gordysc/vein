@@ -258,7 +258,9 @@ void VeinTest(VeinBrowser *browser) {
     NSString *directory = [home stringByAppendingPathComponent:@"Library/Application Support/Vein"];
     NSString *file = [home stringByAppendingPathComponent:@"download.txt"];
     NSString *bookmarks = @"bookmarks.items.v1";
-    NSArray *bookmark = @[@{@"title": @"Ready", @"url": second}];
+    NSString *savedID = [home stringByAppendingPathComponent:@"bookmark-id"];
+    NSString *identifier = [NSString stringWithContentsOfFile:savedID encoding:NSUTF8StringEncoding error:NULL];
+    NSArray *bookmark = @[@{@"title": @"Ready", @"url": second, @"parent": @"", @"id": identifier ?: @""}];
     NSString *permissions = @"permissions.media";
     NSString *left = @"https://127.0.0.1", *right = @"https://localhost";
     NSDictionary *grant = @{@"camera": @YES};
@@ -291,8 +293,16 @@ void VeinTest(VeinBrowser *browser) {
         [saved bookmarkPage:nil];
         WAIT(Find(browser.window.attachedSheet.contentView, NSButton.class, @"Save") != nil);
         Click(browser.window.attachedSheet, @"Save");
-        WAIT(!browser.window.attachedSheet && [Record(bookmarks) isEqual:bookmark]);
+        WAIT(!browser.window.attachedSheet);
+        NSArray *rows = Record(bookmarks);
+        NSString *key = rows.firstObject[@"id"];
+        CHECK(key.length && [key writeToFile:savedID atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+        CHECK(([rows isEqual:@[@{@"title": @"Ready", @"url": second, @"parent": @"", @"id": key}]]));
         CHECK(Record(@"session.snapshot"));
+        // Quit with the window still open for the restore phase.
+        VeinTestMarkPassed();
+        [NSApp terminate:nil];
+        return;
     } else if ([phase isEqual:@"clear"]) {
         // Exercise deletion in the window recovered by the real startup path.
         WAIT(!view.loading && [view.URL.absoluteString isEqual:second] && [view.title isEqual:@"Ready"]);

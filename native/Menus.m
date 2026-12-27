@@ -123,6 +123,7 @@ static NSMenu *fallbackMenu;
     if (!fallbackMenu) fallbackMenu = NSApp.mainMenu;
 
     NSMenu *file = VeinMenu(browser, @"File");
+    VeinAddMenuItem(file, @"New Window", @"n", Command, self, @selector(newWindow:));
     VeinAddMenuItem(file, @"New Tab", @"t", Command, self, @selector(newTab:));
     VeinAddMenuItem(file, @"Open Location…", @"l", Command, self, @selector(openLocation:));
     [file addItem:NSMenuItem.separatorItem];
@@ -209,10 +210,7 @@ static NSMenu *fallbackMenu;
     [self.tabMenu removeAllItems];
     if (NSApp.mainMenu == MainMenu(self.browser)) {
         // A minimized browser may never receive a became-main notification.
-        for (NSWindow *window in NSApp.windows) {
-            if (window == self.browser.window || !(window.visible || window.miniaturized)) continue;
-            if (![window.windowController isKindOfClass:VeinBrowser.class]) continue;
-            VeinBrowser *browser = (VeinBrowser *)window.windowController;
+        for (VeinBrowser *browser in VeinBrowser.openBrowsers) {
             VeinMenus *menus = [browser featureOfClass:VeinMenus.class];
             if (menus) {
                 [menus activate:nil];
@@ -235,6 +233,7 @@ static NSMenu *fallbackMenu;
     else [self.browser focusAddress];
 }
 
+- (void)newWindow:(id)sender { [VeinBrowser openRegularWindow]; }
 - (void)newTab:(id)sender { [self.tabs openRequest:nil background:NO]; }
 - (void)closeTab:(id)sender {
     NSWindow *key = NSApp.keyWindow;
@@ -291,6 +290,7 @@ static NSMenu *fallbackMenu;
 }
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (item.action == @selector(newWindow:)) return YES;
     if (item.menu == self.tabMenu) {
         WKWebView *view = item.representedObject;
         NSString *name = view.title.length ? view.title : view.URL.host;

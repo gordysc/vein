@@ -196,11 +196,18 @@ void VeinTest(VeinBrowser *browser) {
     [host.window endSheet:prompt.window returnCode:NSAlertSecondButtonReturn];
     Expect(WKPermissionDecisionDeny);
     audio = AVAuthorizationStatusAuthorized;
+    VeinPermissions *other = [browser featureOfClass:api];
+    [other showPermissions:nil];
+    NSPopUpButton *mirror = ControlIn(browser.window.attachedSheet.contentView, NSPopUpButton.class, nil);
+    CHECK(mirror && !mirror.numberOfItems);
     Choose(Request(a, mic, YES), NSAlertFirstButtonReturn, YES);
+    CHECK(mirror.numberOfItems == 1 && [mirror.selectedItem.title containsString:@"Deny microphone"]);
     Request(a, mic, YES); Expect(WKPermissionDecisionDeny);
     Choose(Request(a, camera, YES), NSAlertSecondButtonReturn, NO);
     CHECK(![api decisionsWithError:NULL][first][@"camera"]);
     Choose(Request(a, camera, YES), NSAlertSecondButtonReturn, YES);
+    CHECK(mirror.numberOfItems == 2 && [mirror.selectedItem.title containsString:@"Deny microphone"]);
+    [browser.window endSheet:browser.window.attachedSheet];
     Request(a, camera, YES); Expect(WKPermissionDecisionGrant);
     Request(a, WKMediaCaptureTypeCameraAndMicrophone, YES); Expect(WKPermissionDecisionDeny);
     video = AVAuthorizationStatusDenied;
@@ -284,6 +291,9 @@ void VeinTest(VeinBrowser *browser) {
     NSPopUpButton *list = ControlIn(sheet.contentView, NSPopUpButton.class, nil);
     CHECK(list.numberOfItems == 2 && [list.selectedItem.title containsString:first]);
     CHECK([list.selectedItem.title containsString:@"Allow camera"]);
+    [other showPermissions:nil];
+    mirror = ControlIn(browser.window.attachedSheet.contentView, NSPopUpButton.class, nil);
+    CHECK(mirror.numberOfItems == 2);
     [host.window endSheet:sheet returnCode:NSAlertSecondButtonReturn];
     NSDate *end = [NSDate dateWithTimeIntervalSinceNow:3];
     while (host.window.attachedSheet || [api decisionsWithError:NULL][first].count == 2) {
@@ -291,8 +301,17 @@ void VeinTest(VeinBrowser *browser) {
         [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
     }
     CHECK([api decisionsWithError:NULL][first][@"microphone"]);
+    CHECK(mirror.numberOfItems == 1 && [mirror.lastItem.title containsString:@"microphone"]);
+    NSButton *forgetSelected = ControlIn(browser.window.attachedSheet.contentView, NSButton.class, @"Forget Selected");
+    CHECK(!mirror.selectedItem && forgetSelected && !forgetSelected.enabled);
+    CHECK([api resetOrigins:[NSSet setWithObject:second] error:NULL]);
+    CHECK(!mirror.selectedItem && !forgetSelected.enabled);
+    [mirror selectItemAtIndex:0];
+    CHECK([mirror sendAction:mirror.action to:mirror.target] && forgetSelected.enabled);
     CHECK(Request(a, camera, YES));
     CHECK([api resetOrigins:nil error:NULL] && ![api decisionsWithError:NULL].count);
+    CHECK(!mirror.numberOfItems);
+    [browser.window endSheet:browser.window.attachedSheet];
     Expect(WKPermissionDecisionDeny);
     CHECK(Request(a, camera, YES));
     [permissions willHideWebView:(id)a];

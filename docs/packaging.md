@@ -26,7 +26,10 @@ Tags use `vMAJOR.MINOR.PATCH` with no leading zeros, major 1–9999 and minor
 and patch 0–99. The script checks that the tag resolves to HEAD and rejects
 staged, unstaged and untracked changes. It builds a fresh export of that
 commit, excluding ignored files. The two bundle versions are the tag without
-`v`, and `VeinSourceRevision` records the full commit ID. The app includes
+`v`. The bundle records the full commit ID in `VeinSourceRevision` and
+its Git tree ID in `VeinSourceTree`. Compare a V2 package with the
+[tested tree and release record](release-candidate.md#verify-a-v2-upgrade).
+The app includes
 the Vein icon, `Contents/Resources/LICENSE` and the toolchain notices in
 `Contents/Resources/Blood/`.
 
@@ -85,11 +88,13 @@ xcrun notarytool log "$submission_id" "$private_log_path" --keychain-profile "$V
    Stop unless the matching ZIP reports `OK`.
 2. Expand the verified ZIP in Finder. Drag `Vein.app` to Applications and launch it
    there. If macOS blocks it, stop and report the failure.
-3. To upgrade, quit Vein with Command-Q. Replace the entire app in Applications
+3. To upgrade, quit Vein with Command-Q. Before the first V2 launch,
+   [back up the V1 profile](quick-start.md#keep-a-way-back-to-v1).
+   Replace the entire app in Applications
    with the verified new copy. Keep the same macOS account and leave its
    Library alone.
 4. To uninstall, quit Vein and move the app to the Trash. This leaves user
-   data in place. Builds with the [V1 profile](https://github.com/gordysc/vein/issues/10)
+   data in place. V1 and V2
    keep `profile.plist`, its recovery copy `recovery.plist` and the lock
    file `profile.lock` in `~/Library/Application Support/Vein/`. Keep the
    whole folder together for a reinstall. WebKit manages site data

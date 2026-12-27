@@ -39,6 +39,157 @@ static NSEvent *Mouse(NSWindow *window, NSEventType type, NSPoint point) {
         context:nil eventNumber:1 clickCount:1 pressure:1];
 }
 
+// Hold just outside the clip view. No further mouse motion should be
+// necessary to reach the end, even if several tabs are off screen.
+static void DragToEdge(NSButton *button, BOOL right) {
+    NSWindow *window = button.window;
+    NSView *tab = button.superview;
+    NSView *strip = tab.superview;
+    NSPoint start = [button convertPoint:NSMakePoint(70, 10) toView:nil];
+    CGFloat grab = [tab convertPoint:start fromView:nil].x;
+    NSRect visible = [strip convertRect:strip.visibleRect toView:nil];
+    NSPoint edge = NSMakePoint(right ? NSMaxX(visible) + 4 : NSMinX(visible) - 4, start.y);
+    CHECK(NSPointInRect(start, visible));
+    NSTimeInterval down = NSProcessInfo.processInfo.systemUptime;
+    __block BOOL followed = NO;
+    NSTimer *release = [NSTimer timerWithTimeInterval:0.02 repeats:YES block:^(NSTimer *timer) {
+        if (NSMinX(strip.visibleRect) > NSWidth(tab.bounds) &&
+            NSMaxX(strip.visibleRect) < NSWidth(strip.bounds) - NSWidth(tab.bounds)) {
+            CHECK(fabs([tab convertPoint:edge fromView:nil].x - grab) < 1);
+            followed = YES;
+        }
+        BOOL end = right ? NSMaxX(strip.visibleRect) >= NSMaxX(strip.bounds) :
+                           NSMinX(strip.visibleRect) <= 0;
+        if (!end && NSProcessInfo.processInfo.systemUptime - down < 3) return;
+        [timer invalidate];
+        [NSApp postEvent:Mouse(window, NSEventTypeLeftMouseUp, edge) atStart:YES];
+    }];
+    [NSRunLoop.mainRunLoop addTimer:release forMode:NSEventTrackingRunLoopMode];
+    [NSRunLoop.mainRunLoop addTimer:release forMode:NSDefaultRunLoopMode];
+    [NSApp postEvent:Mouse(window, NSEventTypeLeftMouseDragged, edge) atStart:YES];
+    [button mouseDown:Mouse(window, NSEventTypeLeftMouseDown, start)];
+    [release invalidate];
+    if (right ? NSMaxX(strip.visibleRect) != NSMaxX(strip.bounds) : NSMinX(strip.visibleRect) != 0) {
+        fprintf(stderr, "Tab drag %s after %.3fs: visible %.1f..%.1f of %.1f points\n",
+                right ? "right" : "left", NSProcessInfo.processInfo.systemUptime - down,
+                NSMinX(strip.visibleRect), NSMaxX(strip.visibleRect), NSWidth(strip.bounds));
+        exit(1);
+    }
+    CHECK(followed);
+    CHECK(NSContainsRect(strip.visibleRect, tab.frame));
+}
+
+static void CancelDrag(VeinBrowser *browser, VeinTabs *tabs) {
+    NSWindow *window = browser.window;
+    [browser focusAddress];
+    NSText *editor = browser.addressField.currentEditor;
+    [editor insertText:@"unsent draft"];
+    NSString *draft = [editor.string copy];
+    NSArray *order = tabs.webViews;
+    WKWebView *background = order[3];
+    NSView *tab = [tabs accessoriesForWebView:background].superview;
+    NSButton *button = (NSButton *)tab.subviews.firstObject;
+    NSView *strip = tab.superview;
+    [strip scrollPoint:NSMakePoint(NSWidth(tab.bounds), 0)];
+    NSPoint start = [button convertPoint:NSMakePoint(50, 10) toView:nil];
+    NSPoint left = NSMakePoint(start.x - 2 * NSWidth(tab.bounds), start.y);
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    id token = [center addObserverForName:@"VeinTabsDidChange" object:tabs queue:nil
+                              usingBlock:^(__unused NSNotification *note) {
+        if (tabs.webViews[1] == background) [tabs closeWebViewWithoutConfirmation:order[1]];
+    }];
+    NSEvent *escape = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
+        timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber context:nil
+        characters:@"\e" charactersIgnoringModifiers:@"\e" isARepeat:NO keyCode:53];
+    [NSApp postEvent:Mouse(window, NSEventTypeLeftMouseUp, left) atStart:YES];
+    [NSApp postEvent:escape atStart:YES];
+    [NSApp postEvent:Mouse(window, NSEventTypeLeftMouseDragged, left) atStart:YES];
+    [button mouseDown:Mouse(window, NSEventTypeLeftMouseDown, start)];
+    [center removeObserver:token];
+    NSMutableArray *expected = [order mutableCopy];
+    [expected removeObjectAtIndex:1];
+    CHECK([tabs.webViews isEqual:expected]);
+    CHECK(browser.webView == order.firstObject && window.firstResponder == editor);
+    CHECK([editor.string isEqual:draft]);
+    CHECK(NSMinX(strip.visibleRect) == NSWidth(tab.bounds));
+}
+
+static void DropBackground(VeinBrowser *browser, VeinTabs *tabs) {
+    NSWindow *window = browser.window;
+    NSArray *order = tabs.webViews;
+    WKWebView *background = order[4];
+    NSView *tab = [tabs accessoriesForWebView:background].superview;
+    NSButton *button = (NSButton *)tab.subviews.firstObject;
+    NSView *strip = tab.superview;
+    CGFloat offset = 3 * NSWidth(tab.bounds);
+    [strip scrollPoint:NSMakePoint(offset, 0)];
+    CHECK(browser.webView == order.firstObject && NSMinX(strip.visibleRect) == offset);
+    NSPoint start = [button convertPoint:NSMakePoint(70, 10) toView:nil];
+    NSPoint drop = NSMakePoint(start.x - NSWidth(tab.bounds), start.y);
+    [NSApp postEvent:Mouse(window, NSEventTypeLeftMouseUp, drop) atStart:YES];
+    [NSApp postEvent:Mouse(window, NSEventTypeLeftMouseDragged, drop) atStart:YES];
+    [button mouseDown:Mouse(window, NSEventTypeLeftMouseDown, start)];
+    CHECK(tabs.webViews[3] == background && browser.webView == background);
+    // Revealing the previous selection first would jump to the opposite edge.
+    CHECK(NSMinX(strip.visibleRect) == offset);
+    CHECK(NSPointInRect([tab convertPoint:drop fromView:nil], tab.bounds));
+    [tabs selectWebView:order.firstObject];
+
+    // A close during tracking must never redirect the drop to a neighbor.
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    id token = [center addObserverForName:@"VeinTabsDidChange" object:tabs queue:nil
+                              usingBlock:^(__unused NSNotification *note) {
+        [tabs closeWebViewWithoutConfirmation:background];
+    }];
+    [strip scrollPoint:NSMakePoint(offset, 0)];
+    [NSApp postEvent:Mouse(window, NSEventTypeLeftMouseUp, start) atStart:YES];
+    [NSApp postEvent:Mouse(window, NSEventTypeLeftMouseDragged, start) atStart:YES];
+    [button mouseDown:Mouse(window, NSEventTypeLeftMouseDown, drop)];
+    [center removeObserver:token];
+    NSMutableArray *remaining = [order mutableCopy];
+    [remaining removeObject:background];
+    CHECK([tabs.webViews isEqual:remaining] && browser.webView == order.firstObject);
+}
+
+static void CheckOverflow(VeinBrowser *browser, VeinTabs *tabs) {
+    NSWindow *window = browser.window;
+    [window setContentSize:window.contentMinSize];
+    WKWebView *first = browser.webView;
+    NSStackView *accessories = [tabs accessoriesForWebView:first];
+    NSView *tab = accessories.superview;
+    NSButton *button = (NSButton *)tab.subviews.firstObject;
+    for (int i = 0; i < 6; ++i) [tabs openWithConfiguration:first.configuration background:YES];
+    [window.contentView layoutSubtreeIfNeeded];
+    NSView *strip = tab.superview;
+    CHECK(NSWidth(strip.bounds) > 2 * NSWidth(strip.visibleRect));
+    NSArray *original = tabs.webViews;
+    DragToEdge(button, YES);
+    CHECK(tabs.webViews.lastObject == first);
+
+    // Release over a different slot than the last drag sample, with
+    // the strip still scrolled. Both menu directions must still work.
+    NSPoint start = [button convertPoint:NSMakePoint(70, 10) toView:nil];
+    NSPoint near = NSMakePoint(start.x - NSWidth(tab.bounds), start.y);
+    NSPoint drop = NSMakePoint(start.x - 1.6 * NSWidth(tab.bounds), start.y);
+    [NSApp postEvent:Mouse(window, NSEventTypeLeftMouseUp, drop) atStart:YES];
+    [NSApp postEvent:Mouse(window, NSEventTypeLeftMouseDragged, near) atStart:YES];
+    [button mouseDown:Mouse(window, NSEventTypeLeftMouseDown, start)];
+    CHECK(tabs.webViews[4] == first);
+    [button.menu performActionForItemAtIndex:1];
+    CHECK(tabs.webViews[5] == first);
+    [button.menu performActionForItemAtIndex:0];
+    CHECK(tabs.webViews[4] == first);
+    [button.menu performActionForItemAtIndex:1];
+    [button.menu performActionForItemAtIndex:1];
+    CHECK(tabs.webViews.lastObject == first);
+    DragToEdge(button, NO);
+    CHECK([tabs.webViews isEqual:original]);
+    CHECK(browser.webView == first && [tabs accessoriesForWebView:first] == accessories);
+    CancelDrag(browser, tabs);
+    DropBackground(browser, tabs);
+    for (WKWebView *view in original) if (view != first) [tabs closeWebViewWithoutConfirmation:view];
+}
+
 static void CheckDrag(VeinBrowser *browser, VeinTabs *tabs) {
     WKWebView *first = browser.webView;
     WKWebView *popup = [tabs openWithConfiguration:first.configuration background:YES];
@@ -108,6 +259,7 @@ void VeinTest(VeinBrowser *browser) {
     CHECK(browser.webView == first && tabs.webViews.count == 1);
     if (policy) imp_removeBlock(method_setImplementation(policy, original));
     CheckDrag(browser, tabs);
+    CheckOverflow(browser, tabs);
 
     // Do not keep the background view alive on behalf of the tab strip.
     probe.pending = [NSMutableSet setWithObject:[NSValue valueWithNonretainedObject:first]];

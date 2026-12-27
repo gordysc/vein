@@ -5,7 +5,16 @@ NS_ASSUME_NONNULL_BEGIN
 
 @protocol VeinFeature;
 
+// Posted on the main thread after the live window list or its order changes.
+extern NSNotificationName const VeinOpenBrowsersDidChangeNotification;
+
 @interface VeinBrowser : NSWindowController
++ (instancetype)openRegularWindow;
+// Main-thread snapshots in most-recently-active order. Includes minimized
+// windows, excludes browsers still initializing or already tearing down.
++ (NSArray<VeinBrowser *> *)openBrowsers;
++ (NSArray<VeinBrowser *> *)regularWindows;
+
 // Main thread. Pass nil for a normal window. VeinPrivate supplies the shared
 // ephemeral store for private windows before any features are constructed.
 + (instancetype)openWindowWithPrivateDataStore:(nullable WKWebsiteDataStore *)store;
@@ -21,6 +30,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 + (void)registerFeature:(Class<VeinFeature>)feature;
 - (void)focusAddress;
+// Recheck synchronous vetoes after a sheet, without repeating form prompts.
+- (BOOL)allowsClose;
 // Explicit browser commands only, never page requests or redirects.
 - (void)prepareForNavigationCommand;
 - (nullable id)featureOfClass:(Class)featureClass;
@@ -53,6 +64,9 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)windowWillClose;
 // After the window has detached and stopped every web view.
 - (void)didCloseAllWebViews;
+// Pure lookup. Never load a tab or post notifications here. Announce
+// independent changes separately with VeinTabsDidChangeNotification.
+- (nullable NSURL *)deferredURLForWebView:(WKWebView *)view;
 @end
 
 // Use inside @implementation. Registration order is unspecified.
