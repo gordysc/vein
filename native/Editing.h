@@ -1,6 +1,6 @@
 #import <WebKit/WebKit.h>
 
-@interface VeinAddressField : NSTextField
+@interface VeinTextField : NSTextField
 @end
 
 // Each tab participates directly in AppKit's first-responder chain.

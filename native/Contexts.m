@@ -1,4 +1,5 @@
 #import "Contexts.h"
+#import "Editing.h"
 #import "Tabs.h"
 #import "Trust.h"
 
@@ -268,7 +269,7 @@ VEIN_FEATURE(VeinContexts)
 
 - (void)webView:(WKWebView *)view runJavaScriptAlertPanelWithMessage:(NSString *)message
     initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(void))completion {
-    [self dialogIn:view frame:frame message:message canCancel:NO input:nil completion:^(BOOL ok) {
+    [self dialogIn:view frame:frame message:message canCancel:NO input:nil completion:^(__unused BOOL ok) {
         completion();
     }];
 }
@@ -281,7 +282,7 @@ VEIN_FEATURE(VeinContexts)
 - (void)webView:(WKWebView *)view runJavaScriptTextInputPanelWithPrompt:(NSString *)prompt
     defaultText:(NSString *)text initiatedByFrame:(WKFrameInfo *)frame
     completionHandler:(void (^)(NSString *))completion {
-    NSTextField *input = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 280, 24)];
+    NSTextField *input = [[VeinTextField alloc] initWithFrame:NSMakeRect(0, 0, 280, 24)];
     input.stringValue = text ?: @"";
     [self dialogIn:view frame:frame message:prompt canCancel:YES input:input completion:^(BOOL ok) {
         completion(ok ? input.stringValue : nil);

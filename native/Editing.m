@@ -6,7 +6,7 @@ typedef NS_ENUM(uint8_t, ContextItem) {
 };
 extern ContextItem vein_context_item(const char *identifier, size_t length);
 
-@implementation VeinAddressField
+@implementation VeinTextField
 
 // The shared field editor delegates to the control it is editing. Keep
 // AppKit's clipboard commands but leave search to explicit submission.

@@ -67,7 +67,7 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
     [home.heightAnchor constraintEqualToConstant:30].active = YES;
     _leadingControls = stack(NSUserInterfaceLayoutOrientationHorizontal, @[home]);
     _trailingControls = stack(NSUserInterfaceLayoutOrientationHorizontal, @[]);
-    _addressField = [VeinAddressField textFieldWithString:@""];
+    _addressField = [VeinTextField textFieldWithString:@""];
     _addressField.delegate = self;
     _addressField.placeholderString = @"Enter an address";
     _addressField.bezelStyle = NSTextFieldRoundedBezel;

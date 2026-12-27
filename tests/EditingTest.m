@@ -80,6 +80,18 @@ static void ContextMenu(WKWebView *view, CGFloat y, void (^check)(NSMenu *)) {
     [center removeObserver:observer];
 }
 
+static void CheckFieldMenu(NSTextView *editor) {
+    CHECK([editor isKindOfClass:NSTextView.class] && editor.selectedRange.length);
+    NSMenu *menu = [editor menuForEvent:RightClick(editor, NSMakePoint(4, 4))];
+    NSMutableSet *actions = [NSMutableSet set];
+    for (NSMenuItem *item in menu.itemArray) {
+        CHECK(item.action);
+        [actions addObject:NSStringFromSelector(item.action)];
+    }
+    [actions removeObject:@"pasteAsPlainText:"];
+    CHECK([actions isEqual:[NSSet setWithArray:(@[@"cut:", @"copy:", @"paste:"])]]);
+}
+
 static void CheckAddress(VeinBrowser *browser, NSPasteboard *board, NSURL *url) {
     NSWindow *window = browser.window;
     [browser focusAddress];
@@ -93,15 +105,7 @@ static void CheckAddress(VeinBrowser *browser, NSPasteboard *board, NSURL *url) 
     CHECK([editor validateMenuItem:Edit(@selector(cut:))]);
     CHECK([editor validateMenuItem:Edit(@selector(copy:))]);
 
-    NSMenu *menu = [editor menuForEvent:RightClick(editor, NSMakePoint(4, 4))];
-    NSMutableSet *actions = [NSMutableSet set];
-    for (NSMenuItem *item in menu.itemArray) {
-        CHECK(item.action);
-        [actions addObject:NSStringFromSelector(item.action)];
-    }
-    [actions removeObject:@"pasteAsPlainText:"];
-    CHECK([actions isEqual:[NSSet setWithArray:(@[@"cut:", @"copy:", @"paste:"])]]);
-
+    CheckFieldMenu(editor);
     CHECK([editor readSelectionFromPasteboard:board]);
     CHECK([editor.string isEqual:@"café 東京 🦊"]);
     Perform(window, @selector(undo:));
@@ -184,9 +188,6 @@ void VeinTest(VeinBrowser *browser) {
     CHECK(![view validateUserInterfaceItem:Edit(@selector(redo:))]);
 
     CheckAddress(browser, board, url);
-    method_setImplementation(general, original);
-    imp_removeBlock(disposable);
-    [board releaseGlobally];
 
     CHECK([window makeFirstResponder:view]);
     Perform(window, @selector(undo:));
@@ -224,5 +225,24 @@ void VeinTest(VeinBrowser *browser) {
     CHECK([other.URL.absoluteString isEqual:[origin stringByAppendingString:@"/docs/second#section"]]);
     CHECK([view.URL isEqual:url]);
     CHECK(other.undoManager != view.undoManager && !other.undoManager.canUndo);
+    [other evaluateJavaScript:@"prompt('Sample', 'text')" completionHandler:nil];
+    WAIT([window.attachedSheet.firstResponder isKindOfClass:NSTextView.class]);
+    NSTextView *prompt = (NSTextView *)window.attachedSheet.firstResponder;
+    [prompt selectAll:nil];
+    CheckFieldMenu(prompt);
+    [window endSheet:window.attachedSheet returnCode:NSAlertSecondButtonReturn];
+    WAIT(!window.attachedSheet);
+
+    NSMenu *edit = [NSApp.mainMenu itemWithTitle:@"Edit"].submenu;
+    [edit performActionForItemAtIndex:[edit indexOfItemWithTitle:@"Find…"]];
+    NSTextView *query = (NSTextView *)window.firstResponder;
+    CHECK([query isKindOfClass:NSTextView.class]);
+    [query insertText:@"text" replacementRange:query.selectedRange];
+    [query selectAll:nil];
+    CheckFieldMenu(query);
+
+    method_setImplementation(general, original);
+    imp_removeBlock(disposable);
+    [board releaseGlobally];
     VeinTestPass(browser);
 }
