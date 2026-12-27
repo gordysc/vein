@@ -46,6 +46,7 @@ static NSButton *Button(NSView *view, NSString *title) {
 }
 
 static BOOL failedLoad;
+static BOOL closeDuringPolicy;
 
 // Emulate #23 without requiring it in this branch. The test feature can
 // claim the initial page before or after VeinSession in registration order.
@@ -58,6 +59,14 @@ VEIN_FEATURE(SessionFixture)
 - (instancetype)initWithBrowser:(VeinBrowser *)browser {
     if ((self = [super init])) _browser = browser;
     return self;
+}
+// Intercept a history action while Trust still owns its policy decision.
+- (BOOL)webView:(WKWebView *)view handleModifiedClick:(WKNavigationAction *)action {
+    if (!closeDuringPolicy || action.navigationType != WKNavigationTypeBackForward) return NO;
+    closeDuringPolicy = NO;
+    VeinTabs *tabs = [_browser featureOfClass:NSClassFromString(@"VeinTabs")];
+    [tabs closeWebViewWithoutConfirmation:view];
+    return YES;
 }
 - (BOOL)hasPendingExternalURLs {
     return [NSProcessInfo.processInfo.environment[@"SESSION_PHASE"] hasPrefix:@"cold"];
@@ -120,6 +129,19 @@ static void CheckNavigations(VeinBrowser *browser, VeinTabs *tabs, VeinSession *
     WKWebView *view = browser.webView;
     WAIT(!view.loading && [browser isStartPage:view.URL]);
     CheckPendingBack(browser, tabs, session);
+    WKWebView *early = [tabs openRequest:Request(@"/previous") background:NO];
+    WAIT(Loaded(early, @"/previous"));
+    [early loadRequest:Request(@"/visible")];
+    WAIT(Loaded(early, @"/visible"));
+    closeDuringPolicy = YES;
+    [early goBack];
+    WAIT(!closeDuringPolicy);
+    [session reopenClosedTab:nil];
+    CHECK(Saved(@"/visible"));
+    WAIT(Loaded(browser.webView, @"/visible"));
+    [tabs closeWebViewWithoutConfirmation:browser.webView];
+    CHECK([session clearRecoveryData:NULL]);
+
     [view loadRequest:Request(@"/302")];
     WAIT(Loaded(view, @"/result302"));
     CHECK(Saved(@"/result302"));
@@ -150,6 +172,12 @@ static void CheckNavigations(VeinBrowser *browser, VeinTabs *tabs, VeinSession *
     [view loadRequest:Request(@"/spa")];
     WAIT(Loaded(view, @"/spa"));
     [view evaluateJavaScript:@"history.pushState({}, '', '/article')" completionHandler:nil];
+    WAIT(Saved(@"/article"));
+    [view evaluateJavaScript:@"history.back()" completionHandler:nil];
+    WAIT([view.URL.path isEqual:@"/spa"]);
+    WAIT(Saved(@"/spa"));
+    [view evaluateJavaScript:@"history.forward()" completionHandler:nil];
+    WAIT([view.URL.path isEqual:@"/article"]);
     WAIT(Saved(@"/article"));
     [view evaluateJavaScript:@"history.replaceState({}, '', '/' + 'a'.repeat(8200))" completionHandler:nil];
     WAIT(!Snapshot());

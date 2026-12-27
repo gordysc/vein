@@ -63,6 +63,7 @@ static NSDictionary *ReadSnapshot(void) {
     NSMutableArray<NSString *> *_closed;
     NSMapTable<WKWebView *, NSString *> *_allowed;
     NSMapTable<WKWebView *, WKNavigation *> *_pending;
+    NSMapTable<WKWebView *, WKNavigation *> *_committedLoads;
     NSMapTable<WKNavigation *, NSString *> *_provisional;
     NSMapTable<WKWebView *, NSString *> *_committed;
     NSDictionary *_interrupted;
@@ -92,6 +93,7 @@ VEIN_FEATURE(VeinSession)
         _closed = [NSMutableArray array];
         _allowed = [NSMapTable weakToStrongObjectsMapTable];
         _pending = [NSMapTable weakToWeakObjectsMapTable];
+        _committedLoads = [NSMapTable weakToWeakObjectsMapTable];
         _provisional = [NSMapTable weakToStrongObjectsMapTable];
         _committed = [NSMapTable weakToStrongObjectsMapTable];
         VeinAddMenuItem(VeinMenu(browser, @"History"), @"Reopen Closed Tab", @"T",
@@ -120,6 +122,7 @@ VEIN_FEATURE(VeinSession)
 - (void)clearRecords:(NSNotification *)note {
     [_allowed removeAllObjects];
     [_pending removeAllObjects];
+    [_committedLoads removeAllObjects];
     [_provisional removeAllObjects];
     [_committed removeAllObjects];
     [_closed removeAllObjects];
@@ -153,10 +156,13 @@ VEIN_FEATURE(VeinSession)
 
 // WebKit does not send a commit for pushState, replaceState or fragments.
 // Only a previously eligible document may update its recorded address.
-// A committed document can still be loading images or frames.
 - (void)refreshDestination:(WKWebView *)view {
     NSString *previous = [_committed objectForKey:view];
     if (!previous || [_pending objectForKey:view]) return;
+    // Back can change both URLs while policy is still pending, before
+    // didStartProvisionalNavigation. During loading, only follow history
+    // changes on a document that has committed and is fetching resources.
+    if (view.loading && ![_committedLoads objectForKey:view]) return;
     NSURL *url = view.backForwardList.currentItem.URL;
     if (![url isEqual:view.URL] || [previous isEqual:url.absoluteString]) return;
     // Keep GET eligibility across a temporarily unsavable history item.
@@ -183,6 +189,7 @@ VEIN_FEATURE(VeinSession)
     }
     [_committed removeObjectForKey:view];
     [_pending removeObjectForKey:view];
+    [_committedLoads removeObjectForKey:view];
     [_allowed removeObjectForKey:view];
 }
 
@@ -203,6 +210,7 @@ VEIN_FEATURE(VeinSession)
 }
 
 - (void)webView:(WKWebView *)view didStartProvisionalNavigation:(WKNavigation *)navigation {
+    [_committedLoads removeObjectForKey:view];
     [_pending setObject:navigation forKey:view];
     NSString *text = [_allowed objectForKey:view];
     if (navigation && text) [_provisional setObject:text forKey:navigation];
@@ -234,6 +242,7 @@ VEIN_FEATURE(VeinSession)
     NSString *text = [_provisional objectForKey:navigation];
     [_provisional removeObjectForKey:navigation];
     if (text.length && view.configuration.websiteDataStore.isPersistent && [text isEqual:view.URL.absoluteString]) {
+        [_committedLoads setObject:navigation forKey:view];
         [_committed setObject:text forKey:view];
     } else {
         [_committed removeObjectForKey:view];
@@ -243,6 +252,12 @@ VEIN_FEATURE(VeinSession)
 
 - (void)webView:(WKWebView *)view didFinishNavigation:(WKNavigation *)navigation {
     [self refreshDestination:view];
+    if ([_committedLoads objectForKey:view] == navigation) [_committedLoads removeObjectForKey:view];
+}
+
+- (void)webView:(WKWebView *)view didFailNavigation:(WKNavigation *)navigation
+       withError:(NSError *)error {
+    if ([_committedLoads objectForKey:view] == navigation) [_committedLoads removeObjectForKey:view];
 }
 
 - (void)tabsChanged:(NSNotification *)note {
