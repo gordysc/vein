@@ -26,6 +26,10 @@ See the [contribution guide](CONTRIBUTING.md) for project rules.
 
 ## Build and run
 
+Run `make` or `make help` to see the command menu. Use `make app/help`,
+`make test/help` or `make package/help` for one group. The menu reads the
+`##` descriptions in the [Makefile](Makefile).
+
 Use an Apple silicon Mac running macOS 15 or later. Install Xcode with the
 macOS SDK and make sure `blood`, `clang` and `make` are on your PATH. The
 project pins Blood 0.0.25. The build was tested on macOS 27.3 with Blood
@@ -36,24 +40,33 @@ in an isolated local VM. The test fixtures need Python 3. Run these
 commands in order from the root of a clean checkout in the VM.
 
 ```sh
-make build
-make run
-make test
+make app/build
+make app/run
+make test/all
 ```
 
-`make build` creates `build/Vein.app` and signs it locally with an ad hoc
-signature. It uses the system AppKit and WebKit frameworks and needs no
-developer account or external packages.
+`make app/build` (alias `make build`) creates `build/Vein.app` and signs it
+locally with an ad hoc signature. It uses the system AppKit and WebKit
+frameworks and needs no developer account or external packages.
 
-`make run` builds and runs `build/Vein.app/Contents/MacOS/Vein` in the
-terminal. Vein opens a window on its offline start page. Press Command-L
-to focus the address bar. Close the last window to quit.
+`make app/run` (alias `make run`) builds and runs Vein in the terminal.
+Vein opens a window on its offline start page. Press Command-L to focus
+the address bar. Close the last window to quit.
 
-`make test` builds the app, runs the Blood tests and checks the app bundle
-and browser features. A failed assertion or script stops the command with
-a nonzero exit status. Before you merge, follow the
+`make test/all` (alias `make test`) builds the app, runs the Blood tests
+and checks the app bundle and browser features. A failed assertion or
+script stops the command with a nonzero exit status. Before you merge, follow the
 [local test instructions](docs/ci.md#before-merging) for the proposed
 merge tree.
+
+Use `make test/blood` for just the Blood tests or `make test/profile` for a
+single integration suite. Each `tests/*.sh` script gets a `test/<suite>`
+command automatically. Run [browsing journeys](docs/journeys.md) separately
+with `make test/journeys`.
+
+On a physical Mac, test commands use the separately installed
+`~/.local/bin/vein-vm` launcher and stop if it is unavailable. Inside a
+macOS VM they run directly. The app commands always use the current desktop.
 
 Build output stays in the ignored `build/` directory. Blood caches compiler
 data under `$XDG_CACHE_HOME/blood`, which defaults to `~/.cache/blood`.
