@@ -1,4 +1,5 @@
 #import "TestApp.h"
+#import "Profile.h"
 #import "Tabs.h"
 
 @protocol PrivateWindows
@@ -50,6 +51,13 @@ static void CheckPages(VeinBrowser *browser, VeinTabs *tabs, NSArray<NSString *>
         CHECK(deadline.timeIntervalSinceNow > 0);
         [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
     }
+    // Check the live session both before and after an external URL opens
+    // a replacement normal window while a private one remains open.
+    NSDictionary *snapshot = [VeinProfile objectForKey:@"session.snapshot" error:NULL];
+    CHECK([snapshot[@"tabs"] count] == paths.count);
+    CHECK([snapshot[@"selected"] isEqual:@(paths.count - 1)]);
+    CHECK([[snapshot[@"tabs"] lastObject] isEqual:Link(paths.lastObject).absoluteString]);
+    CHECK([snapshot[@"clean"] isEqual:@NO]);
 }
 
 void VeinTest(VeinBrowser *browser) {

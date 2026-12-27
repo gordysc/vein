@@ -421,7 +421,17 @@ void VeinTest(VeinBrowser *browser) {
         WAIT(!browser.webView.loading && [browser isStartPage:browser.webView.URL]);
         [browser.webView loadRequest:Request(@"/one")];
         WAIT(Loaded(browser.webView, @"/one"));
-        CHECK(Snapshot());
+        VeinBrowser *other = [VeinBrowser new];
+        [other showWindow:nil];
+        WAIT(!other.webView.loading && [other isStartPage:other.webView.URL]);
+        [other.webView loadRequest:Request(@"/other")];
+        WAIT(Loaded(other.webView, @"/other"));
+        CHECK(Saved(@"/one") && !Saved(@"/other"));
+        [browser.window performClose:nil];
+        WAIT(!browser.window.visible);
+        CHECK(Saved(@"/other") && !Saved(@"/one"));
+        VeinTestPass(other);
+        return;
     } else {
         CHECK([phase isEqual:@"fresh"]);
         WAIT([browser isStartPage:browser.webView.URL] && !browser.webView.loading);

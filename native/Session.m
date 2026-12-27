@@ -16,6 +16,11 @@ static NSNotificationName const RecoveryCleared = @"VeinRecoveryCleared";
 static NSString *const PreferenceKey = @"session.restoreOnStartup";
 static NSString *const SnapshotKey = @"session.snapshot";
 
+// Main thread. Only the first normal window reads the previous run. An
+// empty table means normal windows closed while the app remained alive.
+static NSHashTable<VeinSession *> *normalSessions;
+static __weak VeinSession *snapshotOwner;
+
 static BOOL IsBoolean(id value) {
     return [value isKindOfClass:NSNumber.class] &&
            CFGetTypeID((__bridge CFTypeRef)value) == CFBooleanGetTypeID();
@@ -279,24 +284,23 @@ VEIN_FEATURE(VeinSession)
 }
 
 - (void)didShowWebView:(WKWebView *)view {
-    if (!view.configuration.websiteDataStore.isPersistent) return;
-    // The profile has one snapshot. Claim it for the first normal window
-    // before external URL handling can defer startup to the next run loop.
-    static BOOL claimedStartup;
-    if (_started) {
-        [self save];
-    } else if (!claimedStartup) {
-        claimedStartup = YES;
+    if (_finished || !view.configuration.websiteDataStore.isPersistent) return;
+    if (!normalSessions) {
+        normalSessions = [NSHashTable weakObjectsHashTable];
         _startupWindow = YES;
         // An external URL may have claimed the initial load before us.
         dispatch_async(dispatch_get_main_queue(), ^{
             if (!self->_started && !self->_finished) [self startInBackground:YES];
         });
     }
+    [normalSessions addObject:self];
+    if (!snapshotOwner) snapshotOwner = self;
+    if (!_startupWindow) _started = YES;
+    [self save];
 }
 
 - (void)save {
-    if (!_started || _finished || _restoring || _interrupted) return;
+    if (snapshotOwner != self || !_started || _finished || _restoring || _interrupted) return;
     NSMutableArray *tabs = [NSMutableArray array];
     NSUInteger selected = 0;
     for (WKWebView *view in self.tabs.webViews) {
@@ -319,9 +323,18 @@ VEIN_FEATURE(VeinSession)
     _snapshotSynced = [VeinProfile setObject:record forKey:SnapshotKey error:NULL];
 }
 
-- (void)windowWillClose {
+- (void)finishForQuit:(BOOL)quitting {
     if (_finished) return;
     _finished = YES;
+    [normalSessions removeObject:self];
+    if (snapshotOwner != self) return;
+    VeinSession *next = quitting ? nil : normalSessions.anyObject;
+    snapshotOwner = next;
+    if (next) {
+        next->_snapshotSynced = NO;
+        [next save];
+        return;
+    }
     if (!_started || _interrupted) return;
     // The tab feature may have torn down the strip by this point.
     NSMutableDictionary *record = nil;
@@ -332,8 +345,12 @@ VEIN_FEATURE(VeinSession)
     [VeinProfile setObject:record forKey:SnapshotKey error:NULL];
 }
 
+- (void)windowWillClose {
+    [self finishForQuit:NO];
+}
+
 - (void)terminating:(NSNotification *)note {
-    [self windowWillClose];
+    [self finishForQuit:YES];
 }
 
 - (BOOL)openInitialPage {
