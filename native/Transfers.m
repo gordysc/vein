@@ -63,6 +63,7 @@ static void DiscardStaging(NSURL *directory) {
 @property(nonatomic) NSURL *stagingDirectory;
 @property(nonatomic) NSURL *incomingDirectory;
 @property(nonatomic) BOOL received;
+@property(atomic) BOOL copyCancelled;
 @property(nonatomic) NSButton *saveAs;
 @property(nonatomic) VeinTransferState state;
 @property(nonatomic) NSStackView *row;
@@ -286,6 +287,13 @@ VEIN_FEATURE(VeinTransfers)
 }
 @end
 
+static int CopyProgress(int what, int stage, copyfile_state_t state, const char *source,
+                        const char *target, void *context) {
+    VeinTransfer *item = (__bridge VeinTransfer *)context;
+    // CONTINUE on a write error would ask copyfile to retry it indefinitely.
+    return stage == COPYFILE_ERR || item.copyCancelled ? COPYFILE_QUIT : COPYFILE_CONTINUE;
+}
+
 @implementation VeinTransfer
 
 - (instancetype)initWithOwner:(VeinTransfers *)owner view:(WKWebView *)view download:(WKDownload *)download {
@@ -375,6 +383,7 @@ VEIN_FEATURE(VeinTransfers)
 - (void)cancel {
     if (self.state != VeinDownloading) return;
     WKDownload *download = self.download;
+    self.copyCancelled = YES;
     [self end:VeinCancelled reason:@"Cancelled"];
     if (!self.received) [download cancel:nil];
 }
@@ -552,7 +561,12 @@ VEIN_FEATURE(VeinTransfers)
     self.incomingDirectory = directory;
     self.title.stringValue = @"Saving…";
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        BOOL copied = fcopyfile(source, target, NULL, COPYFILE_DATA | COPYFILE_XATTR) == 0;
+        copyfile_state_t state = copyfile_state_alloc();
+        BOOL copied = state && !self.copyCancelled &&
+            copyfile_state_set(state, COPYFILE_STATE_STATUS_CTX, (__bridge void *)self) == 0 &&
+            copyfile_state_set(state, COPYFILE_STATE_STATUS_CB, CopyProgress) == 0 &&
+            fcopyfile(source, target, state, COPYFILE_DATA | COPYFILE_XATTR | COPYFILE_STAT) == 0;
+        if (state) copyfile_state_free(state);
         close(source);
         if (close(target) != 0) copied = NO;
         dispatch_async(dispatch_get_main_queue(), ^{

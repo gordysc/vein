@@ -2,6 +2,7 @@
 #import "Tabs.h"
 #import "Transfers.h"
 #import <objc/runtime.h>
+#import <sys/stat.h>
 
 #define Check(condition) do { if (!(condition)) { fprintf(stderr, "Transfers failed at line %d\n", __LINE__); exit(1); } } while (0)
 
@@ -202,7 +203,12 @@ void VeinTest(VeinBrowser *browser) {
     method_setImplementation(publish, imp_implementationWithBlock(^int(id self, BOOL replace) {
         attempts++;
         if (attempts == 2) return EBUSY;
-        if (attempts == 3) return EXDEV;
+        if (attempts == 3) {
+            NSURL *staged = [[self valueForKey:@"stagingDirectory"] URLByAppendingPathComponent:@"payload"];
+            // A distinctive non-executable mode makes metadata loss visible.
+            Check(chmod(staged.fileSystemRepresentation, 0640) == 0);
+            return EXDEV;
+        }
         return ((int (*)(id, SEL, BOOL))publishNormally)(self, @selector(movePayloadReplacing:), replace);
     }));
     choose = ^(NSString *name, void (^done)(NSURL *)) {
@@ -223,6 +229,8 @@ void VeinTest(VeinBrowser *browser) {
     [[items.lastObject valueForKey:@"saveAs"] performClick:nil];
     Await([[items.lastObject valueForKeyPath:@"title.stringValue"] containsString:@"Completed"]);
     Check(attempts == 4 && saves == 9);
+    struct stat saved;
+    Check(stat(other.fileSystemRepresentation, &saved) == 0 && (saved.st_mode & 0777) == 0640);
     Check([other getResourceValue:&quarantine forKey:NSURLQuarantinePropertiesKey error:nil] && quarantine.count);
     Check([NSFileManager.defaultManager contentsOfDirectoryAtPath:elsewhere.path error:nil].count == 1);
     Check([[NSData dataWithContentsOfURL:report] isEqual:old]);
