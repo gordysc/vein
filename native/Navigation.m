@@ -319,6 +319,9 @@ VEIN_FEATURE(VeinNavigation)
 
 - (void)transferWebView:(WKWebView *)view toFeature:(VeinNavigation *)destination {
     VeinMoveRecord(self.addresses, destination.addresses, view);
+    // didShow refreshes immediately. Also honor a queued history update
+    // that needs to run after WebKit advances its cursor.
+    if (self.syncPending) [destination scheduleSync];
 }
 
 - (void)webView:(WKWebView *)view willDecideNavigationAction:(WKNavigationAction *)action {

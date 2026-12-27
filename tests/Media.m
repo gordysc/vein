@@ -129,7 +129,6 @@ void VeinTest(VeinBrowser *browser) {
         return evaluate(view, @"sound.muted && !sound.paused") && [speaker.accessibilityLabel isEqual:@"Unmute Tab"];
     });
     check(browser.webView == other, @"mute without selecting");
-    stage = "move muted tab";
     VeinBrowser *destination = [VeinBrowser openRegularWindow];
     check([tabs moveWebView:view toBrowser:destination], @"move background player");
     check(speaker.window == destination.window && destination.webView == view &&
@@ -276,7 +275,6 @@ void VeinTest(VeinBrowser *browser) {
     restored(view, browser);
     check(browser.webView == other && !view.window, @"restore surviving tab");
     until(@"stop audio on close", ^BOOL{ return evaluate(view, @"sound.paused"); });
-    stage = "close window during full-screen exit";
     // Retain only the view while WebKit completes a delayed exit. Its
     // script message handler no longer keeps the window features alive.
     __weak id observer;

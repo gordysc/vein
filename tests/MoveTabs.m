@@ -60,7 +60,7 @@ static NSMenu *Destinations(NSMenu *menu) {
     return list;
 }
 
-static NSString *Marker(NSString *name) {
+static NSString *MoveMarkerPath(NSString *name) {
     NSString *home = NSProcessInfo.processInfo.environment[@"VEIN_TEST_HOME"];
     return [home stringByAppendingPathComponent:name];
 }
@@ -84,7 +84,7 @@ static void CheckRetry(VeinBrowser *browser) {
     NSButton *retry = Control(failed.superview, @"Retry");
     CHECK(target && target != browser && failed.hidden && retry.window == target.window);
     CHECK(!Control(browser.window.contentView, @"VeinFailure"));
-    CHECK([NSFileManager.defaultManager createFileAtPath:Marker(@"retry") contents:nil attributes:nil]);
+    CHECK([NSFileManager.defaultManager createFileAtPath:MoveMarkerPath(@"retry") contents:nil attributes:nil]);
     [retry performClick:nil];
     WAIT(!failed.loading && !failed.hidden && [failed.title isEqual:@"/retry"]);
     [target.window close];
@@ -162,7 +162,7 @@ static void CheckBackground(VeinBrowser *source, VeinBrowser *target) {
     // A popup and its opener can share the same script message controller.
     WKWebView *background = [tabs openWithConfiguration:first.configuration background:YES];
     [background loadRequest:Request(@"other")];
-    WAIT([NSFileManager.defaultManager fileExistsAtPath:Marker(@"pending")]);
+    WAIT([NSFileManager.defaultManager fileExistsAtPath:MoveMarkerPath(@"pending")]);
     CHECK(background.loading);
     VeinBrowser *private = [VeinPrivate openWindow];
     CHECK(![TabMenu(private, private.webView) itemWithTitle:@"Move Tab to Window"]);
