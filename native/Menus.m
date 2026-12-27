@@ -43,6 +43,24 @@ NSMenu *VeinMenu(VeinBrowser *browser, NSString *title) {
     return [MainMenu(browser) itemWithTitle:title].submenu;
 }
 
+// A native failure panel can hide WebKit while retaining its history.
+// Stay inside the page container and skip the entire hidden view tree.
+static NSButton *FirstPageAction(NSView *view) {
+    if (view.hidden) return nil;
+    if ([view isKindOfClass:NSButton.class] && [(NSButton *)view isEnabled]) return (NSButton *)view;
+    for (NSView *child in view.subviews) {
+        NSButton *action = FirstPageAction(child);
+        if (action) return action;
+    }
+    return nil;
+}
+
+static void FocusPage(VeinBrowser *browser) {
+    NSView *target = browser.webView;
+    if (target.hidden) target = FirstPageAction(target.superview);
+    if (!target || ![browser.window makeFirstResponder:target]) [browser focusAddress];
+}
+
 // Keep the hook available to dynamically loaded panels even when no
 // built-in feature uses it in this configuration.
 __attribute__((used))
@@ -66,7 +84,7 @@ dispatch_block_t VeinCaptureFocus(VeinBrowser *browser) {
         NSWindow *window = browser.window;
         if (!view || view.window != window || view.hiddenOrHasHiddenAncestor ||
             ![window makeFirstResponder:view]) {
-            [window makeFirstResponder:browser.webView];
+            FocusPage(browser);
         } else if (selection.location != NSNotFound) {
             NSText *editor = [(NSControl *)view currentEditor];
             if (NSMaxRange(selection) <= editor.string.length) editor.selectedRange = selection;
@@ -189,10 +207,10 @@ static NSMenu *fallbackMenu;
     NSWindow *window = self.browser.window;
     NSResponder *first = window.firstResponder;
     if ([first isKindOfClass:NSView.class] &&
-        [(NSView *)first isDescendantOf:self.browser.webView]) {
+        [(NSView *)first isDescendantOf:self.browser.webView.superview]) {
         [self.browser focusAddress];
     } else {
-        [window makeFirstResponder:self.browser.webView];
+        FocusPage(self.browser);
     }
 }
 

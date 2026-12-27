@@ -51,6 +51,10 @@ with an Escape button, selection restoration, overflow and window routing.
 It queried AppKit accessibility properties and checked a 26-point address
 field at minimum window width. The test used local pages and disposable data.
 
-Manual keyboard traversal, spoken VoiceOver output, the failure UI from #8,
-and system-wide text scaling still need a desktop pass. VoiceOver was off
-and no assistive settings were changed.
+A separate disposable build with #8 verified the error group's accessible
+name and role, and that F6 reached a visible recovery button and returned
+to the address field. All nine recovery steps passed.
+
+Manual keyboard traversal, spoken VoiceOver output including failure
+announcements, and system-wide text scaling still need a desktop pass.
+VoiceOver was off and no assistive settings were changed.

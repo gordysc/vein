@@ -91,6 +91,20 @@ static void CheckFocus(VeinBrowser *browser) {
     CHECK(address.currentEditor);
     Shortcut(window, f6, NSEventModifierFlagFunction);
     CHECK(window.firstResponder == browser.webView);
+    // A failure panel can replace the page without removing its web view.
+    NSButton *retry = [NSButton buttonWithTitle:@"Retry" target:nil action:NULL];
+    NSStackView *failure = [NSStackView stackViewWithViews:@[retry]];
+    [browser.webView.superview addSubview:failure];
+    browser.webView.hidden = YES;
+    [browser focusAddress];
+    Shortcut(window, f6, NSEventModifierFlagFunction);
+    CHECK(window.firstResponder == retry);
+    Shortcut(window, f6, NSEventModifierFlagFunction);
+    CHECK(address.currentEditor);
+    browser.webView.hidden = NO;
+    [failure removeFromSuperview];
+    Shortcut(window, f6, NSEventModifierFlagFunction);
+    CHECK(window.firstResponder == browser.webView);
     Evaluate(browser.webView, @"entry.focus(); entry.value = 'abcd'; entry.setSelectionRange(3,3)");
     NSEvent *backspace = Key(window, @"\x7f", 0, 51);
     CHECK(![NSApp.mainMenu performKeyEquivalent:backspace]);
