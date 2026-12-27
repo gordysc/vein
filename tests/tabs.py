@@ -4,15 +4,14 @@ import os
 import subprocess
 import sys
 import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+
+from fixtures.serve import serve
 
 release = threading.Event()
 
 
 class Pages(BaseHTTPRequestHandler):
-    def log_message(self, *args):
-        pass
-
     def do_GET(self):
         if self.path == "/release":
             release.set()
@@ -38,14 +37,9 @@ class Pages(BaseHTTPRequestHandler):
             pass  # A tab may close while the response is still in flight.
 
 
-with ThreadingHTTPServer(("127.0.0.1", 0), Pages) as server:
-    thread = threading.Thread(target=server.serve_forever, args=(0.05,))
-    thread.start()
+with serve(Pages) as url:
     try:
-        url = f"http://127.0.0.1:{server.server_port}"
         sys.exit(subprocess.call(["/bin/bash", "tests/support/run-app.sh", sys.argv[1], sys.argv[2]],
-                                 env=dict(os.environ, VEIN_TABS_URL=url)))
+                                 env=dict(os.environ, VEIN_TABS_URL=url.rstrip("/"))))
     finally:
         release.set()
-        server.shutdown()
-        thread.join()

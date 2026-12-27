@@ -23,15 +23,20 @@ static const CGFloat tabHeight = 30;
 // VoiceOver all use the same action.
 - (void)mouseDown:(NSEvent *)event {
     NSWindow *window = self.window;
-    NSPoint start = event.locationInWindow;
-    NSInteger index = [self.tabs.webViews indexOfObjectIdenticalTo:self.view];
-    if (index == NSNotFound) return;
+    // Tracking runs a nested event loop. Keep the tab (and this button)
+    // alive while a popup or a pending close can change the strip.
+    __attribute__((objc_precise_lifetime)) NSView *tab = self.superview;
+    CGFloat anchor = event.locationInWindow.x;
     [self sendAction:self.action to:self.target];
-    while (window && self.window == window) {
+    while (window && tab.window == window) {
         NSEvent *next = [window nextEventMatchingMask:NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp];
         if (!next || next.type == NSEventTypeLeftMouseUp) break;
-        NSInteger delta = lround((next.locationInWindow.x - start.x) / tabWidth);
-        NSUInteger target = vein_tab_destination(self.tabs.webViews.count, index + delta);
+        NSArray *views = self.tabs.webViews;
+        NSInteger index = [views indexOfObjectIdenticalTo:self.view];
+        if (index == NSNotFound) break;
+        NSInteger delta = lround((next.locationInWindow.x - anchor) / tabWidth);
+        NSInteger target = vein_tab_destination(views.count, index + delta);
+        anchor += (target - index) * tabWidth;
         [self.tabs moveWebView:self.view toIndex:target];
     }
 }
