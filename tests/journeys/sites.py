@@ -99,7 +99,9 @@ def sites():
             elif self.path == "/signed-out":
                 self.reply("<!doctype html><title>Signed out</title><h1>Signed out</h1>")
             elif self.path.startswith("/desk/"):
-                self.reply(status=403)
+                cookies = self.headers.get("Cookie", "").split("; ")
+                present = any(cookie.startswith("desk=") for cookie in cookies)
+                self.reply(status=403, X_Desk_Cookie="present" if present else "absent")
             else:
                 self.reply(status=404)
 

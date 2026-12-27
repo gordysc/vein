@@ -38,7 +38,9 @@ class SitesTest(unittest.TestCase):
             status, headers, _ = request(desk, "/desk/logout", "", cookie)
             self.assertEqual((status, headers["Location"]), (303, "/signed-out"))
             self.assertIn("Max-Age=0", headers["Set-Cookie"])
-            self.assertEqual(request(desk, "/desk/report", cookie=cookie)[0], 403)
+            for sent, expected in ((cookie, "present"), ("", "absent")):
+                status, headers, _ = request(desk, "/desk/items", cookie=sent)
+                self.assertEqual((status, headers["X-Desk-Cookie"]), (403, expected))
             self.assertEqual(request(desk, "/session", "result=approved")[0], 403)
 
 

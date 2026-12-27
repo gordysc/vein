@@ -124,8 +124,12 @@ void VeinTest(VeinBrowser *browser) {
     begin(@"sign out and check access is revoked");
     click(desk, @"form button");
     loaded(desk, site(@"DESK_PORT", @"/signed-out"), @"Signed out");
-    evaluate(desk, @"void fetch('/desk/items').then(r => window.probeStatus = r.status)");
-    waitFor(^BOOL{ return [evaluate(desk, @"window.probeStatus === 403") boolValue]; });
+    evaluate(desk, @"void fetch('/desk/items').then(r => {"
+                    "window.probeCookie = r.headers.get('X-Desk-Cookie');"
+                    "window.probeStatus = r.status })");
+    waitFor(^BOOL{ return [evaluate(desk, @"window.probeStatus !== undefined") boolValue]; });
+    require([evaluate(desk, @"window.probeStatus === 403") boolValue], "inventory still accessible");
+    require([evaluate(desk, @"window.probeCookie === 'absent'") boolValue], "session cookie survived logout");
     begin(@"close the test window");
     VeinTestPass(browser);
 }

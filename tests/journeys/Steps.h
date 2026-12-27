@@ -2,6 +2,11 @@
 
 static NSString *step;
 
+__attribute__((constructor))
+static void driverLoaded(void) {
+    fprintf(stderr, "Journey: driver loaded, waiting for the Vein window\n");
+}
+
 static void begin(NSString *name) {
     step = name;
     fprintf(stderr, "Journey: %s\n", step.UTF8String);

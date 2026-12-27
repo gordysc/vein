@@ -5,6 +5,8 @@ and Xcode's Python 3. Run commands from the checkout root. Only loopback
 requests are needed. The fixture uses two temporary ports on 127.0.0.1.
 The ports give separate origins for web storage. Cookies are shared across
 ports, so the demo session cookie is scoped to `/desk/`.
+Run this suite separately from `make test` and CI. Neither runs the
+journey drivers or their fixture checks.
 
 Run `python3 -B tests/journeys/test_sites.py -v` to check the servers alone.
 This checks redirects, accepted and rejected forms, cookie requirements,
@@ -29,8 +31,11 @@ python3 -B tests/journeys/run.py build/Vein.app/Contents/MacOS/Vein
   click and types the synthetic name using key events in that window.
   It checks separate local storage, popup closure, the authenticated form
   redirect, fetched inventory values, rendered column positions, silent WAV
-  playback, fragment navigation without a reload, scrolling, download bytes
-  and denied access after sign-out. Only the native file picker is replaced.
+  playback and the scroll caused by a fragment link without a reload.
+  It compares the downloaded CSV bytes, then confirms that sign-out removes
+  the session cookie and revokes access. It substitutes a disposable path
+  for the native save destination picker. Uploads have separate coverage in
+  `tests/transfers.sh`. Trackpad scrolling stays on the desktop checklist.
 - `tabs` measures process start to the loaded start page, including test
   library startup. Each of ten rounds opens three foreground tabs in turn,
   follows a redirect in each, navigates each again and closes them in reverse
