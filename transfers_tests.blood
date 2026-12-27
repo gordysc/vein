@@ -46,3 +46,10 @@ test "a retry cannot submit a form or replay URL credentials" {
     assert !download_retry("POST", false)
     assert !download_retry("GET", true)
 }
+
+test "a page cannot repeatedly interrupt the window with download sheets" {
+    assert !download_prompt(false, true, false)
+    assert download_prompt(true, false, false)
+    assert !download_prompt(true, false, true)
+    assert download_prompt(true, true, true)
+}

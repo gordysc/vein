@@ -1,5 +1,6 @@
 """Loopback-only interrupted, held and complete WebKit downloads."""
 import os
+from pathlib import Path
 import subprocess
 import sys
 import tempfile
@@ -47,7 +48,13 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
     url = f"http://127.0.0.1:{server.server_port}/"
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        sys.exit(subprocess.call(sys.argv[1:], env=dict(os.environ, VEIN_TRANSFER_URL=url, VEIN_TRANSFER_TMP=tmp)))
+        env = dict(os.environ, VEIN_TRANSFER_URL=url, VEIN_TRANSFER_TMP=tmp)
+        result = subprocess.call(sys.argv[1:], env=env)
+        if result:
+            sys.exit(result)
+        folder = Path(tmp) / "test-files"
+        if any(folder.glob(".vein-*")) or (folder / "quit.bin").exists():
+            sys.exit("Quit left a partial download")
     finally:
         finished.set()
         server.shutdown()

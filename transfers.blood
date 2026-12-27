@@ -50,3 +50,10 @@ pub fn transfer_state(current: u8, requested: u8) -> u8 {
     if current == failed_download && requested == transferring { return transferring }
     current
 }
+
+// A background page cannot interrupt a different tab. After one automatic
+// offer, require a WebKit user gesture or the download's own Retry action.
+@export("vein_download_prompt")
+pub fn download_prompt(foreground: bool, initiated: bool, spent: bool) -> bool {
+    foreground && (initiated || !spent)
+}
