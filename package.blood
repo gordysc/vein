@@ -17,6 +17,7 @@ Package {
                 "native/Contexts.m"
                 "native/Menus.m"
                 "native/Find.m"
+                "native/Transfers.m"
             ]
             c_flags: ["-fobjc-arc"]
             frameworks: ["AppKit", "WebKit", "Foundation"]
