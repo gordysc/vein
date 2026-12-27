@@ -1,4 +1,8 @@
 #import "TestApp.h"
+#import "Bookmarks.h"
+#import "History.h"
+#import "Navigation.h"
+#import "Profile.h"
 #import "Tabs.h"
 #import "Transfers.h"
 #import <objc/runtime.h>
@@ -325,7 +329,7 @@ void VeinTest(VeinBrowser *browser) {
     Check(saves == before + 1);
     ClickDownload(same);
     Await(saves == before + 2);
-    id<VeinFeature> navigation = [browser featureOfClass:NSClassFromString(@"VeinNavigation")];
+    VeinNavigation *navigation = [browser featureOfClass:NSClassFromString(@"VeinNavigation")];
     Check([navigation submitAddress:duplicate.URL.absoluteString]);
     Await(saves == before + 3);
     Check([navigation submitAddress:duplicate.URL.absoluteString]);
@@ -338,12 +342,50 @@ void VeinTest(VeinBrowser *browser) {
     Await([Script(same, @"!!document.querySelector('iframe').contentDocument?.links.length") boolValue]);
     ClickDownload(same);
     Await(saves == before + 5);
+
+    // Each explicit bookmark Open can ask again after the user cancels
+    // the save panel, even without a new interaction in the web page.
+    VeinBookmarks *bookmarks = [browser featureOfClass:NSClassFromString(@"VeinBookmarks")];
+    NSArray *rows = @[@{@"title": @"Report", @"url": duplicate.URL.absoluteString}];
+    Check([NSClassFromString(@"VeinProfile") setObject:rows forKey:@"bookmarks.items.v1" error:NULL]);
+    for (int attempt = 1; attempt <= 2; attempt++) {
+        [bookmarks showBookmarks:nil];
+        NSButton *open = [bookmarks valueForKey:@"open"];
+        Check(open.enabled && open.window == browser.window.attachedSheet);
+        [open performClick:nil];
+        Await(saves == before + 5 + attempt);
+        Check(browser.webView == same);
+    }
+    // Neither a rejected command nor a programmatic navigation counts
+    // as another interaction.
+    Check(![navigation submitURL:[NSURL URLWithString:@"file:///"]]);
+    Check([navigation openURL:duplicate.URL]);
+    Await(items.count == 19 && [[items.lastObject valueForKeyPath:@"title.stringValue"] containsString:@"Not started"]);
+    Check(saves == before + 7);
+    // A previously visited page can become an attachment. Each
+    // explicit History Open should be able to offer a fresh save panel.
+    NSURL *changed = [base URLByAppendingPathComponent:@"changed"];
+    [same loadRequest:[NSURLRequest requestWithURL:changed]];
+    Await(!same.loading && [same.URL isEqual:changed] && [same.title isEqual:@"Files"]);
+    Await([[[NSClassFromString(@"VeinProfile") objectForKey:@"history.visits" error:NULL] lastObject][@"url"]
+           isEqual:changed.absoluteString]);
+    VeinHistory *history = [browser featureOfClass:NSClassFromString(@"VeinHistory")];
+    for (int attempt = 1; attempt <= 2; attempt++) {
+        [history showHistory:nil];
+        NSTableView *table = [history valueForKey:@"table"];
+        [table selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
+        NSButton *open = [history valueForKey:@"openButton"];
+        Check(open.enabled && open.window == browser.window.attachedSheet);
+        [open performClick:nil];
+        Await(saves == before + 7 + attempt);
+        Check(browser.webView == same);
+    }
     method_setImplementation(gesture, oldGesture);
 
     // Exercise actual application termination, bypassing the window close path.
     choose = ^(__unused NSString *name, void (^done)(NSURL *)) { done([folder URLByAppendingPathComponent:@"quit.bin"]); };
     [tabs openRequest:[NSURLRequest requestWithURL:[base URLByAppendingPathComponent:@"slow"]] background:NO];
-    Await(items.count == 17 && !Clean() && [[[items.lastObject valueForKey:@"download"] progress] completedUnitCount] > 0);
+    Await(items.count == 22 && !Clean() && [[[items.lastObject valueForKey:@"download"] progress] completedUnitCount] > 0);
     VeinTestMarkPassed();
     [NSApp terminate:nil];
 }

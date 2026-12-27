@@ -1,0 +1,56 @@
+namespace vein
+
+// Foundation parses the absolute URL and lowercases the scheme. Never
+// persist credentials or send bookmark text through address-bar search.
+@export("vein_bookmark_destination")
+pub fn bookmark_destination(scheme: [u8], has_host: bool, credentials: bool, port: i64) -> bool {
+    let http = scheme.len() == 4 && std.bytes.common_prefix_len(scheme, "http") == 4
+    let https = scheme.len() == 5 && std.bytes.common_prefix_len(scheme, "https") == 5
+    (http || https) && has_host && !credentials && (port == -1 || (port > 0 && port <= 65535))
+}
+
+// Compare UTF-8 after native Unicode case and diacritic folding.
+@export("vein_bookmark_matches")
+pub fn bookmark_matches(title: [u8], url: [u8], query: [u8]) -> bool {
+    query.len() == 0 ||
+        std.bytes.find(title, 0, title.len(), query) < title.len() ||
+        std.bytes.find(url, 0, url.len(), query) < url.len()
+}
+
+// Look up both rows in the latest profile snapshot. A missing row is -1.
+// A second window may have changed or removed the original during editing.
+// Return the insertion/replacement index, -1 for conflict or -2 for stale.
+@export("vein_bookmark_write_index")
+pub fn bookmark_write_index(count: i64, editing: bool, original: i64, destination: i64) -> i64 {
+    if editing && original < 0 { return -2 }
+    if destination >= 0 && destination != original { return -1 }
+    if editing { original } else { count }
+}
+
+test "bookmarks allow only web addresses without credentials" {
+    assert bookmark_destination("https", true, false, -1)
+    assert bookmark_destination("http", true, false, 65535)
+    assert !bookmark_destination("http", false, false, -1)
+    assert !bookmark_destination("https", true, true, -1)
+    assert !bookmark_destination("http", true, false, 65536)
+    assert !bookmark_destination("http", true, false, 0)
+    assert !bookmark_destination("file", true, false, -1)
+    assert !bookmark_destination("httpsx", true, false, -1)
+    assert !bookmark_destination("javascript", true, false, -1)
+}
+
+test "bookmarks match part of either field including Unicode" {
+    assert bookmark_matches("東京 🌸", "https://example.org/", "京 🌸")
+    assert bookmark_matches("東京 🌸", "https://example.org/", "example")
+    assert bookmark_matches("東京 🌸", "https://example.org/", "")
+    assert !bookmark_matches("東京 🌸", "https://example.org/", "other")
+}
+
+test "bookmark writes keep one entry per URL and preserve concurrent edits" {
+    assert bookmark_write_index(2, false, -1, -1) == 2
+    assert bookmark_write_index(2, true, 0, 0) == 0
+    assert bookmark_write_index(2, true, 1, -1) == 1
+    assert bookmark_write_index(2, true, 0, 1) == -1
+    assert bookmark_write_index(2, false, -1, 1) == -1
+    assert bookmark_write_index(2, true, -1, -1) == -2
+}

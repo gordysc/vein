@@ -14,7 +14,8 @@
     if (style.color === 'rgb(180, 20, 60)' && style.fontSize === '24px' &&
         text.getBoundingClientRect().height >= 24 && icon.naturalWidth === 256 &&
         icon.getBoundingClientRect().width === 64) {
-      document.title = 'Vein fixture ready'
+      // Exercise a scripted title that arrives after WebKit finishes loading.
+      setTimeout(() => { document.title = 'Vein fixture ready' }, 150)
     }
   })
 </script>

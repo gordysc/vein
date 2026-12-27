@@ -6,8 +6,8 @@ NS_ASSUME_NONNULL_BEGIN
 // Same-document traversals may not reach the navigation delegate.
 FOUNDATION_EXPORT NSNotificationName const VeinNavigationRequested;
 
-// Object is the originating WKWebView. Only trusted input and successful
-// address submissions rearm prompts. Navigation alone is not interaction.
+// Object is the originating WKWebView. Only trusted input and accepted
+// user commands rearm prompts. Navigation alone is not interaction.
 FOUNDATION_EXPORT NSNotificationName const VeinUserInteraction;
 
 @protocol VeinSearchProvider <NSObject>
@@ -26,7 +26,13 @@ FOUNDATION_EXPORT NSNotificationName const VeinUserInteraction;
 // is ambiguous with an unsupported scheme).
 + (nullable NSURL *)URLForAddress:(NSString *)address;
 - (BOOL)openURL:(NSURL *)url;
+// For explicit address submissions and Open commands in browser sheets.
+// Programmatic loads must use openURL: to preserve download prompt limits.
+- (BOOL)submitURL:(NSURL *)url;
 
+// Observable HTTP(S) URL of the selected document, without credentials.
+// Excludes pending requests, failed destinations and address field edits.
+@property(nonatomic, readonly, nullable) NSURL *visibleDocumentURL;
 // True only after an address edit. Focus alone still follows navigation.
 @property(nonatomic, readonly) BOOL editing;
 @property(nonatomic, readonly) BOOL canGoBack;

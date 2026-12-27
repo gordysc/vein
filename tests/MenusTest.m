@@ -2,17 +2,23 @@
 #import "Menus.h"
 #import "Tabs.h"
 
-#define CHECK(condition) do { if (!(condition)) { \
-    fprintf(stderr, "Menu check failed on line %d: %s\n", __LINE__, #condition); exit(1); \
-} } while (0)
+// Only fixed failure labels and source lines may reach the CI log.
+static void Fail(const char *kind, int line, int caller) {
+    if (caller) fprintf(stderr, "Menu %s at line %d from line %d\n", kind, line, caller);
+    else fprintf(stderr, "Menu %s at line %d\n", kind, line);
+    exit(1);
+}
 
-#define WAIT(condition) do { \
+#define CHECK_AT(condition, caller) do { if (!(condition)) Fail("check failed", __LINE__, caller); } while (0)
+#define CHECK(condition) CHECK_AT(condition, 0)
+#define WAIT_AT(condition, caller) do { \
     NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:6]; \
     while (!(condition)) { \
-        CHECK(deadline.timeIntervalSinceNow > 0); \
+        if (deadline.timeIntervalSinceNow <= 0) Fail("timeout", __LINE__, caller); \
         [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]]; \
     } \
 } while (0)
+#define WAIT(condition) WAIT_AT(condition, 0)
 
 static NSEvent *Key(NSWindow *window, NSString *key, NSEventModifierFlags flags, unsigned short code) {
     return [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:flags
@@ -20,19 +26,21 @@ static NSEvent *Key(NSWindow *window, NSString *key, NSEventModifierFlags flags,
         context:nil characters:key charactersIgnoringModifiers:key isARepeat:NO keyCode:code];
 }
 
-static void Shortcut(NSWindow *window, NSString *key, NSEventModifierFlags flags) {
-    CHECK([NSApp.mainMenu performKeyEquivalent:Key(window, key, flags, 0)]);
+#define Shortcut(window, key, flags) ShortcutAt(window, key, flags, __LINE__)
+static void ShortcutAt(NSWindow *window, NSString *key, NSEventModifierFlags flags, int caller) {
+    CHECK_AT([NSApp.mainMenu performKeyEquivalent:Key(window, key, flags, 0)], caller);
 }
 
-static id Evaluate(WKWebView *view, NSString *script) {
+#define Evaluate(view, script) EvaluateAt(view, script, __LINE__)
+static id EvaluateAt(WKWebView *view, NSString *script, int caller) {
     __block BOOL done = NO;
     __block id value;
     [view evaluateJavaScript:script completionHandler:^(id result, NSError *error) {
-        CHECK(!error);
+        CHECK_AT(!error, caller);
         value = result;
         done = YES;
     }];
-    WAIT(done);
+    WAIT_AT(done, caller);
     return value;
 }
 
@@ -45,19 +53,21 @@ static NSButton *Button(NSView *root, NSString *label) {
     return nil;
 }
 
-static void Load(WKWebView *view, NSString *path) {
+#define Load(view, path) LoadAt(view, path, __LINE__)
+static void LoadAt(WKWebView *view, NSString *path, int caller) {
     NSString *origin = NSProcessInfo.processInfo.environment[@"VEIN_TABS_URL"];
-    CHECK([origin hasPrefix:@"http://127.0.0.1:"]);
+    CHECK_AT([origin hasPrefix:@"http://127.0.0.1:"], caller);
     [view loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:[origin stringByAppendingString:path]]]];
 }
 
 // Wait past the address update that navigation queues on a URL change.
-static void ChangeFragment(WKWebView *page, NSString *fragment) {
-    Evaluate(page, [NSString stringWithFormat:@"history.replaceState({}, '', '#%@')", fragment]);
-    WAIT([page.URL.fragment isEqual:fragment]);
+#define ChangeFragment(page, fragment) ChangeFragmentAt(page, fragment, __LINE__)
+static void ChangeFragmentAt(WKWebView *page, NSString *fragment, int caller) {
+    EvaluateAt(page, [NSString stringWithFormat:@"history.replaceState({}, '', '#%@')", fragment], caller);
+    WAIT_AT([page.URL.fragment isEqual:fragment], caller);
     __block BOOL synced = NO;
     dispatch_async(dispatch_get_main_queue(), ^{ synced = YES; });
-    WAIT(synced);
+    WAIT_AT(synced, caller);
 }
 
 static void CheckFocus(VeinBrowser *browser) {

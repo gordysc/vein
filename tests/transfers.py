@@ -19,6 +19,10 @@ class Transfers(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path == "/changed":
+            # The URL was a web page when it was first recorded in History.
+            self.path = "/duplicate" if getattr(self.server, "visited", False) else "/"
+            self.server.visited = True
         if self.path not in ("/", "/retry", "/slow", "/duplicate", "/new"):
             self.send_error(404)
             return
