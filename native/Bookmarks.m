@@ -162,7 +162,7 @@ VEIN_FEATURE(VeinBookmarks)
 }
 
 - (void)editBookmark:(Bookmark)row page:(NSURL *)page {
-    _table = nil;
+    [self detachTable];
     _original = row;
     _title = [NSTextField textFieldWithString:row[@"title"] ?: _observed.title ?: @""];
     _url = [NSTextField textFieldWithString:row[@"url"] ?: page.absoluteString];
@@ -370,11 +370,18 @@ VEIN_FEATURE(VeinBookmarks)
     }
 }
 
-- (void)dismiss:(id)sender {
-    [_sheet.sheetParent endSheet:_sheet];
-    _sheet = nil;
+- (void)detachTable {
+    // AppKit may still lay out the old content during a sheet animation.
+    _table.delegate = nil;
+    _table.dataSource = nil;
     _table = nil;
     _results = nil;
+}
+
+- (void)dismiss:(id)sender {
+    [self detachTable];
+    [_sheet.sheetParent endSheet:_sheet];
+    _sheet = nil;
     _search = nil;
 }
 @end

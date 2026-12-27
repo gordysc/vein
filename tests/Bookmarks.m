@@ -66,6 +66,7 @@ void VeinTest(VeinBrowser *browser) {
     Check([page hasPrefix:@"http://127.0.0.1:"]);
     NSString *edited = [page stringByAppendingString:@"#edited"];
     WKWebView *initial = browser.webView;
+    WaitUntil(!initial.loading && initial.backForwardList.currentItem != nil);
     if ([phase isEqual:@"save"]) {
         [feature bookmarkPage:nil];
         Check(!Sheet(browser));
