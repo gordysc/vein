@@ -75,6 +75,7 @@ void VeinTest(VeinBrowser *browser) {
     WAIT(!second.loading && [second.title isEqual:@"Second"]);
     CHECK(browser.webView == first && [first.URL.path isEqual:@"/first"]);
     CHECK([browser.addressField.stringValue isEqual:first.URL.absoluteString]);
+    CHECK([browser.window.title containsString:@"First"]);
     CHECK(Button(browser.topRows, @"First").accessibilitySelected);
     CHECK(!Button(browser.topRows, @"Second").accessibilitySelected);
     Evaluate(first, @"window.scrollTo(0, 850)");
@@ -92,6 +93,7 @@ void VeinTest(VeinBrowser *browser) {
     CHECK([Evaluate(first, @"scrollY") intValue] == 850);
     [tabs selectWebView:second];
     CHECK(navigation.canGoForward && [browser.addressField.stringValue isEqual:second.URL.absoluteString]);
+    CHECK([browser.window.title containsString:@"Second"]);
     CHECK(Button(browser.topRows, @"Second").accessibilitySelected);
 
     [Button(browser.topRows, @"New Tab") performClick:nil];
@@ -106,8 +108,10 @@ void VeinTest(VeinBrowser *browser) {
     CHECK(([tabs.webViews isEqual:@[first, start, second]]));
     CHECK(browser.webView == start);
     CHECK([tabs accessoriesForWebView:start] == accessories);
+    [browser.addressField.currentEditor insertText:@"draft"];
     [tabs closeWebView:start];
     WAIT(browser.webView == second);
+    CHECK([browser.addressField.stringValue isEqual:second.URL.absoluteString]);
     CHECK(![tabs accessoriesForWebView:start]);
     [Button(browser.topRows, @"Close Tab, Second") performClick:nil];
     WAIT(browser.webView == first && tabs.webViews.count == 1);
@@ -139,6 +143,7 @@ void VeinTest(VeinBrowser *browser) {
     Evaluate(left, @"document.title = 'Closed'");
     WAIT([left.title isEqual:@"Closed"]);
     CHECK(!Button(browser.topRows, @"Closed") && !Button(browser.topRows, @"Loading Closed"));
+    CHECK([browser.window.title containsString:@"Right"]);
     CHECK([browser.addressField.stringValue isEqual:right.URL.absoluteString]);
     CHECK(navigation.canStop && browser.webView == right);
     Evaluate(right, @"fetch('/release'); void 0");

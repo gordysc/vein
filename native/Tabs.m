@@ -204,7 +204,7 @@ VEIN_FEATURE(VeinTabs)
     VeinTab *tab = [[VeinTab alloc] initWithView:view tabs:self];
     [_tabs addObject:tab];
     [_strip addSubview:tab];
-    if (foreground && _browser.webView != view) [_browser showWebView:view];
+    if (foreground && _browser.webView != view) [self selectWebView:view];
     return foreground;
 }
 
@@ -257,8 +257,14 @@ VEIN_FEATURE(VeinTabs)
 
 - (void)selectWebView:(WKWebView *)view {
     if (![self tabForView:view]) return;
-    if (_browser.webView != view) [_browser showWebView:view];
-    else [self layoutTabs];
+    if (_browser.webView == view) {
+        [self layoutTabs];
+        return;
+    }
+    // End the previous edit before navigation reads the new history item.
+    if (_browser.addressField.currentEditor) [_browser.window makeFirstResponder:nil];
+    [_browser showWebView:view];
+    [_browser.window makeFirstResponder:view];
 }
 
 - (void)moveWebView:(WKWebView *)view toIndex:(NSUInteger)index {
@@ -302,9 +308,14 @@ VEIN_FEATURE(VeinTabs)
     [self tabsChanged];
 }
 
-- (void)windowWillClose {
-    for (VeinTab *tab in _tabs) [tab removeFromSuperview];
-    [_tabs removeAllObjects];
+- (void)willCloseWebView:(WKWebView *)view {
+    // The browser holds background views weakly. Keep them all alive through
+    // windowWillClose so every feature receives its per-view teardown.
+    VeinTab *tab = [self tabForView:view];
+    if (tab) {
+        [tab removeFromSuperview];
+        [_tabs removeObjectIdenticalTo:tab];
+    }
 }
 
 @end
