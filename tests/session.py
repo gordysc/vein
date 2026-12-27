@@ -22,7 +22,20 @@ class Pages(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.requests.append((self.command, self.path))
+        if self.path == "/offline" and self.requests.count(("GET", "/offline")) > 1:
+            return
+        redirects = {"/302": (302, "/result302"), "/303": (303, "/result303"),
+                     "/307": (307, "/result307"), "/clear-redirect": (302, "/cleared")}
+        if self.path in redirects:
+            code, dest = redirects[self.path]
+            self.send_response(code)
+            self.send_header("Location", dest)
+            self.end_headers()
+            return
         body = f"<!doctype html><title>{self.path}</title>"
+        if self.path in ("/post303", "/post307"):
+            body += f"""<form method=post action=/{self.path[-3:]}><input name=value value=fixture></form>
+                        <script>document.forms[0].submit()</script>"""
         if self.path == "/form":
             body += """<form method=post action=/submitted><input name=value value=body-secret></form>
                        <script>document.forms[0].submit()</script>"""
@@ -35,6 +48,7 @@ class Pages(BaseHTTPRequestHandler):
 
 def exercise(home, origin):
     def launch(phase):
+        print("Session phase", phase, flush=True)
         subprocess.run(["bash", "tests/support/run-app.sh", sys.argv[1], "tests/SessionTest.m"],
                        env=dict(os.environ, VEIN_TEST_HOME=str(home), SESSION_PHASE=phase,
                                 SESSION_URL=origin), check=True)
@@ -45,6 +59,10 @@ def exercise(home, origin):
     def records():
         return plistlib.loads(profile.read_bytes())["records"]
 
+    launch("navigations")
+    assert [method for method, path in Pages.requests if path == "/result303"] == ["GET"]
+    assert [method for method, path in Pages.requests if path == "/result307"] == ["POST"]
+    launch("limit")
     launch("seed")
     saved = records()[key]
     assert saved == {"version": 1, "clean": True, "selected": 2,
@@ -63,10 +81,20 @@ def exercise(home, origin):
     assert key not in records()
     launch("fresh")
 
-    # A damaged record cannot trigger even a partial automatic load.
-    Pages.requests.clear()
     data = plistlib.loads(profile.read_bytes())
     data["records"]["session.restoreOnStartup"] = True
+    for phase in ("cold-clean", "cold-restore", "pending-restore", "pending-discard"):
+        data["records"][key] = dict(saved, clean=phase == "cold-clean")
+        profile.write_bytes(plistlib.dumps(data))
+        launch(phase)
+
+    Pages.requests.clear()
+    data["records"][key] = dict(saved, clean=False)
+    profile.write_bytes(plistlib.dumps(data))
+    launch("write-failure")
+    assert records()[key] == data["records"][key] and not Pages.requests
+
+    # A damaged record cannot trigger even a partial automatic load.
     for bad in (dict(saved, selected=-1), dict(saved, tabs=[origin, "file:///start.html", origin]),
                 dict(saved, tabs=[origin, origin, "http://user:secret@127.0.0.1/"]),
                 dict(saved, clean="yes")):

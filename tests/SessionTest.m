@@ -2,7 +2,9 @@
 #import "Profile.h"
 #import "Session.h"
 #import "Tabs.h"
+#import "Trust.h"
 #import <unistd.h>
+#import <sys/stat.h>
 
 #define CHECK(condition) do { if (!(condition)) { \
     fprintf(stderr, "Session check failed on line %d\n", __LINE__); exit(1); \
@@ -31,7 +33,7 @@ static NSURLRequest *Request(NSString *path) {
 }
 
 static BOOL Loaded(WKWebView *view, NSString *path) {
-    return !view.loading && [view.title isEqual:path] && [view.URL isEqual:Request(path).URL];
+    return !view.loading && [view.title isEqual:Request(path).URL.path] && [view.URL isEqual:Request(path).URL];
 }
 
 static NSButton *Button(NSView *view, NSString *title) {
@@ -41,6 +43,132 @@ static NSButton *Button(NSView *view, NSString *title) {
         if (found) return found;
     }
     return nil;
+}
+
+static BOOL failedLoad;
+
+// Emulate #23 without requiring it in this branch. The test feature can
+// claim the initial page before or after VeinSession in registration order.
+@interface SessionFixture : NSObject <VeinNavigationObserver>
+@end
+@implementation SessionFixture {
+    __weak VeinBrowser *_browser;
+}
+VEIN_FEATURE(SessionFixture)
+- (instancetype)initWithBrowser:(VeinBrowser *)browser {
+    if ((self = [super init])) _browser = browser;
+    return self;
+}
+- (BOOL)hasPendingExternalURLs {
+    return [NSProcessInfo.processInfo.environment[@"SESSION_PHASE"] hasPrefix:@"cold"];
+}
+- (BOOL)openInitialPage {
+    if (!self.hasPendingExternalURLs) return NO;
+    [_browser.webView loadRequest:Request(@"/external")];
+    return YES;
+}
+- (void)webView:(WKWebView *)view didFailProvisionalNavigation:(WKNavigation *)navigation
+       withError:(NSError *)error {
+    if (error.code != NSURLErrorCancelled) failedLoad = YES;
+}
+- (void)webView:(WKWebView *)view willAllowNavigationAction:(WKNavigationAction *)action {
+    if ([action.request.URL.path isEqual:@"/cleared"]) {
+        VeinSession *session = [_browser featureOfClass:NSClassFromString(@"VeinSession")];
+        CHECK([session clearRecoveryData:NULL]);
+    }
+}
+@end
+
+static BOOL Saved(NSString *path) {
+    return [Snapshot()[@"tabs"] containsObject:Request(path).URL.absoluteString];
+}
+
+static void CheckNavigations(VeinBrowser *browser, VeinTabs *tabs, VeinSession *session) {
+    WKWebView *view = browser.webView;
+    WAIT(!view.loading && [browser isStartPage:view.URL]);
+    [view loadRequest:Request(@"/302")];
+    WAIT(Loaded(view, @"/result302"));
+    CHECK(Saved(@"/result302"));
+    [view loadRequest:Request(@"/post307")];
+    WAIT(Loaded(view, @"/result307"));
+    [view evaluateJavaScript:@"history.pushState({}, '', '/after-post')" completionHandler:nil];
+    WAIT([view.URL.path isEqual:@"/after-post"]);
+    CHECK(!Snapshot());
+    [view loadRequest:Request(@"/post303")];
+    WAIT(Loaded(view, @"/result303"));
+    CHECK(Saved(@"/result303"));
+    [view loadRequest:Request(@"/clear-redirect")];
+    WAIT(Loaded(view, @"/cleared"));
+    CHECK(!Snapshot());
+
+    [view loadRequest:Request(@"/spa")];
+    WAIT(Loaded(view, @"/spa"));
+    [view evaluateJavaScript:@"history.pushState({}, '', '/article')" completionHandler:nil];
+    WAIT(Saved(@"/article"));
+    [view evaluateJavaScript:@"history.replaceState({}, '', '/item#section')" completionHandler:nil];
+    WAIT(Saved(@"/item#section"));
+    CHECK(!Saved(@"/spa") && !Saved(@"/article"));
+    [view.navigationDelegate webViewWebContentProcessDidTerminate:view];
+    CHECK(Saved(@"/item#section"));
+    [tabs closeWebViewWithoutConfirmation:view];
+    CHECK(session.canReopenClosedTab);
+    [session reopenClosedTab:nil];
+    CHECK(Saved(@"/item#section"));
+    [tabs closeWebViewWithoutConfirmation:browser.webView];
+    CHECK(session.canReopenClosedTab);
+    [session reopenClosedTab:nil];
+    WAIT(Loaded(browser.webView, @"/item#section"));
+    [browser.webView loadRequest:Request(@"/offline")];
+    WAIT(Loaded(browser.webView, @"/offline"));
+    [tabs closeWebViewWithoutConfirmation:browser.webView];
+    failedLoad = NO;
+    [session reopenClosedTab:nil];
+    WAIT(failedLoad);
+    CHECK(Saved(@"/offline"));
+    [tabs closeWebViewWithoutConfirmation:browser.webView];
+    CHECK(session.canReopenClosedTab);
+}
+
+static void CheckPending(VeinBrowser *browser, VeinTabs *tabs, NSString *phase) {
+    BOOL cold = [phase hasPrefix:@"cold"];
+    BOOL discard = [phase hasSuffix:@"discard"];
+    BOOL clean = [phase isEqual:@"cold-clean"];
+    NSString *title = discard ? @"Start Fresh" : @"Restore Tabs";
+    if (!clean) WAIT(Button(browser.window.attachedSheet.contentView, title));
+    WKWebView *external = cold ? browser.webView : [tabs openRequest:Request(@"/external") background:NO];
+    WAIT(Loaded(external, @"/external"));
+    if (!clean) {
+        [Button(browser.window.attachedSheet.contentView, title) performClick:nil];
+        WAIT(!browser.window.attachedSheet);
+    }
+    if (discard) {
+        WAIT([browser isStartPage:tabs.webViews.firstObject.URL]);
+        CHECK(tabs.webViews.count == 2 && !Saved(@"/three"));
+    } else {
+        WAIT(tabs.webViews.count == 4);
+        WAIT(Loaded(tabs.webViews[cold ? 1 : 0], @"/three") &&
+             Loaded(tabs.webViews[2], @"/one") && Loaded(tabs.webViews[3], @"/two"));
+    }
+    CHECK(browser.webView == external && Loaded(external, @"/external"));
+}
+
+static void CheckLimit(VeinBrowser *browser, VeinTabs *tabs, VeinSession *session) {
+    WAIT(!browser.webView.loading && [browser isStartPage:browser.webView.URL]);
+    for (int i = 0; i < 21; i++) {
+        @autoreleasepool {
+            NSString *path = [NSString stringWithFormat:@"/limit-%d", i];
+            WKWebView *view = [tabs openRequest:Request(path) background:NO];
+            WAIT(Loaded(view, path));
+            [tabs closeWebViewWithoutConfirmation:view];
+        }
+    }
+    NSMenu *history = [NSApp.mainMenu itemWithTitle:@"History"].submenu;
+    NSMenuItem *item = [history itemWithTitle:@"Reopen Closed Tab"];
+    for (int i = 20; i > 0; i--) {
+        CHECK(session.canReopenClosedTab && [NSApp sendAction:item.action to:item.target from:item]);
+        CHECK(Saved([NSString stringWithFormat:@"/limit-%d", i]));
+    }
+    CHECK(!session.canReopenClosedTab && !Saved(@"/limit-0"));
 }
 
 static void Seed(VeinBrowser *browser, VeinTabs *tabs) {
@@ -91,11 +219,32 @@ void VeinTest(VeinBrowser *browser) {
     VeinSession *session = [browser featureOfClass:settings];
     VeinTabs *tabs = [browser featureOfClass:NSClassFromString(@"VeinTabs")];
     CHECK(session && tabs && !session.canReopenClosedTab);
-    if ([phase isEqual:@"seed"]) {
+    if ([phase isEqual:@"write-failure"]) {
+        WAIT(Button(browser.window.attachedSheet.contentView, @"Restore Tabs"));
+        NSString *home = NSProcessInfo.processInfo.environment[@"VEIN_TEST_HOME"];
+        NSString *directory = [home stringByAppendingPathComponent:@"Library/Application Support/Vein"];
+        CHECK(chmod(directory.fileSystemRepresentation, 0500) == 0);
+        [Button(browser.window.attachedSheet.contentView, @"Restore Tabs") performClick:nil];
+        WAIT(Button(browser.window.attachedSheet.contentView, @"OK"));
+        CHECK(chmod(directory.fileSystemRepresentation, 0700) == 0);
+        [Button(browser.window.attachedSheet.contentView, @"OK") performClick:nil];
+        WAIT(!browser.window.attachedSheet && [browser isStartPage:browser.webView.URL]);
+        CHECK(Saved(@"/three") && tabs.webViews.count == 1);
+    } else if ([phase hasPrefix:@"cold"] || [phase hasPrefix:@"pending"]) {
+        CheckPending(browser, tabs, phase);
+    } else if ([phase isEqual:@"navigations"]) {
+        CheckNavigations(browser, tabs, session);
+    } else if ([phase isEqual:@"limit"]) {
+        CheckLimit(browser, tabs, session);
+    } else if ([phase isEqual:@"seed"]) {
         CHECK(![settings restoreOnStartup:NULL]);
         CHECK([settings setRestoreOnStartup:YES error:NULL]);
         Seed(browser, tabs);
         CHECK(!session.canReopenClosedTab);
+        NSString *marker = NSProcessInfo.processInfo.environment[@"VEIN_TEST_MARKER"];
+        CHECK([NSFileManager.defaultManager createFileAtPath:marker contents:nil attributes:nil]);
+        [NSApp terminate:nil];
+        return;
     } else if ([phase isEqual:@"interrupt"]) {
         CHECK([settings restoreOnStartup:NULL]);
         CheckRestored(browser, tabs);

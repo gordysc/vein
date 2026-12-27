@@ -69,6 +69,7 @@ static NSDictionary *ReadSnapshot(void) {
     BOOL _started;
     BOOL _restoring;
     BOOL _finished;
+    BOOL _retrySave;
 }
 VEIN_FEATURE(VeinSession)
 
@@ -120,6 +121,7 @@ VEIN_FEATURE(VeinSession)
     [_committed removeAllObjects];
     [_closed removeAllObjects];
     _latest = nil;
+    _retrySave = NO;
     _interrupted = nil;
 }
 
@@ -133,12 +135,40 @@ VEIN_FEATURE(VeinSession)
 
 - (void)reopenClosedTab:(id)sender {
     if (!self.canReopenClosedTab) return;
-    NSURL *url = Destination(_closed.lastObject);
+    NSString *text = _closed.lastObject;
+    NSURLRequest *request = [NSURLRequest requestWithURL:Destination(text)];
+    WKWebView *view = [self.tabs openRequest:request background:NO];
     [_closed removeLastObject];
-    if (url) [self.tabs openRequest:[NSURLRequest requestWithURL:url] background:NO];
+    // Keep the destination through an immediate reclose or a failed load.
+    [_committed setObject:text forKey:view];
+    [self save];
+}
+
+- (void)configureWebView:(WKWebView *)view {
+    [view addObserver:self forKeyPath:@"URL" options:0 context:NULL];
+}
+
+// WebKit does not send a commit for pushState, replaceState or fragments.
+// Only a previously eligible document may update its recorded address.
+- (void)refreshDestination:(WKWebView *)view {
+    NSString *previous = [_committed objectForKey:view];
+    if (!previous || view.loading) return;
+    NSURL *url = view.backForwardList.currentItem.URL;
+    if (!url || ![url isEqual:view.URL] || [previous isEqual:url.absoluteString]) return;
+    if (Destination(url.absoluteString)) [_committed setObject:url.absoluteString forKey:view];
+    else [_committed removeObjectForKey:view];
+    [self save];
+}
+
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
+                        change:(NSDictionary *)change context:(void *)context {
+    // Wait for WebKit to finish updating the back-forward list.
+    dispatch_async(dispatch_get_main_queue(), ^{ [self refreshDestination:object]; });
 }
 
 - (void)willCloseWebView:(WKWebView *)view {
+    [view removeObserver:self forKeyPath:@"URL"];
+    [self refreshDestination:view];
     NSString *text = [_committed objectForKey:view];
     if (!_finished && text && view.configuration.websiteDataStore.isPersistent) {
         [_closed addObject:text];
@@ -151,14 +181,17 @@ VEIN_FEATURE(VeinSession)
 - (void)webView:(WKWebView *)view willAllowNavigationAction:(WKNavigationAction *)action {
     NSURLRequest *request = action.request;
     NSString *method = request.HTTPMethod;
-    [_allowed removeObjectForKey:view];
+    // An empty value means observed but ineligible. A missing value means
+    // unknown or explicitly cleared, even across subsequent redirects.
+    NSString *text = @"";
     if (vein_session_eligible(view.configuration.websiteDataStore.isPersistent,
                               method.UTF8String, [method lengthOfBytesUsingEncoding:NSUTF8StringEncoding],
                               request.HTTPBody || request.HTTPBodyStream,
                               action.navigationType == WKNavigationTypeFormResubmitted) &&
         Destination(request.URL.absoluteString)) {
-        [_allowed setObject:request.URL.absoluteString forKey:view];
+        text = request.URL.absoluteString;
     }
+    [_allowed setObject:text forKey:view];
 }
 
 - (void)webView:(WKWebView *)view didStartProvisionalNavigation:(WKNavigation *)navigation {
@@ -168,17 +201,18 @@ VEIN_FEATURE(VeinSession)
 }
 
 - (void)webView:(WKWebView *)view didReceiveServerRedirectForProvisionalNavigation:(WKNavigation *)navigation {
-    // An HTTP redirect cannot turn a GET into a POST.
-    if (![_provisional objectForKey:navigation]) return;
-    NSString *text = view.URL.absoluteString;
-    if (Destination(text)) [_provisional setObject:text forKey:navigation];
-    else [_provisional removeObjectForKey:navigation];
+    // WebKit asks policy again before each redirect. A 303 after a POST
+    // can be a new GET, while a 307 or 308 can still be a POST.
+    if ([_provisional objectForKey:navigation]) {
+        [_provisional setObject:[_allowed objectForKey:view] ?: @"" forKey:navigation];
+    }
+    [_allowed removeObjectForKey:view];
 }
 
 - (void)webView:(WKWebView *)view didCommitNavigation:(WKNavigation *)navigation {
     NSString *text = [_provisional objectForKey:navigation];
     [_provisional removeObjectForKey:navigation];
-    if (view.configuration.websiteDataStore.isPersistent && [text isEqual:view.URL.absoluteString]) {
+    if (text.length && view.configuration.websiteDataStore.isPersistent && [text isEqual:view.URL.absoluteString]) {
         [_committed setObject:text forKey:view];
     } else {
         [_committed removeObjectForKey:view];
@@ -186,9 +220,8 @@ VEIN_FEATURE(VeinSession)
     [self save];
 }
 
-- (void)webViewWebContentProcessDidTerminate:(WKWebView *)view {
-    [_committed removeObjectForKey:view];
-    [self save];
+- (void)webView:(WKWebView *)view didFinishNavigation:(WKNavigation *)navigation {
+    [self refreshDestination:view];
 }
 
 - (void)tabsChanged:(NSNotification *)note {
@@ -224,9 +257,9 @@ VEIN_FEATURE(VeinSession)
         record = @{@"version": @1, @"clean": @NO, @"selected": @(selected - offset),
                    @"tabs": [tabs subarrayWithRange:range]};
     }
-    if ([_latest isEqual:record]) return;
+    if (!_retrySave && [_latest isEqual:record]) return;
     _latest = record;
-    [VeinProfile setObject:record forKey:SnapshotKey error:NULL];
+    _retrySave = ![VeinProfile setObject:record forKey:SnapshotKey error:NULL];
 }
 
 - (void)windowWillClose {
@@ -262,11 +295,12 @@ VEIN_FEATURE(VeinSession)
     uint8_t decision = vein_session_startup([snapshot[@"tabs"] count], selected,
                                             [snapshot[@"clean"] boolValue],
                                             [VeinSession restoreOnStartup:NULL]);
-    if (decision == 1) return [self restore:snapshot background:background];
+    __weak WKWebView *initial = background ? nil : _browser.webView;
+    if (decision == 1) return [self restore:snapshot reusing:initial];
     if (decision == 2) {
         _interrupted = snapshot;
         dispatch_async(dispatch_get_main_queue(), ^{
-            [self offerRecoveryInBackground:background];
+            [self offerRecoveryReusing:initial];
         });
         // Keep the initial view unloaded until the user decides.
         return YES;
@@ -275,34 +309,53 @@ VEIN_FEATURE(VeinSession)
     return NO;
 }
 
-- (void)offerRecoveryInBackground:(BOOL)background {
+- (BOOL)canReuse:(WKWebView *)view {
+    return view && !view.URL && !view.loading && [self.tabs.webViews containsObject:view];
+}
+
+- (void)offerRecoveryReusing:(WKWebView *)initial {
     if (_finished) return;
     if (!_interrupted) {
-        if (!background) [_browser loadStartPage:_browser.webView];
+        if ([self canReuse:initial]) [_browser loadStartPage:initial];
         return;
     }
     NSAlert *alert = [NSAlert new];
     alert.messageText = @"Restore your tabs?";
-    alert.informativeText = @"Vein quit unexpectedly. If a page caused the problem, start fresh.";
+    alert.informativeText = @"Vein quit unexpectedly. Starting fresh discards the previous session.";
     [alert addButtonWithTitle:@"Start Fresh"];
     [alert addButtonWithTitle:@"Restore Tabs"];
+    __weak WKWebView *placeholder = initial;
     [alert beginSheetModalForWindow:_browser.window completionHandler:^(NSModalResponse response) {
+        if (self->_finished) return;
         NSDictionary *snapshot = self->_interrupted;
         self->_interrupted = nil;
-        if (self->_finished) return;
-        if (snapshot && response == NSAlertSecondButtonReturn &&
-            [self restore:snapshot background:background]) return;
-        [self save];
-        if (!background) [self->_browser loadStartPage:self->_browser.webView];
+        WKWebView *view = [self canReuse:placeholder] ? placeholder : nil;
+        if (snapshot && response == NSAlertSecondButtonReturn) {
+            if ([self restore:snapshot reusing:view]) return;
+        } else {
+            [self save];
+        }
+        if (view) [self->_browser loadStartPage:view];
     }];
 }
 
-- (BOOL)restore:(NSDictionary *)snapshot background:(BOOL)background {
+- (BOOL)restore:(NSDictionary *)snapshot reusing:(WKWebView *)initial {
     // Persist the interruption marker *before* issuing the first request.
-    // If the write fails, do not risk an automatic crash loop.
+    // If the write fails, leave the previous session untouched for retry.
     NSMutableDictionary *dirty = [snapshot mutableCopy];
     dirty[@"clean"] = @NO;
-    if (![VeinProfile setObject:dirty forKey:SnapshotKey error:NULL]) return NO;
+    if (![VeinProfile setObject:dirty forKey:SnapshotKey error:NULL]) {
+        _interrupted = snapshot;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (self->_finished || !self->_interrupted) return;
+            NSAlert *alert = [NSAlert new];
+            alert.messageText = @"Vein couldn’t restore your tabs";
+            alert.informativeText = @"The previous session is still saved. Check available space and permissions, then restart Vein.";
+            [alert beginSheetModalForWindow:self->_browser.window completionHandler:nil];
+        });
+        return NO;
+    }
+    BOOL select = initial && initial == _browser.webView;
     _latest = dirty;
     _restoring = YES;
     NSArray *tabs = snapshot[@"tabs"];
@@ -311,8 +364,8 @@ VEIN_FEATURE(VeinSession)
     for (NSUInteger i = 0; i < tabs.count; ++i) {
         NSURLRequest *request = [NSURLRequest requestWithURL:Destination(tabs[i])];
         WKWebView *view;
-        if (!background && i == 0) {
-            view = _browser.webView;
+        if (initial && i == 0) {
+            view = initial;
             [view loadRequest:request];
         } else {
             view = [self.tabs openRequest:request background:YES];
@@ -320,7 +373,7 @@ VEIN_FEATURE(VeinSession)
         [_committed setObject:tabs[i] forKey:view];
         if (i == selected) selection = view;
     }
-    if (!background) [self.tabs selectWebView:selection];
+    if (select) [self.tabs selectWebView:selection];
     _restoring = NO;
     [self save];
     return YES;
