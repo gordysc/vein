@@ -256,23 +256,47 @@ static void CheckChanges(VeinBrowser *browser, VeinBrowser *other) {
 // Supply a saved address without making a request or loading a placeholder.
 @interface SavedTab : NSObject <VeinFeature>
 @property(nonatomic, weak) WKWebView *view;
+@property(nonatomic) NSUInteger lookups;
 @end
 
 @implementation SavedTab
 VEIN_FEATURE(SavedTab)
 - (instancetype)initWithBrowser:(VeinBrowser *)browser { return [super init]; }
 - (NSURL *)deferredURLForWebView:(WKWebView *)view {
+    self.lookups++;
     return view == self.view ? URL(@"saved") : nil;
 }
 @end
 
 static void CheckDeferred(VeinBrowser *browser) {
     NSWindow *sheet = Open(browser);
-    NSTableView *table = Filter(sheet, @"saved");
-    CHECK(!table.numberOfRows);
     VeinTabs *tabs = Tabs(browser);
-    WKWebView *view = [tabs openWithConfiguration:browser.webView.configuration background:YES];
     SavedTab *saved = [browser featureOfClass:SavedTab.class];
+    // Filtering must reuse the in-memory snapshot without rescanning tab features.
+    saved.lookups = 0;
+    NSTableView *table = Filter(sheet, @"page-");
+    CHECK(table.numberOfRows > 0);
+    Filter(sheet, @"page-1");
+    Filter(sheet, @"saved");
+    CHECK(!table.numberOfRows && saved.lookups == 0);
+
+    // Rapid background title KVO bursts must coalesce into a single snapshot rebuild.
+    Filter(sheet, @"");
+    NSArray<WKWebView *> *all = tabs.webViews;
+    saved.lookups = 0;
+    for (int i = 0; i < 20; i++) {
+        WKWebView *v = all[i % all.count];
+        [v willChangeValueForKey:@"title"];
+        [v didChangeValueForKey:@"title"];
+    }
+    __block BOOL coalesced = NO;
+    dispatch_async(dispatch_get_main_queue(), ^{ coalesced = YES; });
+    WAIT(coalesced);
+    CHECK(saved.lookups > 0 && saved.lookups <= all.count);
+
+    Filter(sheet, @"saved");
+    CHECK(!table.numberOfRows);
+    WKWebView *view = [tabs openWithConfiguration:browser.webView.configuration background:YES];
     saved.view = view;
     [NSNotificationCenter.defaultCenter postNotificationName:VeinTabsDidChangeNotification object:tabs];
     WAIT(table.numberOfRows == 1);

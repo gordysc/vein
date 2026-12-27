@@ -444,8 +444,13 @@ void VeinTest(VeinBrowser *browser) {
 
     // Deliberately overflow the strip. Every live tab must remain discoverable.
     for (int i = 0; i < 9; i++) [tabs openRequest:nil background:YES];
+    CHECK(list.numberOfItems == 8);
     Shortcut(window, @"9", cmd);
     CHECK(browser.webView == tabs.webViews.lastObject);
+    Shortcut(window, @"1", cmd);
+    CHECK(browser.webView == first);
+    Shortcut(window, @"8", cmd);
+    CHECK(browser.webView == [tabs webViewAtIndex:7]);
     Shortcut(window, @"1", cmd);
     CHECK(browser.webView == first);
     [list update];
@@ -456,6 +461,7 @@ void VeinTest(VeinBrowser *browser) {
     [list performActionForItemAtIndex:8];
     CHECK(browser.webView == tabs.webViews[8]);
     [tabs moveWebView:first toIndex:2];
+    CHECK(list.numberOfItems == 8);
     Shortcut(window, @"3", cmd);
     CHECK(browser.webView == first);
     VeinTestPass(browser);

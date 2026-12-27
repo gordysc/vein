@@ -7,6 +7,22 @@ static VeinTabs *Tabs(VeinBrowser *browser) {
     return [browser featureOfClass:VeinTabs.class];
 }
 
+static NSArray<id<VeinFeature>> *DeferredProviders(VeinBrowser *browser) {
+    NSMutableArray<id<VeinFeature>> *providers = [NSMutableArray array];
+    for (id<VeinFeature> feature in browser.features) {
+        if ([feature respondsToSelector:@selector(deferredURLForWebView:)]) [providers addObject:feature];
+    }
+    return providers;
+}
+
+static NSURL *DestinationFromProviders(NSArray<id<VeinFeature>> *providers, WKWebView *view) {
+    for (id<VeinFeature> feature in providers) {
+        NSURL *saved = [feature deferredURLForWebView:view];
+        if (saved) return saved;
+    }
+    return view.URL;
+}
+
 static NSURL *Destination(VeinBrowser *browser, WKWebView *view) {
     for (id<VeinFeature> feature in browser.features) {
         if ([feature respondsToSelector:@selector(deferredURLForWebView:)]) {
@@ -53,11 +69,13 @@ static NSString *Address(NSURL *url) {
     NSTableView *_table;
     NSTextField *_status;
     NSButton *_button;
+    NSArray<VeinTabResult *> *_snapshot;
     NSArray<VeinTabResult *> *_results;
     NSSet<WKWebView *> *_observed;
     VeinTabResult *_chosen;
     NSString *_announcement;
     BOOL _refreshing;
+    BOOL _snapshotPending;
 }
 VEIN_FEATURE(VeinTabSearch)
 
@@ -97,18 +115,43 @@ VEIN_FEATURE(VeinTabSearch)
 
 - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
                        change:(NSDictionary *)change context:(void *)context {
-    if ([_observed containsObject:object]) [self refresh:NO];
+    if ([_observed containsObject:object]) [self scheduleRefresh];
     else [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+}
+
+- (void)scheduleRefresh {
+    if (_snapshotPending || !_sheet) return;
+    _snapshotPending = YES;
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        VeinTabSearch *strongSelf = weakSelf;
+        if (!strongSelf || !strongSelf->_sheet || !strongSelf->_snapshotPending) return;
+        strongSelf->_snapshotPending = NO;
+        [strongSelf rebuildSnapshot];
+        [strongSelf applyFilter:NO];
+    });
+}
+
+- (void)flushPendingSnapshot {
+    if (!_snapshotPending) return;
+    _snapshotPending = NO;
+    [self rebuildSnapshot];
 }
 
 - (void)changed:(NSNotification *)note {
     if ([note.name isEqual:VeinOpenBrowsersDidChangeNotification]) {
-        if (!_browser.privateBrowsing) [self refresh:NO];
+        if (!_browser.privateBrowsing) {
+            _snapshotPending = NO;
+            [self rebuildSnapshot];
+            [self applyFilter:NO];
+        }
         return;
     }
     for (VeinBrowser *browser in self.windows) {
         if (note.object != Tabs(browser)) continue;
-        [self refresh:NO];
+        _snapshotPending = NO;
+        [self rebuildSnapshot];
+        [self applyFilter:NO];
         return;
     }
 }
@@ -118,28 +161,24 @@ VEIN_FEATURE(VeinTabSearch)
     return row >= 0 && row < (NSInteger)_results.count ? _results[row] : nil;
 }
 
-- (void)refresh:(BOOL)newQuery {
-    NSString *text = [_query.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    VeinTabResult *previous = self.selection;
-    NSMutableArray *matches = [NSMutableArray array];
-    NSMutableSet *observed = [NSMutableSet set];
-    NSInteger oldRow = _table.selectedRow;
-    NSInteger selected = -1;
+- (void)rebuildSnapshot {
+    NSMutableArray<VeinTabResult *> *snapshot = [NSMutableArray array];
+    NSMutableSet<WKWebView *> *observed = [NSMutableSet set];
     NSUInteger number = 0;
     for (VeinBrowser *browser in self.windows) {
         number++;
         NSString *source = browser == _browser ? @"This Window" :
             [NSString stringWithFormat:@"Window %lu", number];
+        VeinTabs *tabs = Tabs(browser);
+        NSArray<id<VeinFeature>> *providers = DeferredProviders(browser);
         NSUInteger index = 0;
-        for (WKWebView *view in Tabs(browser).webViews) {
+        for (WKWebView *view in tabs.webViews) {
             index++;
             [observed addObject:view];
-            NSURL *url = Destination(browser, view);
+            NSURL *url = DestinationFromProviders(providers, view);
             NSString *address = Address(url);
             NSString *title = view.title.length ? view.title : (address.length ? url.host : @"New Tab");
-            if (!view.URL && address.length) title = [Tabs(browser) titleForWebView:view];
-            if (text.length && ![title localizedStandardContainsString:text] &&
-                ![address localizedStandardContainsString:text]) continue;
+            if (!view.URL && address.length) title = [tabs titleForWebView:view];
             VeinTabResult *result = [VeinTabResult new];
             result.browser = browser;
             result.view = view;
@@ -147,11 +186,42 @@ VEIN_FEATURE(VeinTabSearch)
             result.title = title;
             result.address = address;
             result.source = [NSString stringWithFormat:@"%@ · Tab %lu", source, index];
-            if ([previous stillShows:view destination:url]) selected = matches.count;
-            [matches addObject:result];
+            [snapshot addObject:result];
         }
     }
     [self observeViews:observed];
+    _snapshot = snapshot;
+}
+
+- (void)applyFilter:(BOOL)newQuery {
+    NSString *text = [_query.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    VeinTabResult *previous = self.selection;
+    NSInteger oldRow = _table.selectedRow;
+    NSInteger selected = -1;
+    NSArray<VeinTabResult *> *matches;
+    if (!text.length) {
+        matches = _snapshot ?: @[];
+        if (!newQuery && previous) {
+            for (NSUInteger i = 0; i < matches.count; i++) {
+                VeinTabResult *result = matches[i];
+                if ([previous stillShows:result.view destination:result.destination]) {
+                    selected = (NSInteger)i;
+                    break;
+                }
+            }
+        }
+    } else {
+        NSMutableArray<VeinTabResult *> *filtered = [NSMutableArray array];
+        for (VeinTabResult *result in _snapshot) {
+            if (![result.title localizedStandardContainsString:text] &&
+                ![result.address localizedStandardContainsString:text]) continue;
+            if (!newQuery && selected < 0 && [previous stillShows:result.view destination:result.destination]) {
+                selected = (NSInteger)filtered.count;
+            }
+            [filtered addObject:result];
+        }
+        matches = filtered;
+    }
     // Only typing chooses a new match. A close or navigation that takes
     // away the selection must leave Return harmless until another choice.
     if (newQuery && matches.count) selected = 0;
@@ -217,7 +287,8 @@ VEIN_FEATURE(VeinTabSearch)
 }
 
 - (void)controlTextDidChange:(NSNotification *)note {
-    [self refresh:YES];
+    [self flushPendingSnapshot];
+    [self applyFilter:YES];
 }
 
 - (BOOL)control:(NSControl *)control textView:(NSTextView *)editor doCommandBySelector:(SEL)command {
@@ -236,6 +307,10 @@ VEIN_FEATURE(VeinTabSearch)
 
 - (void)activate:(id)sender {
     if (sender == _table && _table.clickedRow < 0) return;
+    if (_snapshotPending) {
+        [self flushPendingSnapshot];
+        [self applyFilter:NO];
+    }
     if (!self.selection) return;
     _chosen = self.selection;
     [_browser.window endSheet:_sheet returnCode:NSModalResponseOK];
@@ -250,7 +325,7 @@ VEIN_FEATURE(VeinTabSearch)
     VeinBrowser *browser = result.browser;
     WKWebView *view = result.view;
     if (!browser || !view || ![self.windows containsObject:browser] ||
-        browser.window.attachedSheet || ![Tabs(browser).webViews containsObject:view] ||
+        browser.window.attachedSheet || ![Tabs(browser) containsWebView:view] ||
         ![result stillShows:view destination:Destination(browser, view)]) return NO;
     if (browser.window.miniaturized) [browser.window deminiaturize:nil];
     [browser.window makeKeyAndOrderFront:nil];
@@ -269,7 +344,9 @@ VEIN_FEATURE(VeinTabSearch)
     for (NSString *name in @[VeinOpenBrowsersDidChangeNotification, VeinTabsDidChangeNotification]) {
         [center addObserver:self selector:@selector(changed:) name:name object:nil];
     }
-    [self refresh:YES];
+    _snapshotPending = NO;
+    [self rebuildSnapshot];
+    [self applyFilter:YES];
     [_browser.window beginSheet:_sheet completionHandler:^(NSModalResponse response) {
         VeinTabResult *choice = response == NSModalResponseOK ? self->_chosen : nil;
         [center removeObserver:self];
@@ -279,9 +356,11 @@ VEIN_FEATURE(VeinTabSearch)
         self->_table = nil;
         self->_button = nil;
         self->_status = nil;
+        self->_snapshot = nil;
         self->_results = nil;
         self->_chosen = nil;
         self->_announcement = nil;
+        self->_snapshotPending = NO;
         if (!self->_browser) return;
         if (!choice) restore();
         else dispatch_async(dispatch_get_main_queue(), ^{
