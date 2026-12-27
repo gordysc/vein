@@ -161,6 +161,16 @@ static void CheckRolledBackRetry(VeinBrowser *browser, NSURL *base) {
     Check([view.backForwardList.backItem.URL.path isEqual:@"/new-route"]);
 }
 
+static void CheckIdentity(VeinBrowser *browser, NSURL *retained) {
+    VeinTrust *trust = [browser featureOfClass:VeinTrust.class];
+    Check([[trust committedURLForWebView:browser.webView] isEqual:retained]);
+    NSTextField *identity = (NSTextField *)Find(browser.topRows, @"VeinOrigin");
+    Check(identity && !identity.hidden);
+    NSString *origin = [NSString stringWithFormat:@"http://%@:%@ ", retained.host, retained.port];
+    Check([identity.stringValue hasPrefix:origin]);
+    Wait(^BOOL{ return [browser.addressField.stringValue isEqual:retained.absoluteString]; });
+}
+
 static void CheckNoContent(VeinBrowser *browser, NSURL *base, NSURL *other) {
     WKWebView *view = browser.webView;
     VeinTrust *trust = [browser featureOfClass:VeinTrust.class];
@@ -179,12 +189,7 @@ static void CheckNoContent(VeinBrowser *browser, NSURL *base, NSURL *other) {
     }];
     Wait(^BOOL{ return location != nil; });
     Check([location isEqual:retained.absoluteString]);
-    Wait(^BOOL{ return [browser.addressField.stringValue isEqual:retained.absoluteString]; });
-    Check([[trust committedURLForWebView:view] isEqual:retained]);
-    NSTextField *identity = (NSTextField *)Find(browser.topRows, @"VeinOrigin");
-    Check(identity && !identity.hidden);
-    NSString *origin = [NSString stringWithFormat:@"http://%@:%@ ", retained.host, retained.port];
-    Check([identity.stringValue hasPrefix:origin]);
+    CheckIdentity(browser, retained);
 
     // Force a stale native URL during a toolbar refresh even on systems
     // that restore WKWebView.URL after a 204.
@@ -248,12 +253,21 @@ static void CheckInterruptedHistory(VeinBrowser *browser, NSURL *base, NSURL *ot
         Check([view goToBackForwardListItem:once]);
         Wait(^BOOL{ return Panel(view) != nil; });
         VeinNavigation *nav = [browser featureOfClass:VeinNavigation.class];
-        [nav reload:nil];
-        Wait(^BOOL{ return !view.loading && [view.URL isEqual:anchor] && ![view.title isEqual:title] && view.title.length; });
+        WithHistoryCursor(view.backForwardList, once, ^{
+            [nav reload:nil];
+            Wait(^BOOL{ return !view.loading && [view.URL isEqual:anchor] &&
+                ![view.title isEqual:title] && view.title.length; });
+            CheckIdentity(browser, anchor);
+            [view evaluateJavaScript:@"history.replaceState({}, '', '#updated')" completionHandler:nil];
+            Wait(^BOOL{ return [browser.addressField.stringValue hasSuffix:@"/anchor#updated"]; });
+        });
+        [view evaluateJavaScript:@"history.pushState({}, '', '#latest')" completionHandler:nil];
+        Wait(^BOOL{ return [browser.addressField.stringValue hasSuffix:@"/anchor#latest"]; });
+        NSURL *latest = view.URL;
         [view.navigationDelegate webViewWebContentProcessDidTerminate:view];
-        Check(Find(Panel(view), anchor.absoluteString));
+        Check(Find(Panel(view), latest.absoluteString));
         Click(view, @"Retry");
-        Wait(^BOOL{ return !Panel(view) && !view.loading && [view.URL isEqual:anchor]; });
+        Wait(^BOOL{ return !Panel(view) && !view.loading && [view.URL isEqual:latest]; });
         return;
     }
     [view evaluateJavaScript:@"document.querySelector('a').click()" completionHandler:nil];

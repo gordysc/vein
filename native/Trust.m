@@ -30,6 +30,7 @@ static NSString *origin(NSURL *url) {
 @interface VeinSite : NSObject
 @property NSURL *url;
 @property WKNavigation *navigation;
+@property NSURL *responseURL;
 @property NSString *warning;
 @property BOOL hasDocument;
 @end
@@ -194,6 +195,13 @@ VEIN_FEATURE(VeinTrust)
 
 - (void)webView:(WKWebView *)view decidePolicyForNavigationResponse:(WKNavigationResponse *)response
         decisionHandler:(void (^)(WKNavigationResponsePolicy))decide {
+    // WebKit can commit an empty document for a typed 204. A No Content
+    // response must leave the current document and its origin in place.
+    if (response.isForMainFrame && [response.response isKindOfClass:NSHTTPURLResponse.class] &&
+        ((NSHTTPURLResponse *)response.response).statusCode == 204) {
+        decide(WKNavigationResponsePolicyCancel);
+        return;
+    }
     NSURL *url = response.response.URL;
     Disposition result = policy(url, !response.isForMainFrame, [_browser isStartPage:url]);
     if (result == Web || result == DownloadOnly || result == Embedded) {
@@ -205,12 +213,16 @@ VEIN_FEATURE(VeinTrust)
         }
     }
     BOOL allow = result == Web || result == Internal || result == Embedded;
+    if (allow && response.isForMainFrame) {
+        [_sites objectForKey:view].responseURL = url;
+    }
     decide(allow ? WKNavigationResponsePolicyAllow : WKNavigationResponsePolicyCancel);
 }
 
 - (void)webView:(WKWebView *)view didStartProvisionalNavigation:(WKNavigation *)navigation {
     VeinSite *site = [_sites objectForKey:view];
     site.navigation = navigation;
+    site.responseURL = nil;
     site.warning = nil;
     [self refresh:view];
     for (id<VeinNavigationObserver> observer in [self observersFor:_cmd]) {
@@ -226,9 +238,13 @@ VEIN_FEATURE(VeinTrust)
 
 - (void)webView:(WKWebView *)view didCommitNavigation:(WKNavigation *)navigation {
     VeinSite *site = [_sites objectForKey:view];
-    // A second request can already own view.URL while the preceding
-    // document commits. Only the current history item belongs to that page.
+    // A second request may already own view.URL. Use the history item
+    // unless the committing navigation's main response confirms the URL.
+    // Reload after an interrupted traversal can leave the cursor behind.
     NSURL *committed = view.backForwardList.currentItem.URL;
+    if (site.navigation == navigation && [site.responseURL isEqual:view.URL]) {
+        committed = site.responseURL;
+    }
     NSURLComponents *parts = committed ? [NSURLComponents componentsWithURL:committed resolvingAgainstBaseURL:NO] : nil;
     parts.user = nil;
     parts.password = nil;

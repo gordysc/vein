@@ -238,6 +238,9 @@ VEIN_FEATURE(VeinNavigation)
     // A new document (including a change of origin) must commit first.
     WKBackForwardListItem *item = view.backForwardList.currentItem;
     NSURL *reported = view.URL;
+    // A retained page can still replace its own URL while the cursor
+    // points at a failed traversal. Follow the page's entry in that case.
+    if (![reported isEqual:item.URL] && [reported isEqual:address.item.URL]) item = address.item;
     // replaceState may change the URL of an existing item in place.
     BOOL interrupted = item == address.interruptedItem && [reported isEqual:address.interruptedURL];
     BOOL followsDocument = !interrupted && [reported isEqual:item.URL] &&
@@ -246,8 +249,8 @@ VEIN_FEATURE(VeinNavigation)
         // WebKit can advance both URL and currentItem before deciding
         // whether the traversal needs a new document. Remember the URL
         // we would otherwise lose while following pushState and hashes.
-        if (view.loading && item != address.item) {
-            address.beforeTraversal = address.committed;
+        if (item != address.item) {
+            if (view.loading) address.beforeTraversal = address.committed;
             address.item = item;
         }
         if (![reported isEqual:address.committed]) address.failed = NO;
@@ -349,7 +352,10 @@ VEIN_FEATURE(VeinNavigation)
     VeinTrust *trust = [self.browser featureOfClass:VeinTrust.class];
     address.committed = [trust committedURLForWebView:view];
     address.loadingDocument = navigation;
-    address.item = view.backForwardList.currentItem;
+    WKBackForwardListItem *item = view.backForwardList.currentItem;
+    if ([item.URL isEqual:address.committed] || ![address.item.URL isEqual:address.committed]) {
+        address.item = item;
+    }
     address.interruptedItem = nil;
     address.interruptedURL = nil;
     address.beforeTraversal = nil;
