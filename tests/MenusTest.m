@@ -55,10 +55,25 @@ static void CheckFocus(VeinBrowser *browser) {
     NSWindow *window = browser.window;
     NSTextField *address = browser.addressField;
     Shortcut(window, @"l", NSEventModifierFlagCommand);
-    CHECK(address.currentEditor && address.accessibilityLabel.length);
+    CHECK(address.currentEditor && [address.accessibilityLabel isEqual:@"Address"]);
     CHECK(address.focusRingType != NSFocusRingTypeNone);
     address.currentEditor.selectedRange = NSMakeRange(1, 3);
     dispatch_block_t restore = VeinCaptureFocus(browser);
+    // A transient panel can bind Escape locally without intercepting page keys.
+    NSPanel *dialog = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 180, 60)
+        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
+        backing:NSBackingStoreBuffered defer:NO];
+    dialog.releasedWhenClosed = NO;
+    NSButton *cancel = [NSButton buttonWithTitle:@"Cancel" target:dialog action:@selector(performClose:)];
+    cancel.keyEquivalent = @"\x1b";
+    [dialog.contentView addSubview:cancel];
+    [dialog orderFront:nil];
+    CHECK([window makeFirstResponder:browser.webView]);
+    CHECK([dialog performKeyEquivalent:Key(dialog, @"\x1b", 0, 53)]);
+    CHECK(!dialog.visible);
+    restore();
+    CHECK(address.currentEditor && NSEqualRanges(address.currentEditor.selectedRange, NSMakeRange(1, 3)));
+
     // Use another text field in the same window to exercise shared field editors.
     NSTextField *panel = [NSTextField textFieldWithString:@"Find"];
     [browser.bottomRows addArrangedSubview:panel];
@@ -83,6 +98,22 @@ static void CheckFocus(VeinBrowser *browser) {
     WAIT([Evaluate(browser.webView, @"entry.value") isEqual:@"abd"]);
 }
 
+static void CheckWindowRouting(VeinBrowser *browser) {
+    NSMenu *original = NSApp.mainMenu;
+    VeinBrowser *other = [VeinBrowser new];
+    VeinTabs *tabs = [other featureOfClass:VeinTabs.class];
+    // Tests need not activate the app or take keyboard focus from the desktop.
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    [center postNotificationName:NSWindowDidBecomeMainNotification object:other.window];
+    CHECK(NSApp.mainMenu != original);
+    Shortcut(other.window, @"t", NSEventModifierFlagCommand);
+    CHECK(tabs.webViews.count == 2);
+    [center postNotificationName:NSWindowDidBecomeMainNotification object:browser.window];
+    CHECK(NSApp.mainMenu == original);
+    [other.window close];
+    CHECK(NSApp.mainMenu == original);
+}
+
 void VeinTest(VeinBrowser *browser) {
     NSWindow *window = browser.window;
     VeinTabs *tabs = [browser featureOfClass:NSClassFromString(@"VeinTabs")];
@@ -92,12 +123,25 @@ void VeinTest(VeinBrowser *browser) {
     NSMenu *view = [NSApp.mainMenu itemWithTitle:@"View"].submenu;
     NSMenu *list = [[NSApp.mainMenu itemWithTitle:@"Window"].submenu itemWithTitle:@"Tabs"].submenu;
     CHECK(history && view && list);
+    NSMenu *edit = [NSApp.mainMenu itemWithTitle:@"Edit"].submenu;
+    CHECK([edit itemWithTitle:@"Redo"].action == @selector(redo:));
+    CHECK([edit itemWithTitle:@"Redo"].target == nil);
+    CHECK([[edit itemWithTitle:@"Redo"].keyEquivalent isEqual:@"Z"]);
+    CHECK([[NSApp.mainMenu itemWithTitle:@"File"].submenu itemWithTitle:@"Close Window"].action == @selector(performClose:));
+    CheckWindowRouting(browser);
+    CHECK(tabs.webViews.count == 1);
+    [window setContentSize:window.contentMinSize];
+    browser.addressField.font = [NSFont systemFontOfSize:26];
+    [window.contentView layoutSubtreeIfNeeded];
+    CHECK(browser.addressField.visibleRect.size.width > 80);
+    CHECK(browser.addressField.visibleRect.size.height >= browser.addressField.fittingSize.height);
     [window makeFirstResponder:first];
     WAIT(!first.loading && [browser isStartPage:first.URL]);
     Load(first, @"/first");
     WAIT(!first.loading && [first.title isEqual:@"First"]);
     WAIT([browser.addressField.stringValue isEqual:first.URL.absoluteString]);
-    CHECK(!Button(browser.leadingControls, @"Forward").accessibilityEnabled);
+    NSButton *forward = Button(browser.leadingControls, @"Forward");
+    CHECK(forward && !forward.accessibilityEnabled);
     CHECK(Button(browser.leadingControls, @"Reload").accessibilityEnabled);
     CheckFocus(browser);
 

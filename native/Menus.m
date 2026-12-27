@@ -145,7 +145,7 @@ static NSMenu *fallbackMenu;
 
 - (void)activate:(NSNotification *)notification {
     NSMenu *root = MainMenu(self.browser);
-    NSMenu *app = root.itemArray.firstObject.submenu;
+    NSMenu *app = VeinMenu(self.browser, @"Vein");
     // Append after feature registration, below Settings and other app items.
     if ([app indexOfItemWithTarget:NSApp andAction:@selector(terminate:)] == -1) {
         if (app.numberOfItems) [app addItem:NSMenuItem.separatorItem];
@@ -166,6 +166,7 @@ static NSMenu *fallbackMenu;
 
 - (void)windowWillClose {
     [NSNotificationCenter.defaultCenter removeObserver:self];
+    [self.tabMenu removeAllItems];
     if (NSApp.mainMenu == MainMenu(self.browser)) {
         NSApp.windowsMenu = nil;
         NSApp.servicesMenu = nil;
@@ -187,7 +188,8 @@ static NSMenu *fallbackMenu;
 - (void)switchFocus:(id)sender {
     NSWindow *window = self.browser.window;
     NSResponder *first = window.firstResponder;
-    if ([first isKindOfClass:NSView.class] && [(NSView *)first isDescendantOf:self.browser.webView]) {
+    if ([first isKindOfClass:NSView.class] &&
+        [(NSView *)first isDescendantOf:self.browser.webView]) {
         [self.browser focusAddress];
     } else {
         [window makeFirstResponder:self.browser.webView];

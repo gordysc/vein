@@ -1,0 +1,56 @@
+# Keyboard and VoiceOver walkthrough
+
+Use a disposable profile and the loopback pages in the tab test fixture. Run
+`make test` to repeat the automated checks. The menu test sends AppKit key
+events within Vein. It does not send keystrokes to other apps.
+
+| Action | Keys |
+| --- | --- |
+| Select the address | Command-L |
+| Move between the address and the page | F6 (Fn-F6 on some keyboards) |
+| Open or close a tab | Command-T or Command-W |
+| Move to the next or previous tab | Control-Tab or Control-Shift-Tab |
+| Select one of the first eight tabs | Command-1 through Command-8 |
+| Select the last tab | Command-9 |
+| Back or Forward | Command-[ or Command-] |
+| Reload or stop a load | Command-R or Command-period |
+| Close the window | Command-Shift-W |
+
+## Keyboard only
+
+1. Select the address, enter the local first page and press Return. Use F6
+   twice and check that focus moves to the address and back. With keyboard
+   navigation enabled, use Tab and Shift-Tab through the visible controls.
+   Check that the focus ring follows the focused control.
+2. In a page input, enter text, move the caret, press Delete and use Undo.
+   The text should change and the browser should stay on the page.
+3. Follow a link, go back, go forward and reload. Stop a slow load. Check
+   that Stop changes back to Reload.
+4. Open enough tabs to overflow the strip. Cycle in both directions and use
+   the number keys. Use Control-F2 (or Fn-Control-F2) to reach the menu bar.
+   In Window → Tabs, check the selected item and choose a tab outside the
+   visible strip. Close it and check which page receives focus.
+5. Open a transient panel and press Escape. Check that the panel dismisses
+   and focus returns to its opener. If the opener has gone away, check that
+   the active page receives focus.
+
+## VoiceOver and larger text
+
+On a test desktop with VoiceOver already running, repeat the walkthrough.
+Use the VoiceOver cursor to inspect the address and its value, the tab names
+and selected state, and the available and dimmed navigation controls. Check
+that the active page's loading failure is announced and that its recovery
+actions have names. Repeat at larger system text sizes in a narrow window.
+Check that the address, navigation and tab commands remain reachable.
+
+## Verification record
+
+On macOS 27.3 arm64, the automated walkthrough exercised the shortcuts,
+editing inside a WebKit input, the address focus ring setting, a test panel
+with an Escape button, selection restoration, overflow and window routing.
+It queried AppKit accessibility properties and checked a 26-point address
+field at minimum window width. The test used local pages and disposable data.
+
+Manual keyboard traversal, spoken VoiceOver output, the failure UI from #8,
+and system-wide text scaling still need a desktop pass. VoiceOver was off
+and no assistive settings were changed.
