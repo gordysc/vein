@@ -2,11 +2,16 @@
 #import "Tabs.h"
 #import <objc/runtime.h>
 
-#define CHECK(c) do { if (!(c)) { fprintf(stderr, "Contexts check failed at line %d: %s\n", __LINE__, #c); exit(1); } } while (0)
-#define WAIT(c) do { NSDate *end = [NSDate dateWithTimeIntervalSinceNow:5]; while (!(c)) { \
-    CHECK(end.timeIntervalSinceNow > 0); \
+// CI keeps the numeric line only. The assertion stays in the local log.
+#define CHECK_AT(c, line) do { if (!(c)) { \
+    fprintf(stderr, "Contexts check failed at line %d\nAssertion: %s\n", line, #c); exit(1); \
+} } while (0)
+#define CHECK(c) CHECK_AT(c, __LINE__)
+#define WAIT_AT(c, line) do { NSDate *end = [NSDate dateWithTimeIntervalSinceNow:5]; while (!(c)) { \
+    CHECK_AT(end.timeIntervalSinceNow > 0, line); \
     [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]]; \
 } } while (0)
+#define WAIT(c) WAIT_AT(c, __LINE__)
 
 // Substitute only the app-launch boundary. Even if cancellation regresses,
 // this test cannot invoke the user's mail client.
@@ -59,11 +64,12 @@ static NSView *Find(NSView *view, NSString *label, BOOL button) {
     return nil;
 }
 
-static void Choose(NSWindow *window, NSString *label) {
-    WAIT(Find(window.attachedSheet.contentView, label, YES));
+#define Choose(window, label) ChooseAt(window, label, __LINE__)
+static void ChooseAt(NSWindow *window, NSString *label, int line) {
+    WAIT_AT(Find(window.attachedSheet.contentView, label, YES), line);
     NSWindow *sheet = window.attachedSheet;
     [(NSButton *)Find(sheet.contentView, label, YES) performClick:nil];
-    WAIT(window.attachedSheet != sheet);
+    WAIT_AT(window.attachedSheet != sheet, line);
 }
 
 static id Evaluate(WKWebView *view, NSString *script) {
