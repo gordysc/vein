@@ -1,6 +1,8 @@
 #import "TestApp.h"
+#import "AddressMatches.h"
 #import "Bookmarks.h"
 #import "ClearData.h"
+#import "Menus.h"
 #import "Profile.h"
 #import "Session.h"
 #import "Tabs.h"
@@ -56,6 +58,7 @@ static void CheckSession(WKWebView *view, BOOL signedIn) {
 static id Find(NSView *view, Class type, NSString *text) {
     if ([view isKindOfClass:type]) {
         if (!text) return view;
+        if ([view.accessibilityLabel isEqual:text]) return view;
         if (type == NSButton.class && [[(NSButton *)view title] isEqual:text]) return view;
         if (type == NSTextField.class && [[(NSTextField *)view stringValue] containsString:text]) return view;
     }
@@ -70,6 +73,53 @@ static void Click(NSWindow *sheet, NSString *title) {
     NSButton *button = Find(sheet.contentView, NSButton.class, title);
     CHECK(button.enabled);
     [button performClick:nil];
+}
+
+static void SearchTabs(VeinBrowser *browser, NSInteger expected) {
+    NSWindow *window = browser.window;
+    [window makeKeyAndOrderFront:nil];
+    NSMenu *menu = VeinMenu(browser, @"Window");
+    NSInteger index = [menu indexOfItemWithTitle:@"Search Tabs…"];
+    CHECK(index >= 0);
+    [menu performActionForItemAtIndex:index];
+    WAIT(window.attachedSheet != nil);
+    NSView *sheet = window.attachedSheet.contentView;
+    NSTableView *table = Find(sheet, NSTableView.class, @"Open tabs");
+    NSTextField *query = Find(sheet, NSTextField.class, @"Search tabs");
+    WAIT(table.numberOfRows > 0 && query.currentEditor);
+    NSTextView *editor = (NSTextView *)query.currentEditor;
+    [editor insertText:@"HistoryTrace21" replacementRange:editor.selectedRange];
+    CHECK(table.numberOfRows == expected);
+    [editor selectAll:nil];
+    [editor insertText:@"VeinQuery85" replacementRange:editor.selectedRange];
+    CHECK(!table.numberOfRows);
+    Click(window.attachedSheet, @"Cancel");
+    WAIT(!window.attachedSheet);
+}
+
+static NSArray<NSButton *> *MatchRows(VeinBrowser *browser) {
+    NSStackView *list = Find(browser.window.contentView, NSStackView.class, @"Local address matches");
+    return list.arrangedSubviews;
+}
+
+static NSButton *Match(VeinBrowser *browser, NSString *query) {
+    [browser.window makeKeyAndOrderFront:nil];
+    [browser focusAddress];
+    NSTextView *editor = (NSTextView *)browser.addressField.currentEditor;
+    CHECK(editor);
+    [editor selectAll:nil];
+    [editor insertText:query replacementRange:editor.selectedRange];
+    CHECK([editor.string isEqual:query]);
+    CHECK(MatchRows(browser).count <= 1);
+    return MatchRows(browser).firstObject;
+}
+
+static void CheckCleared(VeinBrowser *browser) {
+    SearchTabs(browser, 0);
+    CHECK(!Match(browser, @"HistoryTrace21"));
+    CHECK([Match(browser, @"localhost").accessibilityLabel containsString:@"Bookmark"]);
+    CHECK(!Match(browser, @"VeinQuery85"));
+    [browser.window makeFirstResponder:browser.webView];
 }
 
 // Exercise the same chooser, confirmation and status sheets as the menu.
@@ -261,6 +311,10 @@ void VeinTest(VeinBrowser *browser) {
         id version = JS(view, @"window.version");
         Visit(view, [second stringByAppendingString:@"cached"]);
         CHECK([JS(view, @"window.version") isEqual:version]);
+        CHECK([VeinAddressMatches setEnabled:YES]);
+        VeinBrowser *lookup = [VeinBrowser openRegularWindow];
+        WAIT(!lookup.webView.loading && [lookup isStartPage:lookup.webView.URL]);
+        [browser.window makeKeyAndOrderFront:nil];
         @autoreleasepool {
             WKWebView *other = [tabs openRequest:nil background:NO];
             Visit(other, [first stringByAppendingString:@"#VeinHistoryTrace21"]);
@@ -269,6 +323,8 @@ void VeinTest(VeinBrowser *browser) {
             Clear(browser, @[@"Browsing history"], @"127.0.0.1", YES, nil);
             CheckSession(other, YES);
             CHECK([Record(permissions) isEqual:both]);
+            SearchTabs(lookup, 1);
+            [browser.window makeKeyAndOrderFront:nil];
             [tabs closeWebView:other];
         }
         WAIT(session.canReopenClosedTab && Record(@"session.snapshot") && [Record(@"history.visits") count] >= 3);
@@ -295,8 +351,22 @@ void VeinTest(VeinBrowser *browser) {
         CHECK(![JS(view, @"window.version") isEqual:version]);
         CheckSession(view, YES);
 
+        // The closed page is still a history match. Keep the old control
+        // alive while a different window clears its source.
+        SearchTabs(lookup, 0);
+        NSButton *old = Match(lookup, @"HistoryTrace21");
+        CHECK([old.accessibilityLabel hasPrefix:@"History"] && [old.accessibilityLabel containsString:first]);
+        [(NSTextView *)lookup.addressField.currentEditor doCommandBySelector:@selector(moveDown:)];
+        CHECK(old.state == NSControlStateValueOn);
+        [browser.window makeKeyAndOrderFront:nil];
+        CHECK(MatchRows(lookup).firstObject == old);
         Clear(browser, @[@"Browsing history"], nil, NO, nil);
         CHECK(!Record(@"history.visits") && !Record(@"session.snapshot") && !session.canReopenClosedTab);
+        CHECK(!MatchRows(lookup).count);
+        [old performClick:nil];
+        CheckCleared(lookup);
+        CHECK([lookup isStartPage:lookup.webView.URL] && !lookup.webView.loading);
+        [lookup.window close];
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
         if (@available(macOS 26.0, *)) {
             __block BOOL checked = NO;
@@ -313,6 +383,7 @@ void VeinTest(VeinBrowser *browser) {
         CHECK([[NSString stringWithContentsOfFile:file encoding:NSUTF8StringEncoding error:NULL] isEqual:@"keep"]);
         if ([phase isEqual:@"restart"]) {
             CHECK(!Record(@"history.visits") && !Record(@"session.snapshot") && !session.canReopenClosedTab);
+            CheckCleared(browser);
             CHECK(([Record(permissions) isEqual:@{right: grant}]));
             CHECK([NSClassFromString(@"VeinSession") setRestoreOnStartup:NO error:NULL]);
             Visit(view, first);

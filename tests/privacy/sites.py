@@ -1,12 +1,15 @@
 """Serve two synthetic origins interactively or for one integration test."""
 
 import os
+import re
 import subprocess
 import sys
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from threading import Event
+
+from check_artifacts import check_artifacts
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
@@ -52,8 +55,16 @@ def sites():
 if __name__ == "__main__":
     with sites() as (a, b):
         if sys.argv[1:]:
-            sys.exit(subprocess.call(sys.argv[1:], env=dict(
-                os.environ, VEIN_PRIVACY_A=a, VEIN_PRIVACY_B=b)))
+            try:
+                result = subprocess.run(sys.argv[1:], capture_output=True, env=dict(
+                    os.environ, VEIN_PRIVACY_A=a, VEIN_PRIVACY_B=b))
+            except OSError:
+                sys.exit("Cannot launch the privacy fixture test.")
+            check_artifacts(["VeinClear27", "VeinPrivate27"], [], result.stdout, result.stderr)
+            if result.returncode:
+                detail = re.search(rb"^Privacy check failed on line \d+[.]$", result.stderr, re.MULTILINE)
+                sys.exit(detail[0].decode("ascii") if detail else "Privacy fixture launch failed.")
+            sys.exit(0)
         print(f"Open {a} in a disposable profile. Press Ctrl-C here to stop.", flush=True)
         try:
             Event().wait()
