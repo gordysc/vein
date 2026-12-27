@@ -2,6 +2,7 @@
 set -euo pipefail
 
 # Keep all commits, tags, builds and install destinations in an offline fixture.
+built_app="$PWD/build/Vein.app"
 sandbox=$(mktemp -d /tmp/vein-package-test.XXXXXXXX)
 trap 'rm -rf "$sandbox"' EXIT
 mkdir "$sandbox/source"
@@ -47,11 +48,11 @@ VEIN_SIGNING_IDENTITY=- VEIN_NOTARY_PROFILE=fixture reject 'Keychain' v1.2.3 --r
 # A stale ignored build must never be reused.
 mkdir -p build/Vein.app/Contents
 touch build/Vein.app/Contents/stale
-scripts/package.sh v1.2.3
+BLOOD_TOOLCHAIN=fixture BLOOD_TOOLCHAIN_AUTO=0 scripts/package.sh v1.2.3
 archive=Vein-1.2.3-macos-arm64-local.zip
 (cd build && shasum -a 256 -c "$archive.sha256")
 install="$sandbox/Applications"
-ditto -x -k "build/$archive" "$install"
+unzip -q "build/$archive" -d "$install"
 app="$install/Vein.app"
 contents="$app/Contents"
 codesign --verify --deep --strict "$app"
@@ -72,3 +73,37 @@ toolchain=$(dirname "$(realpath "$(command -v blood)")")
 for notice in LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt; do
     cmp "$toolchain/$notice" "$resources/Blood/$notice"
 done
+
+# Reuse make test's unversioned bundle for the offline release scenarios.
+ditto "$built_app" "$sandbox/template.app"
+printf 'build:\n\t@ditto "%s/template.app" build/Vein.app\n' "$sandbox" > Makefile
+git commit -qm 'reuse test build' Makefile
+git tag v1.2.4
+mkdir "$sandbox/bin"
+for tool in codesign xcrun syspolicy_check; do
+    ln -s "$PWD/tests/support/package-tool.sh" "$sandbox/bin/$tool"
+done
+export PATH="$sandbox/bin:$PATH"
+export VEIN_SIGNING_IDENTITY=fixture-identity VEIN_NOTARY_PROFILE=fixture-profile
+release=Vein-1.2.4-macos-arm64.zip
+export failure
+reject_release() {
+    failure=$1
+    reject "$2" v1.2.4 --release
+    test ! -e "build/$release"
+    test ! -e "build/$release.sha256"
+    if grep -Eq 'fixture-identity|fixture-profile' "$sandbox/log"; then
+        echo 'release printed a Keychain reference' >&2
+        exit 1
+    fi
+}
+reject_release signing 'signing failed'
+reject_release identity 'Developer ID Application signature required'
+reject_release submit 'notarization failed'
+reject_release invalid 'notarization was not accepted'
+reject_release staple 'stapling failed'
+reject_release ticket 'missing or invalid ticket'
+reject_release policy 'distribution assessment failed'
+failure=none
+scripts/package.sh v1.2.4 --release
+(cd build && shasum -a 256 -c "$release.sha256")

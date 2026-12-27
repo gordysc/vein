@@ -8,7 +8,8 @@ notarization can be completed and tested.**
 ## Build a local test ZIP
 
 Use the [build prerequisites](../README.md#build-and-run) and the complete
-Blood 0.0.25 toolchain, including the notice files beside the compiler.
+Blood 0.0.25 toolchain on PATH, including the notice files beside the compiler.
+Packaging disables automatic downloads and ignores `BLOOD_TOOLCHAIN` overrides.
 From the repository root at a clean, already tagged commit, run the following
 with the actual tag in place of the example.
 
@@ -31,7 +32,8 @@ the Vein icon, `Contents/Resources/LICENSE` and the toolchain notices in
 
 `make test` exercises packaging in a temporary local Git repository with
 synthetic tags. It verifies the extracted bundle, its signature, version,
-architecture, notices and checksum. It needs no signing credentials.
+architecture, notices and checksum. It simulates the release checks offline
+with an ad hoc signature. It needs no signing credentials.
 
 ## Distribution build for authorized maintainers
 
@@ -54,30 +56,51 @@ extracts that ZIP and checks the signature, ticket and macOS distribution
 assessment before writing the deliverables. It never publishes them. Stop
 on any error. A previous build may still be in the output directory.
 
+For a rejected submission, inspect Apple's history and log privately on the
+authorized Mac. Use the matching submission ID from the history and save
+the log outside the checkout. Keep both outputs private.
+
+```sh
+xcrun notarytool history --keychain-profile "$VEIN_NOTARY_PROFILE"
+xcrun notarytool log "$submission_id" "$private_log_path" --keychain-profile "$VEIN_NOTARY_PROFILE"
+```
+
 ## Install, upgrade and remove
 
 1. On a clean supported Mac with normal security settings, download the
    distribution ZIP and its matching `.sha256` file to the same folder.
-   Run the checksum command above from that folder without `cd build &&`.
-   Stop if verification fails.
-2. Expand the ZIP in Finder. Drag `Vein.app` to Applications and launch it
+   If Safari expands the ZIP automatically, restore the original ZIP from
+   the Trash or download it again with automatic opening turned off.
+   In Terminal, run this in the download folder with the actual version.
+
+   ```sh
+   shasum -a 256 -c Vein-1.2.3-macos-arm64.zip.sha256
+   ```
+
+   Stop unless the matching ZIP reports `OK`.
+2. Expand the verified ZIP in Finder. Drag `Vein.app` to Applications and launch it
    there. If macOS blocks it, stop and report the failure.
 3. To upgrade, quit Vein with Command-Q. Replace the entire app in Applications
    with the verified new copy. Keep the same macOS account and leave its
    Library alone.
 4. To uninstall, quit Vein and move the app to the Trash. This leaves user
-   data in place. The V1 profile lives in
-   `~/Library/Application Support/Vein/profile.plist`. WebKit manages site
-   data separately under `~/Library/WebKit/org.gordysc.vein/`. macOS may
-   retain caches and preferences for `org.gordysc.vein`. Removing the app
-   leaves downloaded files where the user saved them.
+   data in place. Builds with the [V1 profile](https://github.com/gordysc/vein/issues/10)
+   store it in `~/Library/Application Support/Vein/profile.plist`. WebKit
+   manages site data separately. Depending on the macOS version, check
+   `~/Library/WebKit/` and `~/Library/HTTPStorages/` for `org.gordysc.vein`
+   data, including sign-in sessions. macOS can retain caches and preferences
+   for that identifier. Downloads remain where the user saved them.
 
 ## Release acceptance check
 
 Use a disposable account on a clean Apple silicon Mac with no developer
-tools. Install a previously signed version as above, open a controlled test
-page, save a recognizable test bookmark and quit. Upgrade to the candidate,
-relaunch, verify the bookmark and load the page again. Quit, uninstall and
-check that the profile remains. Record both versions, macOS version, checksum
-result and any failures. Keep paths and browsing data out of shared logs.
+tools. Install a previously signed version as above. Check that WebKit renders
+the bundled start page and its icon. Change a persistent setting, quit with
+Command-Q and upgrade to the candidate. Relaunch, verify the setting and
+load the start page again. Quit, uninstall and check that the profile remains.
+
+On a second test Mac with a loopback fixture server, repeat the upgrade
+with a bookmark to the local page and open it after relaunch. Record both
+versions, macOS version, checksum result and any failures. Keep paths and
+browsing data out of shared logs.
 A local ad hoc build cannot prove this distribution check.
