@@ -49,7 +49,8 @@ On macOS 27.3 arm64, the automated walkthrough exercised the shortcuts,
 editing inside a WebKit input, the address focus ring setting, a test panel
 with an Escape button, draft and selection restoration, overflow and
 window routing. It also checked that an attached sheet blocks tab commands
-and that a minimized window retains its menu when the other window closes.
+without losing tab names or selection. A minimized window retained its menu
+when the other window closed and ignored Command-W and Command-T.
 It queried AppKit accessibility properties and checked a 26-point address
 field at minimum window width. The test used local pages and disposable data.
 
@@ -57,6 +58,7 @@ A separate disposable build with #8 verified the error group's accessible
 name and role, and that F6 reached a visible recovery button and returned
 to the address field. All nine recovery steps passed.
 
-Manual keyboard traversal, spoken VoiceOver output including failure
-announcements, and system-wide text scaling still need a desktop pass.
+Manual keyboard traversal, Command-W in a separate key panel, spoken
+VoiceOver output including failure announcements, and system-wide text
+scaling still need a desktop pass.
 VoiceOver was off and no assistive settings were changed.

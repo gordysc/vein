@@ -230,7 +230,7 @@ static NSMenu *fallbackMenu;
         if (![key.windowController isKindOfClass:VeinBrowser.class]) [key performClose:sender];
         return;
     }
-    [self.tabs closeWebView:self.browser.webView];
+    if (!self.browser.window.miniaturized) [self.tabs closeWebView:self.browser.webView];
 }
 - (void)goBack:(id)sender { [self.navigation goBack:sender]; }
 - (void)goForward:(id)sender { [self.navigation goForward:sender]; }
@@ -278,6 +278,12 @@ static NSMenu *fallbackMenu;
 }
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (item.menu == self.tabMenu) {
+        WKWebView *view = item.representedObject;
+        NSString *name = view.title.length ? view.title : view.URL.host;
+        item.title = [NSString stringWithFormat:@"%ld. %@", item.tag, name ?: @"New Tab"];
+        item.state = view == self.browser.webView ? NSControlStateValueOn : NSControlStateValueOff;
+    }
     NSWindow *key = NSApp.keyWindow;
     BOOL otherWindow = key && key != self.browser.window;
     if (item.action == @selector(closeTab:)) {
@@ -289,17 +295,12 @@ static NSMenu *fallbackMenu;
                ![key.windowController isKindOfClass:VeinBrowser.class] &&
                (key.styleMask & NSWindowStyleMaskClosable);
     }
+    if (self.browser.window.miniaturized) return NO;
     if (item.action == @selector(goBack:)) return self.navigation.canGoBack;
     if (item.action == @selector(goForward:)) return self.navigation.canGoForward;
     if (item.action == @selector(reload:)) return self.navigation.canReload;
     if (item.action == @selector(stop:)) return self.navigation.canStop;
     if (item.action == @selector(cycleTab:)) return self.tabs.webViews.count > 1;
-    if (item.menu == self.tabMenu) {
-        WKWebView *view = item.representedObject;
-        NSString *name = view.title.length ? view.title : view.URL.host;
-        item.title = [NSString stringWithFormat:@"%ld. %@", item.tag, name ?: @"New Tab"];
-        item.state = view == self.browser.webView ? NSControlStateValueOn : NSControlStateValueOff;
-    }
     return YES;
 }
 @end

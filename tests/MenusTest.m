@@ -134,6 +134,16 @@ static void CheckSheet(VeinBrowser *browser) {
     NSMenu *file = [NSApp.mainMenu itemWithTitle:@"File"].submenu;
     [file update];
     CHECK(![file itemWithTitle:@"Open Location…"].enabled && ![file itemWithTitle:@"Close Tab"].enabled);
+    // Rebuilding the list while commands are disabled must not erase names
+    // or the selection from the accessible menu.
+    WKWebView *background = [tabs openRequest:nil background:YES];
+    NSMenu *list = [NSApp.windowsMenu itemWithTitle:@"Tabs"].submenu;
+    [list update];
+    CHECK(list.numberOfItems == 2 && ![list itemAtIndex:0].enabled);
+    CHECK([[list itemAtIndex:0].title hasPrefix:@"1. "]);
+    CHECK([list itemAtIndex:0].state == NSControlStateValueOn);
+    CHECK([list itemAtIndex:1].state == NSControlStateValueOff);
+    [tabs closeWebViewWithoutConfirmation:background];
     [window endSheet:sheet];
     WAIT(!window.attachedSheet);
 }
@@ -174,6 +184,12 @@ static void CheckWindowRouting(VeinBrowser *browser) {
     WAIT(browser.window.miniaturized);
     [other.window close];
     CHECK(NSApp.mainMenu == original && NSApp.windowsMenu);
+    VeinTabs *survivor = [browser featureOfClass:VeinTabs.class];
+    WKWebView *page = browser.webView;
+    for (NSString *key in @[@"w", @"t"]) {
+        [original performKeyEquivalent:Key(browser.window, key, NSEventModifierFlagCommand, 0)];
+        CHECK(survivor.webViews.count == 1 && browser.webView == page);
+    }
     [browser.window deminiaturize:nil];
     WAIT(!browser.window.miniaturized);
     activate(browser.window);
