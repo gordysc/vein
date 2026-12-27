@@ -9,10 +9,11 @@ Package {
                 "native/App.m"
                 "native/Browser.m"
                 "native/Profile.m"
+                "native/Media.m"
                 "native/Trust.m"
                 "native/Navigation.m"
                 "native/Tabs.m"
-                "native/Media.m"
+                "native/Contexts.m"
             ]
             c_flags: ["-fobjc-arc"]
             frameworks: ["AppKit", "WebKit", "Foundation"]
