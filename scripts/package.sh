@@ -20,6 +20,7 @@ else
 fi
 
 revision=$(git rev-parse HEAD)
+tree=$(git rev-parse "$revision^{tree}")
 tagged=$(git rev-parse --verify --quiet "refs/tags/$tag^{commit}") || fail 'tag must point to HEAD'
 [[ $tagged == "$revision" ]] || fail 'tag must point to HEAD'
 changes=$(git status --porcelain --untracked-files=all)
@@ -59,6 +60,7 @@ otool -L "$exe" | awk 'NR > 1 && $1 !~ /^\/(System\/Library|usr\/lib)\// {exit 1
 plutil -replace CFBundleVersion -string "$version" "$plist"
 plutil -replace CFBundleShortVersionString -string "$version" "$plist"
 plutil -insert VeinSourceRevision -string "$revision" "$plist"
+plutil -insert VeinSourceTree -string "$tree" "$plist"
 cp LICENSE "$contents/Resources/"
 mkdir "$contents/Resources/Blood"
 cp "$toolchain"/{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$contents/Resources/Blood/"
