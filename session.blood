@@ -1,0 +1,95 @@
+namespace vein.session
+
+// A clean session follows the preference. An interrupted one must never
+// trigger another automatic load, even when "restore" is still enabled.
+// 0 = fresh, 1 = restore, 2 = ask.
+@export("vein_session_startup")
+pub fn startup(count: u64, selected: u64, clean: bool, restore: bool) -> u8 {
+    if count == 0 || count > snapshot_limit() || selected >= count { return 0 }
+    if !clean { return 2 }
+    if restore { 1 } else { 0 }
+}
+
+@export("vein_session_limit")
+pub fn snapshot_limit() -> u64 { 128 }
+
+@export("vein_closed_limit")
+pub fn closed_limit() -> u64 { 20 }
+
+// Keep a contiguous range in strip order that includes the active page.
+@export("vein_session_offset")
+pub fn offset(selected: u64) -> u64 {
+    if selected < snapshot_limit() { 0 } else { selected + 1 - snapshot_limit() }
+}
+
+// Apply the same destination rules when recording and reading. Foundation
+// parses the host. Reject ambiguous authorities before handing them to WebKit.
+@export("vein_session_destination")
+pub fn destination(url: [u8]) -> bool {
+    if url.len() > 8192 { return false }
+    let start: u64 = 0
+    if url.len() > 7 && url.eq_ignore_ascii_case(0, 7, "http://") {
+        start = 7
+    } else if url.len() > 8 && url.eq_ignore_ascii_case(0, 8, "https://") {
+        start = 8
+    } else {
+        return false
+    }
+    let authority = true
+    for i in start..url.len() {
+        let c = url[i]
+        if c <= 32 || c == 127 || c == '\\' { return false }
+        if c == '/' || c == '?' || c == '#' {
+            if i == start { return false }
+            authority = false
+        }
+        if authority && c == '@' { return false }
+    }
+    true
+}
+
+@export("vein_session_eligible")
+pub fn eligible(persistent: bool, method: [u8], body: bool, resubmission: bool) -> bool {
+    persistent && (method.to_str() ?? "") == "GET" && !body && !resubmission
+}
+
+test "clean startup follows the preference, interrupted startup always asks" {
+    assert startup(2, 1, true, false) == 0
+    assert startup(2, 1, true, true) == 1
+    assert startup(2, 1, false, true) == 2
+    assert startup(2, 1, false, false) == 2
+    assert startup(0, 0, false, true) == 0
+    assert startup(2, 2, false, true) == 0
+    assert startup(snapshot_limit() + 1, 0, true, true) == 0
+}
+
+test "bound recovery while retaining the selected destination" {
+    assert offset(0) == 0
+    assert offset(127) == 0
+    assert offset(128) == 1
+    assert offset(250) == 123
+    assert closed_limit() == 20
+}
+
+test "exclude privileged URLs and credentials from recovery" {
+    assert destination("HTTPS://[::1]:8080/a@b?q=3#fragment")
+    assert destination("http://127.0.0.1/")
+    assert !destination("https://username:secret@localhost/")
+    assert !destination("http://@localhost")
+    assert !destination("https:///localhost")
+    assert !destination("https://bad\\host")
+    assert !destination("https://bad\nhost")
+    assert !destination("about:blank")
+    assert !destination("file:///start.html")
+    assert !destination("vein://settings")
+    assert !destination("javascript:alert(0)")
+}
+
+test "only persistent body-free GETs can be replayed" {
+    assert eligible(true, "GET", false, false)
+    assert !eligible(false, "GET", false, false)
+    assert !eligible(true, "POST", false, false)
+    assert !eligible(true, "GET", true, false)
+    assert !eligible(true, "GET", false, true)
+    assert !eligible(true, "", false, false)
+}
