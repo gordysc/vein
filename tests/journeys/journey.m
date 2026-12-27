@@ -23,12 +23,16 @@ static void click(WKWebView *view, NSString *selector) {
     NSPoint p = NSMakePoint([point[0] doubleValue], [point[1] doubleValue]);
     if (!view.flipped) p.y = NSHeight(view.bounds) - p.y;
     require(view.window && NSPointInRect(p, view.bounds), "control outside web view");
+    // An inactive window can consume the first click just to become active.
+    NSView *hit = [view hitTest:[view convertPoint:p toView:view.superview]];
+    require(hit != nil, "control has no mouse target");
     p = [view convertPoint:p toView:nil];
     for (int i = 0; i < 2; i++) {
         NSEvent *event = [NSEvent mouseEventWithType:i ? NSEventTypeLeftMouseUp : NSEventTypeLeftMouseDown
             location:p modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
-            windowNumber:view.window.windowNumber context:nil eventNumber:i clickCount:1 pressure:1];
-        [view.window sendEvent:event];
+            windowNumber:view.window.windowNumber context:nil eventNumber:1 clickCount:1 pressure:1];
+        if (event.type == NSEventTypeLeftMouseDown) [hit mouseDown:event];
+        else [hit mouseUp:event];
     }
 }
 
