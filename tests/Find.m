@@ -197,6 +197,32 @@ void VeinTest(VeinBrowser *browser) {
     Check([field.stringValue isEqual:@"Passage"] && field.currentEditor == window.firstResponder);
     Type(browser, @"New route");
     CheckMatch(browser, @"1 of 1", @"New route");
+    // Grow a results list after wrapping. A URL refresh should keep the
+    // ordinal the user saw and leave their new scroll position alone.
+    Page(first, @"passage.textContent = 'one ONE One'; true");
+    Type(browser, @"one");
+    CheckMatch(browser, @"1 of 3", @"one");
+    Key(window, @"G", 5, cmd | NSEventModifierFlagShift);
+    CheckMatch(browser, @"3 of 3", @"One");
+    Page(first, @"scrollTo(0, 0); passage.append(' oNE'); history.replaceState({}, '', '/more'); true");
+    CheckMatch(browser, @"3 of 4", @"One");
+    Check([Page(first, @"scrollY === 0") boolValue]);
+    Key(window, @"g", 5, cmd);
+    CheckMatch(browser, @"4 of 4", @"oNE");
+    Key(window, @"g", 5, cmd);
+    CheckMatch(browser, @"1 of 4", @"one");
+    Page(first, @"passage.append(' OnE'); history.replaceState({}, '', '/again'); true");
+    CheckMatch(browser, @"1 of 5", @"one");
+    // A scroll-tracking update during rapid Find Next must not leave the
+    // second match highlighted below the viewport.
+    Page(first, @"document.querySelector('a').textContent = 'Marker'; passage.textContent = 'MARKER';"
+                "window.onscroll = () => { history.replaceState({}, '', '/tracking'); }; true");
+    Type(browser, @"marker");
+    Key(window, @"g", 5, cmd);
+    Check(WaitFor(^BOOL { return [first.URL.path isEqual:@"/tracking"]; }));
+    CheckMatch(browser, @"2 of 2", @"MARKER");
+    Check([Page(first, @"passage.getBoundingClientRect().top >= 0 &&"
+                       " passage.getBoundingClientRect().bottom <= innerHeight") boolValue]);
     [window makeFirstResponder:first];
     Key(window, @"\e", 53, 0);
     Check(WaitFor(^BOOL { return !Field(browser.topRows, @"Find on Page"); }));

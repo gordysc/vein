@@ -181,30 +181,31 @@ VEIN_FEATURE(VeinFind)
         inFrame:nil inContentWorld:_world completionHandler:^(id result, NSError *error) {
         if (generation != self->_generation || view != self->_searchedView) return;
         self->_searching = NO;
-        if (self->_pending != FindIdle) {
-            FindRequest pending = self->_pending;
-            self->_pending = FindIdle;
-            [self search:pending];
+        FindRequest pending = self->_pending;
+        self->_pending = FindIdle;
+        if (pending == FindReveal) {
+            [self search:FindReveal];
             return;
         }
         if (error) {
-            self->_status.stringValue = @"Find unavailable";
+            if (pending == FindRefresh) [self search:FindRefresh];
+            else self->_status.stringValue = @"Find unavailable";
             return;
         }
         self->_total = [result longLongValue];
-        if (!self->_total) {
-            self->_status.stringValue = query.length ? @"No matches" : @"";
-            return;
-        }
-        // A move made before the first result, or a changed document,
-        // can require a different ordinal once the new count is known.
+        // Store the wrapped ordinal so appending text can't move the
+        // highlight. Finish a requested move before any passive refresh.
         int64_t target = vein_find_position(self->_total, self->_moves);
-        if (target != position) {
-            self->_moves = target - 1;
+        self->_moves = target ? target - 1 : 0;
+        if (target && target != position) {
             [self search:request];
-            return;
+        } else if (pending == FindRefresh) {
+            [self search:FindRefresh];
+        } else if (!target) {
+            self->_status.stringValue = query.length ? @"No matches" : @"";
+        } else {
+            self->_status.stringValue = [NSString stringWithFormat:@"%lld of %lld", position, self->_total];
         }
-        self->_status.stringValue = [NSString stringWithFormat:@"%lld of %lld", position, self->_total];
     }];
 }
 

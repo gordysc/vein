@@ -24,8 +24,9 @@ events within Vein. It does not send keystrokes to other apps.
 Find searches visible text in the main HTML document. It ignores case
 and treats straight and curly quotes as distinct. It skips embedded
 frames, shadow trees, form values and PDFs. The page can inspect the
-highlighted range through its CSS highlight registry. Zoom uses 10-point
-steps from 50% to 200%.
+highlighted range through its CSS highlight registry. If the page loads
+more text after a search or URL change, use Next or Previous to update the
+count. Zoom uses 10-point steps from 50% to 200%.
 
 ## Keyboard only
 
