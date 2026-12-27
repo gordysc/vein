@@ -15,6 +15,22 @@ static NSURL *Link(NSString *suffix) {
     return [NSURL URLWithString:[origin stringByAppendingString:suffix]];
 }
 
+// Launch Services delivers the first batch before the browser exists.
+@interface ColdLinks : NSObject
+@end
+
+@implementation ColdLinks
++ (void)load {
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(launch:)
+        name:NSApplicationWillFinishLaunchingNotification object:nil];
+}
+
++ (void)launch:(NSNotification *)notification {
+    [NSApp.delegate application:NSApp openURLs:@[Link(@"/first"), [NSURL URLWithString:@"file:///"],
+                                                Link(@"/second?q=a%20b#part")]];
+}
+@end
+
 static void CheckPages(VeinBrowser *browser, VeinTabs *tabs, NSArray<NSString *> *paths) {
     CHECK(tabs.webViews.count == paths.count);
     NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:10];
@@ -38,7 +54,7 @@ static void CheckPages(VeinBrowser *browser, VeinTabs *tabs, NSArray<NSString *>
 
 void VeinTest(VeinBrowser *browser) {
     VeinTabs *tabs = [browser featureOfClass:NSClassFromString(@"VeinTabs")];
-    NSArray *cold = @[@"/first", @"/second?q=a%20b#part"];
+    NSArray *cold = @[@"/first", @"/second?q=a%20b#part", @"/argument"];
     CheckPages(browser, tabs, cold);
     NSArray *original = tabs.webViews;
 
@@ -56,11 +72,29 @@ void VeinTest(VeinBrowser *browser) {
     NSArray *untouched = privateTabs.webViews;
     [delegate application:NSApp openURLs:@[Link(@"/third"), [NSURL URLWithString:@"about:blank"],
                                             Link(@"/fourth")]];
-    CheckPages(browser, tabs, [cold arrayByAddingObjectsFromArray:@[@"/third", @"/fourth"]]);
-    CHECK(tabs.webViews[0] == original[0] && tabs.webViews[1] == original[1]);
+    NSArray *warm = [cold arrayByAddingObjectsFromArray:@[@"/third", @"/fourth"]];
+    CheckPages(browser, tabs, warm);
+    CHECK([[tabs.webViews subarrayWithRange:NSMakeRange(0, original.count)] isEqual:original]);
     if (privateWindows) {
         CHECK([privateTabs.webViews isEqual:untouched]);
+        [browser.window performClose:nil];
+        CHECK(!browser.webView);
+        [delegate application:NSApp openURLs:@[Link(@"/last")]];
+        VeinBrowser *replacement = nil;
+        for (NSWindow *window in NSApp.windows) {
+            VeinBrowser *candidate = (id)window.windowController;
+            if ([candidate isKindOfClass:VeinBrowser.class] && candidate != private && candidate.webView) {
+                replacement = candidate;
+            }
+        }
+        CHECK(replacement && replacement != browser);
+        CheckPages(replacement, [replacement featureOfClass:NSClassFromString(@"VeinTabs")], @[@"/last"]);
+        CHECK([privateTabs.webViews isEqual:untouched]);
         [private.window performClose:nil];
+        VeinTestPass(replacement);
+    } else {
+        [delegate application:NSApp openURLs:@[Link(@"/last")]];
+        CheckPages(browser, tabs, [warm arrayByAddingObject:@"/last"]);
+        VeinTestPass(browser);
     }
-    VeinTestPass(browser);
 }

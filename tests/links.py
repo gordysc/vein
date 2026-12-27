@@ -24,8 +24,7 @@ with serve(Links) as base:
     url = base.rstrip("/")
     subprocess.run(
         ["bash", "tests/support/run-app.sh", sys.argv[1], "tests/LinksTest.m",
-         "search terms", url + "/first", "file:///", url + "/bad%xx",
-         url + "/space here", url + "/second?q=a%20b#part"],
+         "search terms", "file:///", url + "/bad%xx", url + "/space here", url + "/argument"],
         env=dict(os.environ, VEIN_LINKS_ORIGIN=url), check=True)
 
-assert sorted(requests) == ["/first", "/fourth", "/second?q=a%20b", "/third"]
+assert sorted(requests) == ["/argument", "/first", "/fourth", "/last", "/second?q=a%20b", "/third"]
