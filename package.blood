@@ -16,6 +16,7 @@ Package {
                 "native/History.m"
                 "native/Tabs.m"
                 "native/Contexts.m"
+                "native/Session.m"
                 "native/Menus.m"
                 "native/Find.m"
                 "native/Transfers.m"

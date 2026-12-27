@@ -1,4 +1,5 @@
 #import "TestApp.h"
+#import "Profile.h"
 #import "Trust.h"
 #import <Security/Security.h>
 
@@ -116,6 +117,10 @@ static void checkPolicy(VeinBrowser *browser, NSURL *file) {
         CHECK([view.URL isEqual:self.pending]);
         [self.delegate webView:view didCommitNavigation:self.commit];
         CHECK([[self.delegate committedURLForWebView:view] isEqual:committed]);
+        // Recovery must also retain the page that committed, even though
+        // view.URL already points at the request we are about to stop.
+        NSDictionary *snapshot = [VeinProfile objectForKey:@"session.snapshot" error:NULL];
+        CHECK([snapshot[@"tabs"] isEqual:@[committed.absoluteString]]);
         self.raced = YES;
         [view stopLoading];
     }

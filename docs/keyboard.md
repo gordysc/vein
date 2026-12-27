@@ -9,6 +9,7 @@ events within Vein. It does not send keystrokes to other apps.
 | Select the address | Command-L |
 | Move between the address and the page | F6 (Fn-F6 on some keyboards) |
 | Open or close a tab | Command-T or Command-W |
+| Reopen the most recently closed eligible tab | Command-Shift-T |
 | Move to the next or previous tab | Control-Tab or Control-Shift-Tab |
 | Select one of the first eight tabs | Command-1 through Command-8 |
 | Select the last tab | Command-9 |
