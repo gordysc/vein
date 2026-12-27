@@ -133,12 +133,19 @@ VEIN_FEATURE(VeinContexts)
 
 - (void)configureWebViewConfiguration:(WKWebViewConfiguration *)configuration {
     configuration.preferences.javaScriptCanOpenWindowsAutomatically = NO;
-    WKContentWorld *world = [WKContentWorld worldWithName:@"Vein.Forms"];
+    static WKContentWorld *world;
+    static WKUserScript *script;
+    static VeinScriptHandler *handler;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        world = [WKContentWorld worldWithName:@"Vein.Forms"];
+        script = [[WKUserScript alloc] initWithSource:observeForm
+            injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO inContentWorld:world];
+        handler = [[VeinScriptHandler alloc] initWithFeatureClass:VeinContexts.class];
+    });
     WKUserContentController *controller = configuration.userContentController;
-    VeinScriptHandler *handler = [[VeinScriptHandler alloc] initWithFeatureClass:self.class];
     [controller addScriptMessageHandler:handler contentWorld:world name:@"veinForm"];
-    [controller addUserScript:[[WKUserScript alloc] initWithSource:observeForm
-        injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO inContentWorld:world]];
+    [controller addUserScript:script];
 }
 
 - (void)configureWebView:(WKWebView *)view {

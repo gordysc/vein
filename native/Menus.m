@@ -105,12 +105,24 @@ dispatch_block_t VeinCaptureFocus(VeinBrowser *browser) {
     };
 }
 
-@interface VeinMenus : NSObject <VeinFeature, NSMenuItemValidation>
+@interface VeinTabMenu : NSMenu
+@end
+
+@implementation VeinTabMenu
+- (void)update {
+    [self.delegate menuNeedsUpdate:self];
+    [super update];
+}
+@end
+
+@interface VeinMenus : NSObject <VeinFeature, NSMenuDelegate, NSMenuItemValidation>
 @property(nonatomic, weak) VeinBrowser *browser;
 @property(nonatomic) NSMenu *tabMenu;
 @end
 
-@implementation VeinMenus
+@implementation VeinMenus {
+    BOOL _tabMenuFullSynced;
+}
 VEIN_FEATURE(VeinMenus)
 
 static NSMenu *fallbackMenu;
@@ -159,7 +171,9 @@ static NSMenu *fallbackMenu;
                     self, @selector(cycleTab:));
     VeinAddMenuItem(window, @"Show Last Tab", @"9", Command, self, @selector(lastTab:));
     VeinAddMenuItem(window, @"Pin Tab", @"P", Command | Shift, self, @selector(togglePin:));
-    _tabMenu = AddSubmenu(window, @"Tabs");
+    _tabMenu = [[VeinTabMenu alloc] initWithTitle:@"Tabs"];
+    [window addItemWithTitle:@"Tabs" action:NULL keyEquivalent:@""].submenu = _tabMenu;
+    _tabMenu.delegate = self;
     [window addItem:NSMenuItem.separatorItem];
     VeinAddMenuItem(window, @"Bring All to Front", @"", 0, nil, @selector(arrangeInFront:));
 
@@ -208,6 +222,7 @@ static NSMenu *fallbackMenu;
 
 - (void)windowWillClose {
     [NSNotificationCenter.defaultCenter removeObserver:self];
+    _tabMenuFullSynced = NO;
     [self.tabMenu removeAllItems];
     if (NSApp.mainMenu == MainMenu(self.browser)) {
         // A minimized browser may never receive a became-main notification.
@@ -273,42 +288,102 @@ static NSMenu *fallbackMenu;
 }
 
 - (void)lastTab:(id)sender {
-    [self.tabs selectWebView:self.tabs.webViews.lastObject];
+    VeinTabs *tabs = self.tabs;
+    NSUInteger count = tabs.tabCount;
+    if (count) [tabs selectWebView:[tabs webViewAtIndex:count - 1]];
 }
 
 - (void)selectTab:(NSMenuItem *)sender {
     [self.tabs selectWebView:sender.representedObject];
 }
 
+- (void)selectTabAtIndex:(NSUInteger)index {
+    WKWebView *view = [self.tabs webViewAtIndex:index];
+    if (view) [self.tabs selectWebView:view];
+}
+
+- (void)selectTab1:(id)sender { [self selectTabAtIndex:0]; }
+- (void)selectTab2:(id)sender { [self selectTabAtIndex:1]; }
+- (void)selectTab3:(id)sender { [self selectTabAtIndex:2]; }
+- (void)selectTab4:(id)sender { [self selectTabAtIndex:3]; }
+- (void)selectTab5:(id)sender { [self selectTabAtIndex:4]; }
+- (void)selectTab6:(id)sender { [self selectTabAtIndex:5]; }
+- (void)selectTab7:(id)sender { [self selectTabAtIndex:6]; }
+- (void)selectTab8:(id)sender { [self selectTabAtIndex:7]; }
+
+- (void)syncTabMenuLimit:(NSUInteger)maxItems {
+    VeinTabs *tabs = self.tabs;
+    NSUInteger count = MIN(tabs.tabCount, maxItems);
+    NSMenu *menu = self.tabMenu;
+    while ((NSUInteger)menu.numberOfItems > count) {
+        [menu removeItemAtIndex:menu.numberOfItems - 1];
+    }
+    for (NSUInteger i = 0; i < count; i++) {
+        WKWebView *view = [tabs webViewAtIndex:i];
+        if (i < (NSUInteger)menu.numberOfItems) {
+            NSMenuItem *item = [menu itemAtIndex:i];
+            if (item.representedObject != view) item.representedObject = view;
+            if (item.tag != (NSInteger)(i + 1)) item.tag = (NSInteger)(i + 1);
+        } else {
+            NSUInteger digit = vein_tab_shortcut(i);
+            NSString *key = digit ? @(digit).stringValue : @"";
+            NSMenuItem *item = VeinAddMenuItem(menu, @"Tab", key, digit ? Command : 0,
+                                               self, @selector(selectTab:));
+            item.representedObject = view;
+            item.tag = (NSInteger)(i + 1);
+        }
+    }
+}
+
 - (void)tabsChanged:(NSNotification *)notification {
     if (notification.object != self.tabs) return;
-    [self.tabMenu removeAllItems];
-    for (WKWebView *view in self.tabs.webViews) {
-        NSUInteger index = self.tabMenu.numberOfItems;
-        NSUInteger digit = vein_tab_shortcut(index);
-        NSString *key = digit ? @(digit).stringValue : @"";
-        NSMenuItem *item = VeinAddMenuItem(self.tabMenu, @"Tab", key, digit ? Command : 0,
-                                           self, @selector(selectTab:));
-        item.representedObject = view;
-        item.tag = index + 1;
-    }
+    [self syncTabMenuLimit:8];
+    _tabMenuFullSynced = self.tabs.tabCount <= 8;
+}
+
+- (void)menuNeedsUpdate:(NSMenu *)menu {
+    if (menu != self.tabMenu || _tabMenuFullSynced) return;
+    [self syncTabMenuLimit:NSUIntegerMax];
+    _tabMenuFullSynced = YES;
+}
+
+- (BOOL)menuHasKeyEquivalent:(NSMenu *)menu forEvent:(NSEvent *)event
+                      target:(id *)target action:(SEL *)action {
+    if (menu != self.tabMenu) return NO;
+    NSEventModifierFlags mask = NSEventModifierFlagCommand | NSEventModifierFlagShift |
+                                NSEventModifierFlagOption | NSEventModifierFlagControl;
+    if ((event.modifierFlags & mask) != Command) return NO;
+    NSString *chars = event.charactersIgnoringModifiers;
+    if (chars.length != 1) return NO;
+    unichar ch = [chars characterAtIndex:0];
+    if (ch < '1' || ch > '8') return NO;
+    NSUInteger index = (NSUInteger)(ch - '1');
+    if (vein_tab_shortcut(index) != index + 1 || index >= self.tabs.tabCount) return NO;
+    const SEL selectors[8] = {
+        @selector(selectTab1:), @selector(selectTab2:), @selector(selectTab3:), @selector(selectTab4:),
+        @selector(selectTab5:), @selector(selectTab6:), @selector(selectTab7:), @selector(selectTab8:),
+    };
+    *target = self;
+    *action = selectors[index];
+    return YES;
 }
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     if (item.action == @selector(newWindow:)) return YES;
+    VeinTabs *tabs = self.tabs;
     if (item.menu == self.tabMenu) {
         WKWebView *view = item.representedObject;
-        NSString *prefix = [self.tabs isPinnedWebView:view] ? @"Pinned, " : @"";
-        item.title = [NSString stringWithFormat:@"%ld. %@%@", item.tag, prefix, [self.tabs titleForWebView:view]];
+        NSString *prefix = [tabs isPinnedWebView:view] ? @"Pinned, " : @"";
+        item.title = [NSString stringWithFormat:@"%ld. %@%@", item.tag, prefix, [tabs titleForWebView:view]];
         item.state = view == self.browser.webView ? NSControlStateValueOn : NSControlStateValueOff;
     }
     NSWindow *key = NSApp.keyWindow;
     BOOL otherWindow = key && key != self.browser.window;
     if (item.action == @selector(togglePin:)) {
-        item.title = [self.tabs isPinnedWebView:self.browser.webView] ? @"Unpin Tab" : @"Pin Tab";
+        item.title = [tabs isPinnedWebView:self.browser.webView] ? @"Unpin Tab" : @"Pin Tab";
     }
     if (item.action == @selector(closeTab:)) {
-        NSString *title = [self.tabs isPinnedWebView:self.browser.webView] ? @"Close Pinned Tab" : @"Close Tab";
+        NSString *title = [tabs isPinnedWebView:self.browser.webView] ? @"Close Pinned Tab" : @"Close Tab";
         item.title = otherWindow && !self.browser.window.attachedSheet ? @"Close" : title;
     }
     if (self.browser.window.attachedSheet) return NO;
@@ -322,7 +397,7 @@ static NSMenu *fallbackMenu;
     if (item.action == @selector(goForward:)) return self.navigation.canGoForward;
     if (item.action == @selector(reload:)) return self.navigation.canReload;
     if (item.action == @selector(stop:)) return self.navigation.canStop;
-    if (item.action == @selector(cycleTab:)) return self.tabs.webViews.count > 1;
+    if (item.action == @selector(cycleTab:)) return tabs.tabCount > 1;
     return YES;
 }
 @end

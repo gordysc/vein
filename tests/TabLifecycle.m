@@ -1,4 +1,5 @@
 #import "TestApp.h"
+#import "Private.h"
 #import "Tabs.h"
 #import <objc/runtime.h>
 
@@ -261,6 +262,103 @@ static void CheckDrag(VeinBrowser *browser, VeinTabs *tabs) {
     [tabs closeWebViewWithoutConfirmation:last];
 }
 
+static void WaitUntil(int line, BOOL (^ready)(void)) {
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:5];
+    while (YES) {
+        BOOL done;
+        @autoreleasepool {
+            done = ready();
+        }
+        if (done) return;
+        if (deadline.timeIntervalSinceNow < 0) {
+            fprintf(stderr, "Tab lifecycle wait timed out on line %d\n", line);
+            exit(1);
+        }
+        @autoreleasepool {
+            [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+        }
+    }
+}
+
+static NSUInteger LiveCount(NSHashTable *table) {
+    @autoreleasepool {
+        NSUInteger count = 0;
+        for (id obj in table) {
+            if (obj) count++;
+        }
+        return count;
+    }
+}
+
+static void CheckConfigurationLifecycle(VeinBrowser *browser, VeinTabs *tabs) {
+    WKUserContentController *shared = browser.webView.configuration.userContentController;
+    CHECK(shared && shared.userScripts.count >= 2);
+
+    // Regular tabs reuse one shared userContentController and leak neither
+    // controllers nor closed web views.
+    NSHashTable *controllers = [NSHashTable weakObjectsHashTable];
+    NSHashTable *closedViews = [NSHashTable weakObjectsHashTable];
+    [controllers addObject:shared];
+    for (int i = 0; i < 16; i++) {
+        @autoreleasepool {
+            WKWebView *tab = [tabs openRequest:nil background:YES];
+            CHECK(tab.configuration.userContentController == shared);
+            [controllers addObject:tab.configuration.userContentController];
+            [closedViews addObject:tab];
+            [tabs closeWebViewWithoutConfirmation:tab];
+        }
+    }
+    WaitUntil(__LINE__, ^BOOL { return LiveCount(closedViews) == 0 && LiveCount(controllers) == 1; });
+    CHECK(shared.userScripts.count >= 2);
+
+    // A non-shared configuration with its own script handler cleans up on close
+    // without stripping handlers from the shared controller.
+    __weak WKUserContentController *customController = nil;
+    __weak WKWebView *customView = nil;
+    @autoreleasepool {
+        WKWebViewConfiguration *custom = [WKWebViewConfiguration new];
+        custom.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
+        WKContentWorld *world = [WKContentWorld worldWithName:@"org.gordysc.vein.lifecycle.test"];
+        VeinScriptHandler *handler = [[VeinScriptHandler alloc] initWithFeatureClass:NSClassFromString(@"VeinContexts")];
+        [custom.userContentController addScriptMessageHandler:handler contentWorld:world name:@"lifecycleTest"];
+        customController = custom.userContentController;
+        WKWebView *popup = [tabs openWithConfiguration:custom background:YES];
+        customView = popup;
+        [tabs closeWebViewWithoutConfirmation:popup];
+    }
+    WaitUntil(__LINE__, ^BOOL { return !customView && !customController; });
+    CHECK(shared.userScripts.count >= 2);
+
+    // Private windows share one isolated controller per session and release it
+    // when the last private window closes.
+    __weak VeinBrowser *weakFirstPrivate = nil;
+    __weak VeinBrowser *weakSecondPrivate = nil;
+    __weak WKWebView *weakPrivateView = nil;
+    __weak WKUserContentController *weakPrivateController = nil;
+    @autoreleasepool {
+        VeinBrowser *firstPrivate = [VeinPrivate openWindow];
+        VeinBrowser *secondPrivate = [VeinPrivate openWindow];
+        weakFirstPrivate = firstPrivate;
+        weakSecondPrivate = secondPrivate;
+        weakPrivateView = firstPrivate.webView;
+        WKUserContentController *privateController = firstPrivate.webView.configuration.userContentController;
+        weakPrivateController = privateController;
+        CHECK(privateController && privateController != shared);
+        CHECK(secondPrivate.webView.configuration.userContentController == privateController);
+        CHECK(firstPrivate.webView.configuration.websiteDataStore == secondPrivate.webView.configuration.websiteDataStore);
+        CHECK(privateController.userScripts.count >= 2);
+
+        [firstPrivate.window close];
+        // Second private window still owns the active session controller.
+        CHECK(privateController.userScripts.count >= 2);
+        [secondPrivate.window close];
+    }
+    WaitUntil(__LINE__, ^BOOL {
+        return !weakFirstPrivate && !weakSecondPrivate && !weakPrivateView && !weakPrivateController;
+    });
+    CHECK(shared.userScripts.count >= 2);
+}
+
 void VeinTest(VeinBrowser *browser) {
     VeinTabs *tabs = [browser featureOfClass:VeinTabs.class];
     TabCloseProbe *probe = [browser featureOfClass:TabCloseProbe.class];
@@ -301,6 +399,7 @@ void VeinTest(VeinBrowser *browser) {
     if (policy) imp_removeBlock(method_setImplementation(policy, original));
     CheckDrag(browser, tabs);
     CheckOverflow(browser, tabs);
+    CheckConfigurationLifecycle(browser, tabs);
 
     // Do not keep the background view alive on behalf of the tab strip.
     probe.pending = [NSMutableSet setWithObject:[NSValue valueWithNonretainedObject:first]];

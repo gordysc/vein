@@ -496,6 +496,105 @@ static void CheckFolderRelaunch(VeinBrowser *browser, VeinBookmarks *feature, NS
     Check([[DestinationPicker(browser) itemTitleAtIndex:1] isEqual:[prefix stringByAppendingString:@"…"]]);
     Click(browser, @"Cancel");
     Click(browser, @"Done");
+    WaitUntil(!Sheet(browser));
+
+    // Verify indexed search across mutations/diacritics/boundaries/locale change,
+    // O(1) star refresh across add/edit/delete, and deep child-before-parent Subtree().
+    NSMutableArray *deep = [NSMutableArray array];
+    NSMutableArray<NSString *> *chain = [NSMutableArray arrayWithCapacity:30];
+    for (NSUInteger d = 0; d < 30; d++) [chain addObject:NSUUID.UUID.UUIDString];
+    NSString *deepURL = [page stringByAppendingString:@"deep-leaf"];
+    NSString *editedURL = [page stringByAppendingString:@"deep-edited"];
+    NSString *keepURL = [page stringByAppendingString:@"keep-top"];
+    NSString *leafID = NSUUID.UUID.UUIDString;
+    // Place bookmarks BEFORE their ancestor folders (child-before-parent order).
+    [deep addObject:@{@"id": leafID, @"parent": chain.lastObject,
+                      @"title": @"Café 한글 alpha", @"url": deepURL}];
+    [deep addObject:@{@"id": NSUUID.UUID.UUIDString, @"parent": chain[15],
+                      @"title": @"Nested mid", @"url": [page stringByAppendingString:@"mid-leaf"]}];
+    [deep addObject:@{@"id": NSUUID.UUID.UUIDString, @"parent": @"",
+                      @"title": @"Keep Top", @"url": keepURL}];
+    for (NSInteger d = 29; d >= 0; d--) {
+        [deep addObject:@{@"id": chain[d], @"parent": d == 0 ? @"" : chain[d - 1],
+                          @"title": d == 0 ? @"DeepRoot" : [NSString stringWithFormat:@"Depth %ld", (long)d]}];
+    }
+    NSArray *beforeDeep = VeinReadBookmarks();
+    Check(VeinWriteBookmarks(beforeDeep, deep, NULL));
+
+    // Navigate to deepURL and verify star reflects bookmarked state via URL index.
+    [browser.webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:deepURL]]];
+    WaitUntil(!browser.webView.loading && [browser.webView.URL.absoluteString isEqual:deepURL]);
+    WaitUntil(Find(browser.trailingControls, NSButton.class, @"Edit Bookmark…") != nil);
+
+    // Search via enumerateMatchesForQuery: (diacritics, decomposed Hangul, boundary non-match, early stop).
+    __block NSMutableArray<NSString *> *hits = [NSMutableArray array];
+    [feature enumerateMatchesForQuery:@"cafe" usingBlock:^BOOL(NSString *t, NSURL *u) {
+        [hits addObject:u.absoluteString];
+        return YES;
+    }];
+    Check(hits.count == 1 && [hits[0] isEqual:deepURL]);
+    hits = [NSMutableArray array];
+    [feature enumerateMatchesForQuery:@"한글".decomposedStringWithCanonicalMapping usingBlock:^BOOL(NSString *t, NSURL *u) {
+        [hits addObject:u.absoluteString];
+        return YES;
+    }];
+    Check(hits.count == 1 && [hits[0] isEqual:deepURL]);
+    // Boundary non-match across title ("...alpha") and URL ("http://...").
+    hits = [NSMutableArray array];
+    [feature enumerateMatchesForQuery:@"alphahttp" usingBlock:^BOOL(NSString *t, NSURL *u) {
+        [hits addObject:u.absoluteString];
+        return YES;
+    }];
+    Check(hits.count == 0);
+    // Early-stop stops after 1 match even though 3 bookmarks match "http://".
+    hits = [NSMutableArray array];
+    [feature enumerateMatchesForQuery:@"http://" usingBlock:^BOOL(NSString *t, NSURL *u) {
+        [hits addObject:u.absoluteString];
+        return NO;
+    }];
+    Check(hits.count == 1);
+    // Locale-change notification invalidates and rebuilds search index cleanly.
+    [NSNotificationCenter.defaultCenter postNotificationName:NSCurrentLocaleDidChangeNotification object:nil];
+    hits = [NSMutableArray array];
+    [feature enumerateMatchesForQuery:@"CAFE" usingBlock:^BOOL(NSString *t, NSURL *u) {
+        [hits addObject:u.absoluteString];
+        return YES;
+    }];
+    Check(hits.count == 1 && [hits[0] isEqual:deepURL]);
+
+    // Edit the leaf bookmark URL/title -> both search index and URL index must update.
+    NSMutableArray *editedDeep = [deep mutableCopy];
+    editedDeep[0] = @{@"id": leafID, @"parent": chain.lastObject,
+                      @"title": @"Renamed Zürich", @"url": editedURL};
+    Check(VeinWriteBookmarks(deep, editedDeep, NULL));
+    Check(Find(browser.trailingControls, NSButton.class, @"Bookmark This Page…") != nil);
+    hits = [NSMutableArray array];
+    [feature enumerateMatchesForQuery:@"cafe" usingBlock:^BOOL(NSString *t, NSURL *u) {
+        [hits addObject:u.absoluteString];
+        return YES;
+    }];
+    Check(hits.count == 0);
+    hits = [NSMutableArray array];
+    [feature enumerateMatchesForQuery:@"zurich" usingBlock:^BOOL(NSString *t, NSURL *u) {
+        [hits addObject:u.absoluteString];
+        return YES;
+    }];
+    Check(hits.count == 1 && [hits[0] isEqual:editedURL]);
+
+    // Restore original URL so star turns back on, then delete the 30-level folder via Bookmarks Manager.
+    Check(VeinWriteBookmarks(editedDeep, deep, NULL));
+    Check(Find(browser.trailingControls, NSButton.class, @"Edit Bookmark…") != nil);
+    [feature showBookmarks:nil];
+    Search(browser, @"DeepRoot", 1);
+    Click(browser, @"Remove");
+    Check(Shows(Sheet(browser), @"32 items"));
+    Click(browser, @"Remove Folder");
+    NSArray *afterDelete = Bookmarks();
+    Check(afterDelete.count == 1 && [afterDelete[0][@"url"] isEqual:keepURL]);
+    Check(Find(browser.trailingControls, NSButton.class, @"Bookmark This Page…") != nil);
+    Search(browser, @"cafe", 0);
+    Search(browser, @"Keep Top", 1);
+    Click(browser, @"Done");
 }
 
 void VeinTest(VeinBrowser *browser) {

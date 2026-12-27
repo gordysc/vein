@@ -32,24 +32,37 @@ typedef void (^MediaReply)(id, NSString *);
     if ((self = [super init])) {
         _replies = [NSMutableDictionary dictionary];
         _audible = [NSMutableSet set];
+    }
+    return self;
+}
+
+- (NSButton *)ensureSpeaker {
+    if (!_speaker) {
         _speaker = [NSButton buttonWithTitle:@"" target:self action:@selector(toggle:)];
         _speaker.bordered = NO;
         _speaker.imagePosition = NSImageOnly;
         _speaker.hidden = YES;
         [_speaker.widthAnchor constraintEqualToConstant:22].active = YES;
     }
-    return self;
+    return _speaker;
 }
 
 - (void)updateSpeaker:(BOOL)toggle {
     uint8_t state = vein_media_audio(_muted, _audible.count > 0, toggle);
     _muted = state == Muted;
-    _speaker.hidden = state == Quiet;
+    if (state == Quiet && !_speaker) return;
+    NSButton *speaker = [self ensureSpeaker];
+    speaker.hidden = state == Quiet;
+    static NSImage *muteImage, *unmuteImage;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        muteImage = [NSImage imageWithSystemSymbolName:@"speaker.wave.2.fill" accessibilityDescription:@"Mute Tab"];
+        unmuteImage = [NSImage imageWithSystemSymbolName:@"speaker.slash.fill" accessibilityDescription:@"Unmute Tab"];
+    });
     NSString *label = _muted ? @"Unmute Tab" : @"Mute Tab";
-    NSString *symbol = _muted ? @"speaker.slash.fill" : @"speaker.wave.2.fill";
-    _speaker.image = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:label];
-    _speaker.toolTip = label;
-    _speaker.accessibilityLabel = label;
+    speaker.image = _muted ? unmuteImage : muteImage;
+    speaker.toolTip = label;
+    speaker.accessibilityLabel = label;
 }
 
 - (void)finishReplies:(id)value {
@@ -73,6 +86,7 @@ typedef void (^MediaReply)(id, NSString *);
 @interface VeinMedia : NSObject <VeinNavigationObserver, WKScriptMessageHandlerWithReply>
 @property(nonatomic, weak) VeinBrowser *browser;
 @property(nonatomic) NSMapTable<WKWebView *, VeinMediaTab *> *tabs;
+@property(nonatomic) NSHashTable<WKWebView *> *pendingSpeakers;
 @property(nonatomic, weak) WKWebView *presenter;
 @property(nonatomic) NSButton *exitButton;
 @property(nonatomic) id escapeMonitor;
@@ -85,6 +99,7 @@ VEIN_FEATURE(VeinMedia)
     if ((self = [super init])) {
         _browser = browser;
         _tabs = [NSMapTable weakToStrongObjectsMapTable];
+        _pendingSpeakers = [NSHashTable weakObjectsHashTable];
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(tabsChanged:)
             name:VeinTabsDidChangeNotification object:nil];
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(willBeginSheet:)
@@ -93,21 +108,35 @@ VEIN_FEATURE(VeinMedia)
     return self;
 }
 
+- (void)windowWillClose {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+    [self removeExitButton];
+}
+
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+
 - (void)configureWebViewConfiguration:(WKWebViewConfiguration *)configuration {
     configuration.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeAll;
     configuration.preferences.elementFullscreenEnabled = YES;
-    static NSString *source;
+    static WKContentWorld *world;
+    static WKUserScript *script;
+    static VeinScriptHandler *handler;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         NSURL *url = [NSBundle.mainBundle URLForResource:@"Media" withExtension:@"js"];
-        if (url) source = [NSString stringWithContentsOfURL:url encoding:NSUTF8StringEncoding error:nil];
+        NSString *source = url ? [NSString stringWithContentsOfURL:url encoding:NSUTF8StringEncoding error:nil] : nil;
+        if (!source) return;
+        world = mediaWorld();
+        script = [[WKUserScript alloc] initWithSource:source
+            injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO inContentWorld:world];
+        handler = [[VeinScriptHandler alloc] initWithFeatureClass:VeinMedia.class];
     });
-    if (!source) return;
+    if (!script) return;
     WKUserContentController *controller = configuration.userContentController;
-    VeinScriptHandler *handler = [[VeinScriptHandler alloc] initWithFeatureClass:self.class];
-    [controller addScriptMessageHandlerWithReply:handler contentWorld:mediaWorld() name:@"veinMedia"];
-    [controller addUserScript:[[WKUserScript alloc] initWithSource:source
-        injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO inContentWorld:mediaWorld()]];
+    [controller addScriptMessageHandlerWithReply:handler contentWorld:world name:@"veinMedia"];
+    [controller addUserScript:script];
 }
 
 - (void)configureWebView:(WKWebView *)view {
@@ -118,6 +147,10 @@ VEIN_FEATURE(VeinMedia)
 - (void)transferWebView:(WKWebView *)view toFeature:(VeinMedia *)destination {
     [view removeObserver:self forKeyPath:@"fullscreenState"];
     VeinMoveRecord(_tabs, destination.tabs, view);
+    if ([_pendingSpeakers containsObject:view]) {
+        [_pendingSpeakers removeObject:view];
+        [destination.pendingSpeakers addObject:view];
+    }
     [view addObserver:destination forKeyPath:@"fullscreenState" options:0 context:NULL];
 }
 
@@ -125,13 +158,34 @@ VEIN_FEATURE(VeinMedia)
     [_tabs objectForKey:view].container = view.superview;
 }
 
+- (void)attachSpeakerForView:(WKWebView *)view tab:(VeinMediaTab *)tab {
+    NSButton *button = tab.speaker;
+    if (!button) return;
+    VeinTabs *tabs = [_browser featureOfClass:VeinTabs.class];
+    NSStackView *strip = [tabs accessoriesForWebView:view];
+    if (strip) {
+        if (button.superview != strip) [strip addArrangedSubview:button];
+        [_pendingSpeakers removeObject:view];
+    } else {
+        [_pendingSpeakers addObject:view];
+    }
+}
+
 - (void)tabsChanged:(NSNotification *)notification {
+    if (!_pendingSpeakers.count) return;
     VeinTabs *tabs = notification.object;
     if (tabs != [_browser featureOfClass:VeinTabs.class]) return;
-    for (WKWebView *view in tabs.webViews) {
-        NSButton *button = [_tabs objectForKey:view].speaker;
+    for (WKWebView *view in _pendingSpeakers.allObjects) {
+        VeinMediaTab *tab = [_tabs objectForKey:view];
+        if (!tab.speaker) {
+            [_pendingSpeakers removeObject:view];
+            continue;
+        }
         NSStackView *strip = [tabs accessoriesForWebView:view];
-        if (button && ![strip.arrangedSubviews containsObject:button]) [strip addArrangedSubview:button];
+        if (strip) {
+            if (tab.speaker.superview != strip) [strip addArrangedSubview:tab.speaker];
+            [_pendingSpeakers removeObject:view];
+        }
     }
 }
 
@@ -148,6 +202,7 @@ VEIN_FEATURE(VeinMedia)
     if ([playing isEqual:@YES]) [tab.audible addObject:frame];
     else [tab.audible removeObject:frame];
     [tab updateSpeaker:NO];
+    if (tab.speaker) [self attachSpeakerForView:message.webView tab:tab];
 
     if (!tab || playing == NSNull.null) reply(nil, nil);
     else if (tab.muted != [body[2] boolValue]) reply(@(tab.muted), nil);
@@ -299,6 +354,7 @@ VEIN_FEATURE(VeinMedia)
     [tab.exitTimer invalidate];
     [tab clearFrames];
     if (_presenter == view) [self removeExitButton];
+    [_pendingSpeakers removeObject:view];
     [_tabs removeObjectForKey:view];
     // Keep observing an outstanding transition to remove any restored view.
     if (view.fullscreenState == WKFullscreenStateNotInFullscreen) {

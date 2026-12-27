@@ -12,6 +12,16 @@ typedef NS_ENUM(NSUInteger, FindRequest) {
 @interface VeinFind : NSObject <VeinNavigationObserver, NSTextFieldDelegate, NSMenuItemValidation>
 @end
 
+static NSString *VeinFindScript(void) {
+    static NSString *script;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSURL *url = [NSBundle.mainBundle URLForResource:@"Find" withExtension:@"js"];
+        if (url) script = [NSString stringWithContentsOfURL:url encoding:NSUTF8StringEncoding error:nil];
+    });
+    return script;
+}
+
 @implementation VeinFind {
     __weak VeinBrowser *_browser;
     NSStackView *_bar;
@@ -19,7 +29,6 @@ typedef NS_ENUM(NSUInteger, FindRequest) {
     NSTextField *_status;
     NSButton *_zoom;
     WKContentWorld *_world;
-    NSString *_script;
     __weak WKWebView *_searchedView;
     NSUInteger _generation;
     BOOL _searching;
@@ -33,8 +42,6 @@ VEIN_FEATURE(VeinFind)
     if (!(self = [super init])) return nil;
     _browser = browser;
     _world = [WKContentWorld worldWithName:@"org.gordysc.vein.find"];
-    NSURL *url = [NSBundle.mainBundle URLForResource:@"Find" withExtension:@"js"];
-    if (url) _script = [NSString stringWithContentsOfURL:url encoding:NSUTF8StringEncoding error:nil];
 
     NSEventModifierFlags cmd = NSEventModifierFlagCommand;
     NSMenu *edit = VeinMenu(browser, @"Edit");
@@ -179,9 +186,12 @@ VEIN_FEATURE(VeinFind)
     }
     NSUInteger generation = _generation;
     NSString *query = _query.stringValue;
-    int64_t position = vein_find_position(MAX(_total, 1), _moves);
+    int64_t position = _total > 0
+        ? vein_find_position(_total, _moves)
+        : (_moves < 0 ? _moves : _moves + 1);
     _status.stringValue = @"";
-    if (!_script) {
+    NSString *script = VeinFindScript();
+    if (!script) {
         _status.stringValue = @"Find unavailable";
         return;
     }
@@ -189,7 +199,7 @@ VEIN_FEATURE(VeinFind)
     // together in an isolated world, passing the literal as data.
     _searching = YES;
     NSDictionary *arguments = @{@"query": query, @"position": @(position), @"scrollToMatch": @(request == FindReveal)};
-    [view callAsyncJavaScript:_script arguments:arguments
+    [view callAsyncJavaScript:script arguments:arguments
         inFrame:nil inContentWorld:_world completionHandler:^(id result, NSError *error) {
         if (generation != self->_generation || view != self->_searchedView) return;
         self->_searching = NO;
@@ -208,15 +218,18 @@ VEIN_FEATURE(VeinFind)
         // Store the wrapped ordinal so appending text can't move the
         // highlight. Finish a requested move before any passive refresh.
         int64_t target = vein_find_position(self->_total, self->_moves);
+        int64_t resolved = self->_total > 0
+            ? vein_find_position(self->_total, position < 0 ? position : position - 1)
+            : 0;
         self->_moves = target ? target - 1 : 0;
-        if (target && target != position) {
+        if (target && target != resolved) {
             [self search:request];
         } else if (pending == FindRefresh) {
             [self search:FindRefresh];
         } else if (!target) {
             self->_status.stringValue = query.length ? @"No matches" : @"";
         } else {
-            self->_status.stringValue = [NSString stringWithFormat:@"%lld of %lld", position, self->_total];
+            self->_status.stringValue = [NSString stringWithFormat:@"%lld of %lld", target, self->_total];
         }
     }];
 }

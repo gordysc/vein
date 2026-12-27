@@ -240,5 +240,103 @@ void VeinTest(VeinBrowser *browser) {
     Key(window, @"\e", 53, 0);
     Check(WaitFor(^BOOL { return !Field(browser.topRows, @"Find on Page"); }));
     Check(!Highlight(first).length);
+
+    // Regression tests on a clean page without the CSP meta tag above:
+    // stylesheet reuse, cached repeat-Next, single-pass initial Find Previous,
+    // hidden exclusion, and dynamic DOM invalidation.
+    [first loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:[origin stringByAppendingString:@"/second"]]]];
+    Check(WaitFor(^BOOL { return !first.loading && [first.title isEqual:@"Second"]; }));
+    WKContentWorld *findWorld = [WKContentWorld worldWithName:@"org.gordysc.vein.find"];
+    Page(first, @"let html = '<p>foo<span style=\"display:none\">HIDDEN</span>bar</p>'"
+                " + '<div style=\"visibility:hidden\">bad<span style=\"visibility:visible\">good</span></div>'"
+                " + '<div style=\"display:inline\">Split </div><div style=\"display:inline\">inline</div>'"
+                " + '<script>var ignored = \"scriptOnly\";</script>'"
+                " + '<div id=\"dyn\"><p id=\"d1\">dyn</p><p id=\"d2\">DYN</p></div>';"
+                "for (let i = 0; i < 200; i++) html += '<p>filler ' + i + (i % 50 === 0 ? ' repeat' : '') + '</p>';"
+                "document.body.innerHTML = html; true");
+
+    Key(window, @"f", 3, cmd);
+    Type(browser, @"foobar");
+    // Range.toString() spans across the display:none node between "foo" and "bar".
+    CheckMatch(browser, @"1 of 1", @"fooHIDDENbar");
+    // Capture the persistent highlight stylesheet and verify reuse across
+    // queries and Find Next/Previous without recreating adoptedStyleSheets.
+    Evaluate(first, @"globalThis.__savedSheet = document.adoptedStyleSheets[document.adoptedStyleSheets.length - 1];"
+                    "globalThis.__origGCS = getComputedStyle.bind(window);"
+                    "globalThis.__gcsCalls = 0;"
+                    "globalThis.getComputedStyle = (...a) => { globalThis.__gcsCalls++; return globalThis.__origGCS(...a); }; true",
+             findWorld);
+    Type(browser, @"HIDDEN");
+    CheckMatch(browser, @"No matches", @"");
+    Type(browser, @"bad");
+    CheckMatch(browser, @"No matches", @"");
+    Type(browser, @"good");
+    CheckMatch(browser, @"1 of 1", @"good");
+    Type(browser, @"Split inline");
+    CheckMatch(browser, @"1 of 1", @"Split inline");
+    Type(browser, @"scriptOnly");
+    CheckMatch(browser, @"No matches", @"");
+
+    // Cached repeat-Next must reuse the stylesheet and skip re-walking all 200 paragraphs.
+    Type(browser, @"repeat");
+    CheckMatch(browser, @"1 of 4", @"repeat");
+    Check([Evaluate(first, @"document.adoptedStyleSheets.length === 1 && document.adoptedStyleSheets[0] === globalThis.__savedSheet",
+                    findWorld) boolValue]);
+    Evaluate(first, @"globalThis.__gcsCalls = 0; true", findWorld);
+    for (int i = 0; i < 5; i++) {
+        Key(window, @"g", 5, cmd);
+        NSString *expected = [NSString stringWithFormat:@"%d of 4", ((i + 1) % 4) + 1];
+        CheckMatch(browser, expected, @"repeat");
+    }
+    NSNumber *repeatGcs = Evaluate(first, @"globalThis.__gcsCalls", findWorld);
+    Check(repeatGcs.intValue < 50);
+    Check([Evaluate(first, @"document.adoptedStyleSheets.length === 1 && document.adoptedStyleSheets[0] === globalThis.__savedSheet",
+                    findWorld) boolValue]);
+
+    // Dynamic DOM mutations mid-Find must invalidate the cache accurately.
+    Type(browser, @"dyn");
+    CheckMatch(browser, @"1 of 2", @"dyn");
+    Page(first, @"const p = document.createElement('p'); p.id = 'd3'; p.textContent = 'Dyn';"
+                "document.getElementById('dyn').append(p); true");
+    Key(window, @"g", 5, cmd);
+    CheckMatch(browser, @"2 of 3", @"DYN");
+    Key(window, @"g", 5, cmd);
+    CheckMatch(browser, @"3 of 3", @"Dyn");
+    // Direct characterData edit invalidates cache.
+    Page(first, @"document.getElementById('d2').firstChild.data = 'changed'; true");
+    Key(window, @"g", 5, cmd);
+    CheckMatch(browser, @"2 of 2", @"Dyn");
+    // CSS visibility toggle invalidates cache.
+    Page(first, @"document.getElementById('d3').style.visibility = 'hidden'; true");
+    Key(window, @"g", 5, cmd);
+    CheckMatch(browser, @"1 of 1", @"dyn");
+    Page(first, @"document.getElementById('d3').style.visibility = 'visible'; true");
+    Key(window, @"g", 5, cmd);
+    CheckMatch(browser, @"2 of 2", @"Dyn");
+    // Node removal invalidates cache.
+    Page(first, @"document.getElementById('d1').remove(); true");
+    Key(window, @"g", 5, cmd);
+    CheckMatch(browser, @"1 of 1", @"Dyn");
+
+    // Initial Find Previous after a miss must jump directly to the last match in ONE pass.
+    Type(browser, @"revmark");
+    CheckMatch(browser, @"No matches", @"");
+    Page(first, @"const box = document.createElement('div');"
+                "box.innerHTML = '<p>revmark</p><p>REVMARK</p><p>RevMark</p>';"
+                "document.body.append(box); true");
+    Evaluate(first, @"globalThis.__hlLog = [];"
+                    "const origSet = CSS.highlights.set.bind(CSS.highlights);"
+                    "CSS.highlights.set = (k, h) => { globalThis.__hlLog.push([...h].map(r => r.toString()).join('')); return origSet(k, h); }; true",
+             findWorld);
+    Key(window, @"G", 5, cmd | NSEventModifierFlagShift);
+    CheckMatch(browser, @"3 of 3", @"RevMark");
+    Check([Evaluate(first, @"globalThis.__hlLog.length === 1 && globalThis.__hlLog[0] === 'RevMark'", findWorld) boolValue]);
+
+    // Closing Find cleans up stylesheet, highlight, and cached state cleanly.
+    Key(window, @"\e", 53, 0);
+    Check(WaitFor(^BOOL { return !Field(browser.topRows, @"Find on Page"); }));
+    Check(!Highlight(first).length);
+    Check([Evaluate(first, @"document.adoptedStyleSheets.length === 0 && globalThis[Symbol.for('vein.find.state')] === undefined",
+                    findWorld) boolValue]);
     VeinTestPass(browser);
 }

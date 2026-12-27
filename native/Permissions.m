@@ -2,6 +2,8 @@
 #import "Menus.h"
 #import "Profile.h"
 #import <AVFoundation/AVFoundation.h>
+#import <string.h>
+#import <sys/stat.h>
 
 typedef NS_OPTIONS(uint8_t, Devices) { Camera = 1, Microphone = 2 };
 enum { Deny = 0, Grant = 4 };
@@ -15,14 +17,60 @@ extern uint8_t vein_permission_reply(uint8_t asked, uint8_t current, bool allow,
 typedef NSDictionary<NSString *, NSNumber *> *Choices;
 static NSString *const ProfileKey = @"permissions.media";
 static NSHashTable<VeinPermissions *> *windows;
+static NSDictionary<NSString *, Choices> *cachedDecisions;
+static id cachedRawRecords;
+static struct stat cachedStat;
+static BOOL hasCachedStat;
+
+static BOOL StatProfile(struct stat *st) {
+    static char *path;
+    if (!path) {
+        NSURL *support = [NSFileManager.defaultManager URLForDirectory:NSApplicationSupportDirectory
+            inDomain:NSUserDomainMask appropriateForURL:nil create:NO error:nil];
+        NSURL *file = [[support URLByAppendingPathComponent:@"Vein" isDirectory:YES]
+            URLByAppendingPathComponent:@"profile.plist"];
+        if (file) path = strdup(file.fileSystemRepresentation);
+    }
+    return path && stat(path, st) == 0;
+}
+
+static BOOL SameStat(const struct stat *a, const struct stat *b) {
+    return a->st_dev == b->st_dev &&
+           a->st_ino == b->st_ino &&
+           a->st_size == b->st_size &&
+           a->st_mode == b->st_mode &&
+           a->st_mtimespec.tv_sec == b->st_mtimespec.tv_sec &&
+           a->st_mtimespec.tv_nsec == b->st_mtimespec.tv_nsec &&
+           a->st_ctimespec.tv_sec == b->st_ctimespec.tv_sec &&
+           a->st_ctimespec.tv_nsec == b->st_ctimespec.tv_nsec;
+}
+
+static void InvalidateCache(void) {
+    cachedDecisions = nil;
+    cachedRawRecords = nil;
+    hasCachedStat = NO;
+}
+
+static NSDictionary<NSString *, Choices> *ImmutableDecisions(NSDictionary *records) {
+    if (!records.count) return @{};
+    NSMutableDictionary *copy = [NSMutableDictionary dictionaryWithCapacity:records.count];
+    for (NSString *origin in records) {
+        copy[origin] = [records[origin] copy];
+    }
+    return [copy copy];
+}
 
 static NSString *Origin(NSString *scheme, NSString *host, NSInteger port) {
     // Display the exact ASCII key, never a page title or a decoded IDN.
     if (![scheme isEqual:@"https"] || !host.length || port < 0 || port > 65535) return nil;
-    NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:
-        @"abcdefghijklmnopqrstuvwxyz0123456789.-_:[]"];
+    static NSCharacterSet *disallowed;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        disallowed = [NSCharacterSet characterSetWithCharactersInString:
+            @"abcdefghijklmnopqrstuvwxyz0123456789.-_:[]"].invertedSet;
+    });
     host = host.lowercaseString;
-    if ([host rangeOfCharacterFromSet:allowed.invertedSet].location != NSNotFound) return nil;
+    if ([host rangeOfCharacterFromSet:disallowed].location != NSNotFound) return nil;
     if ([host containsString:@":"] && ![host hasPrefix:@"["]) {
         host = [NSString stringWithFormat:@"[%@]", host];
     }
@@ -91,13 +139,38 @@ VEIN_FEATURE(VeinPermissions)
 }
 
 + (NSDictionary<NSString *, Choices> *)decisionsWithError:(NSError **)error {
+    struct stat st;
+    if (hasCachedStat && StatProfile(&st) && SameStat(&st, &cachedStat)) {
+        return cachedDecisions;
+    }
     NSError *failure = nil;
     NSDictionary *records = [VeinProfile objectForKey:ProfileKey error:&failure];
     if (failure) {
+        InvalidateCache();
         if (error) *error = failure;
         return nil;
     }
-    if (!records) return @{};
+    if (!records) {
+        NSDictionary *empty = @{};
+        if (StatProfile(&st)) {
+            cachedDecisions = empty;
+            cachedRawRecords = nil;
+            cachedStat = st;
+            hasCachedStat = YES;
+        } else {
+            InvalidateCache();
+        }
+        return empty;
+    }
+    if (cachedDecisions && records == cachedRawRecords) {
+        if (StatProfile(&st)) {
+            cachedStat = st;
+            hasCachedStat = YES;
+        } else {
+            InvalidateCache();
+        }
+        return cachedDecisions;
+    }
     if (![records isKindOfClass:NSDictionary.class]) goto invalid;
     for (NSString *origin in records) {
         Choices choices = records[origin];
@@ -109,8 +182,17 @@ VEIN_FEATURE(VeinPermissions)
                 CFGetTypeID((__bridge CFTypeRef)choices[device]) != CFBooleanGetTypeID()) goto invalid;
         }
     }
+    if (StatProfile(&st)) {
+        cachedDecisions = records;
+        cachedRawRecords = records;
+        cachedStat = st;
+        hasCachedStat = YES;
+    } else {
+        InvalidateCache();
+    }
     return records;
 invalid:
+    InvalidateCache();
     if (error) *error = [NSError errorWithDomain:NSCocoaErrorDomain
                                             code:NSPropertyListReadCorruptError userInfo:nil];
     return nil;
@@ -131,9 +213,22 @@ invalid:
 }
 
 + (BOOL)saveDecisions:(NSDictionary *)records error:(NSError **)error {
-    if (![VeinProfile setObject:records.count ? records : nil forKey:ProfileKey error:error]) return NO;
+    if (![VeinProfile setObject:records.count ? records : nil forKey:ProfileKey error:error]) {
+        InvalidateCache();
+        return NO;
+    }
+    NSDictionary<NSString *, Choices> *snapshot = ImmutableDecisions(records);
+    struct stat st;
+    if (StatProfile(&st)) {
+        cachedDecisions = snapshot;
+        cachedRawRecords = nil;
+        cachedStat = st;
+        hasCachedStat = YES;
+    } else {
+        InvalidateCache();
+    }
     for (VeinPermissions *feature in windows.allObjects) {
-        if (feature.manager) [feature refreshManager:records];
+        if (feature.manager) [feature refreshManager:snapshot];
     }
     return YES;
 }
@@ -184,17 +279,32 @@ invalid:
     NSArray *selection = list.selectedItem.representedObject;
     BOOL awaitingSelection = list.numberOfItems && !selection;
     [list removeAllItems];
+    NSMenu *menu = list.menu;
+    if (!menu) {
+        menu = [[NSMenu alloc] initWithTitle:@""];
+        list.menu = menu;
+    }
+    NSInteger selectedIndex = -1;
+    NSInteger index = 0;
     for (NSString *origin in [records.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
         Choices choices = records[origin];
-        for (NSString *device in [choices.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
-            NSString *action = choices[device].boolValue ? @"Allow" : @"Deny";
-            [list addItemWithTitle:[NSString stringWithFormat:@"%@ %@ — %@", action, device, origin]];
-            list.lastItem.representedObject = @[origin, device];
+        for (NSString *device in @[@"camera", @"microphone"]) {
+            NSNumber *allowed = choices[device];
+            if (!allowed) continue;
+            NSString *action = allowed.boolValue ? @"Allow" : @"Deny";
+            NSString *title = [NSString stringWithFormat:@"%@ %@ — %@", action, device, origin];
+            NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:title action:nil keyEquivalent:@""];
+            NSArray *pair = @[origin, device];
+            item.representedObject = pair;
+            [menu addItem:item];
+            if (selection && [pair isEqual:selection]) selectedIndex = index;
+            index++;
         }
     }
     // A removed selection must not redirect a pending Forget to a different site.
     if (awaitingSelection) [list selectItem:nil];
-    else if (selection) [list selectItemAtIndex:[list indexOfItemWithRepresentedObject:selection]];
+    else if (selection) [list selectItemAtIndex:selectedIndex];
+    else if (index > 0) [list selectItemAtIndex:0];
     list.enabled = list.numberOfItems > 0;
     alert.informativeText = list.enabled
         ? @"Forgetting a choice stops capture for that site. If you pressed Stop, the current page stays blocked until you reload or navigate."

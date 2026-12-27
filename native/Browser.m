@@ -5,7 +5,24 @@
 
 static NSMutableArray<Class<VeinFeature>> *featureClasses;
 static NSMutableArray<VeinBrowser *> *openWindows;
+static WKWebViewConfiguration *regularConfiguration;
+static NSMapTable<WKWebsiteDataStore *, WKWebViewConfiguration *> *privateConfigurations;
 NSNotificationName const VeinOpenBrowsersDidChangeNotification = @"VeinOpenBrowsersDidChange";
+
+static void DiscardUserContentController(WKUserContentController *controller) {
+    if (!controller) return;
+    [controller removeAllScriptMessageHandlers];
+    [controller removeAllUserScripts];
+}
+
+static BOOL IsSharedUserContentController(WKUserContentController *controller) {
+    if (!controller) return NO;
+    if (regularConfiguration.userContentController == controller) return YES;
+    for (WKWebViewConfiguration *configuration in privateConfigurations.objectEnumerator) {
+        if (configuration.userContentController == controller) return YES;
+    }
+    return NO;
+}
 
 void VeinMoveRecord(NSMapTable *from, NSMapTable *to, id key) {
     id value = [from objectForKey:key];
@@ -93,6 +110,14 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
     VeinBrowser *browser = [[self alloc] initWithPrivateDataStore:store];
     [browser showWindow:nil];
     return browser;
+}
+
++ (void)discardConfigurationForDataStore:(WKWebsiteDataStore *)store {
+    if (!store) return;
+    WKWebViewConfiguration *configuration = [privateConfigurations objectForKey:store];
+    if (!configuration) return;
+    [privateConfigurations removeObjectForKey:store];
+    DiscardUserContentController(configuration.userContentController);
 }
 
 - (void)showWindow:(id)sender {
@@ -214,21 +239,46 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
     return nil;
 }
 
-- (WKWebView *)newWebView {
+- (WKWebViewConfiguration *)buildConfiguration {
     WKWebViewConfiguration *configuration = [WKWebViewConfiguration new];
-    configuration.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
+    if (_privateDataStore) configuration.websiteDataStore = _privateDataStore;
     for (id<VeinFeature> feature in _features) {
         if ([feature respondsToSelector:@selector(configureWebViewConfiguration:)]) {
             [feature configureWebViewConfiguration:configuration];
         }
     }
-    return [self newWebViewWithConfiguration:configuration];
+    if (_privateDataStore) {
+        configuration.websiteDataStore = _privateDataStore;
+    } else if (configuration.websiteDataStore.isPersistent && !configuration.websiteDataStore.identifier) {
+        // Never fall back to WebKit's process-wide default store if no feature assigned one.
+        configuration.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
+    }
+    return configuration;
+}
+
+- (WKWebViewConfiguration *)sharedConfiguration {
+    if (_privateDataStore) {
+        if (!privateConfigurations) privateConfigurations = [NSMapTable strongToStrongObjectsMapTable];
+        WKWebViewConfiguration *configuration = [privateConfigurations objectForKey:_privateDataStore];
+        if (!configuration) {
+            configuration = [self buildConfiguration];
+            [privateConfigurations setObject:configuration forKey:_privateDataStore];
+        }
+        return configuration;
+    }
+    if (!regularConfiguration) regularConfiguration = [self buildConfiguration];
+    return regularConfiguration;
+}
+
+- (WKWebView *)newWebView {
+    return [self newWebViewWithConfiguration:[self sharedConfiguration]];
 }
 
 - (WKWebView *)newWebViewWithConfiguration:(WKWebViewConfiguration *)configuration {
     // Apply the window boundary last, independent of feature order. WebKit
     // supplies the opener's configuration for popups, including its store.
     if (_privateDataStore && configuration.websiteDataStore != _privateDataStore) {
+        configuration = [configuration copy];
         configuration.websiteDataStore = _privateDataStore;
     }
     VeinWebView *view = [[VeinWebView alloc] initWithFrame:_page.bounds configuration:configuration];
@@ -282,6 +332,13 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
     return YES;
 }
 
+- (BOOL)hasViewUsingContentController:(WKUserContentController *)controller {
+    for (WKWebView *view in _views) {
+        if (view.configuration.userContentController == controller) return YES;
+    }
+    return NO;
+}
+
 - (void)closeWebView:(WKWebView *)view {
     if (![_views containsObject:view]) return;
     [_views removeObject:view];
@@ -291,6 +348,21 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
         if ([feature respondsToSelector:@selector(willCloseWebView:)]) [feature willCloseWebView:view];
     }
     [view stopLoading];
+    // Strip script message handlers from non-shared controllers once unused
+    // so WebKit can deallocate custom or popup-isolated controllers.
+    WKUserContentController *controller = view.configuration.userContentController;
+    if (controller && !IsSharedUserContentController(controller)) {
+        BOOL inUse = [self hasViewUsingContentController:controller];
+        if (!inUse) {
+            for (VeinBrowser *browser in openWindows) {
+                if (browser != self && [browser hasViewUsingContentController:controller]) {
+                    inUse = YES;
+                    break;
+                }
+            }
+        }
+        if (!inUse) DiscardUserContentController(controller);
+    }
 }
 
 - (BOOL)canTransferWebView:(WKWebView *)view {
@@ -348,6 +420,16 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
     for (WKWebView *view in _views.allObjects) [self closeWebView:view];
     for (id<VeinFeature> feature in _features) {
         if ([feature respondsToSelector:@selector(didCloseAllWebViews)]) [feature didCloseAllWebViews];
+    }
+    if (_privateDataStore && [privateConfigurations objectForKey:_privateDataStore]) {
+        BOOL shared = NO;
+        for (VeinBrowser *browser in openWindows) {
+            if (browser->_privateDataStore == _privateDataStore) {
+                shared = YES;
+                break;
+            }
+        }
+        if (!shared) [VeinBrowser discardConfigurationForDataStore:_privateDataStore];
     }
 }
 

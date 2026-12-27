@@ -95,6 +95,10 @@ static void ClickDownload(WKWebView *view) {
     }
 }
 
+@interface VeinTransfers (TestInspect)
+- (void)hideDownloads:(id)sender;
+@end
+
 void VeinTest(VeinBrowser *browser) {
     VeinTransfers *transfers = [browser featureOfClass:NSClassFromString(@"VeinTransfers")];
     VeinTabs *tabs = [browser featureOfClass:NSClassFromString(@"VeinTabs")];
@@ -387,6 +391,100 @@ void VeinTest(VeinBrowser *browser) {
         Check(browser.webView == same);
     }
     method_setImplementation(gesture, oldGesture);
+
+    // Verify virtualized shelf table, shared coalesced progress timer,
+    // dirty-checking while stalled, hidden-shelf timer shutdown + immediate
+    // reveal catch-up, and clean timer shutdown on cancel/close.
+    NSTableView *shelfTable = [transfers valueForKey:@"tableView"];
+    Check([shelfTable isKindOfClass:NSTableView.class]);
+    Check(shelfTable.numberOfRows == (NSInteger)items.count);
+    Check([transfers valueForKey:@"progressTimer"] == nil);
+
+    choose = ^(NSString *name, void (^done)(NSURL *)) {
+        done([folder URLByAppendingPathComponent:name]);
+    };
+    NSUInteger baseCount = items.count;
+    WKWebView *slowTab1 = [tabs openRequest:[NSURLRequest requestWithURL:base] background:NO];
+    Await([slowTab1.title isEqual:@"Files"] && !slowTab1.loading);
+    Script(slowTab1, @"slow.click()");
+    Await(items.count == baseCount + 1 && !Clean());
+    id slow1 = items.lastObject;
+    Await([[[slow1 valueForKey:@"download"] progress] completedUnitCount] > 0);
+
+    WKWebView *slowTab2 = [tabs openRequest:[NSURLRequest requestWithURL:base] background:NO];
+    Await([slowTab2.title isEqual:@"Files"] && !slowTab2.loading);
+    Script(slowTab2, @"slow.click()");
+    Await(items.count == baseCount + 2);
+    id slow2 = items.lastObject;
+    Await([[[slow2 valueForKey:@"download"] progress] completedUnitCount] > 0);
+    Check(shelfTable.numberOfRows == (NSInteger)items.count);
+
+    // One shared progress timer covers all active downloads; no per-item timers.
+    NSTimer *sharedTimer = [transfers valueForKey:@"progressTimer"];
+    Check(sharedTimer != nil && sharedTimer.valid);
+    Check(![slow1 respondsToSelector:NSSelectorFromString(@"timer")]);
+    Check(![slow2 respondsToSelector:NSSelectorFromString(@"timer")]);
+
+    // Stalled progress ticks must not rewrite NSTextField when byte counts are unchanged.
+    [browser.window.contentView layoutSubtreeIfNeeded];
+    [sharedTimer fire];
+    NSTextField *title1 = [slow1 valueForKey:@"title"];
+    NSTextField *title2 = [slow2 valueForKey:@"title"];
+    Method setStringValue = class_getInstanceMethod(NSTextField.class, @selector(setStringValue:));
+    IMP origSetStringValue = method_getImplementation(setStringValue);
+    __block int titleWrites = 0;
+    method_setImplementation(setStringValue, imp_implementationWithBlock(^(id self, NSString *value) {
+        if (self == title1 || self == title2) titleWrites++;
+        ((void (*)(id, SEL, NSString *))origSetStringValue)(self, @selector(setStringValue:), value);
+    }));
+    for (int tick = 0; tick < 10; tick++) [sharedTimer fire];
+    Check(titleWrites == 0);
+    NSProgress *p2 = [[slow2 valueForKey:@"download"] progress];
+    int64_t bumped = p2.completedUnitCount + 65536;
+    p2.completedUnitCount = bumped;
+    [sharedTimer fire];
+    Check(titleWrites == 1);
+    method_setImplementation(setStringValue, origSetStringValue);
+
+    // Hiding the shelf stops the timer completely; revealing syncs exact byte progress immediately.
+    [transfers hideDownloads:nil];
+    Check([[transfers valueForKey:@"shelf"] isHidden]);
+    Check([transfers valueForKey:@"progressTimer"] == nil);
+    int64_t whileHidden = p2.completedUnitCount + 65536;
+    p2.completedUnitCount = whileHidden;
+    NSString *expectedWhileHidden = [NSByteCountFormatter stringFromByteCount:whileHidden
+                                                                   countStyle:NSByteCountFormatterCountStyleFile];
+    Check(![[slow2 valueForKeyPath:@"title.stringValue"] containsString:expectedWhileHidden]);
+    [transfers showDownloads:transfers];
+    Check(![[transfers valueForKey:@"shelf"] isHidden]);
+    Check([[slow2 valueForKeyPath:@"title.stringValue"] containsString:expectedWhileHidden]);
+    Check(browser.window.firstResponder == [slow2 valueForKey:@"button"]);
+    NSTimer *restartedTimer = [transfers valueForKey:@"progressTimer"];
+    Check(restartedTimer != nil && restartedTimer.valid);
+
+    // Cancelling one download keeps the shared timer alive; cancelling the last stops it.
+    [[slow1 valueForKey:@"button"] performClick:nil];
+    Await([[slow1 valueForKeyPath:@"title.stringValue"] containsString:@"Cancelled"]);
+    Check([[transfers valueForKey:@"progressTimer"] isValid]);
+    [[slow2 valueForKey:@"button"] performClick:nil];
+    Await([[slow2 valueForKeyPath:@"title.stringValue"] containsString:@"Cancelled"] && Clean());
+    Check([transfers valueForKey:@"progressTimer"] == nil);
+    [tabs closeWebView:slowTab1];
+    [tabs closeWebView:slowTab2];
+
+    // Closing a window with an active download shuts down its shared progress timer.
+    VeinBrowser *ephemeral = [VeinBrowser openRegularWindow];
+    VeinTransfers *ephemeralTransfers = [ephemeral featureOfClass:NSClassFromString(@"VeinTransfers")];
+    VeinTabs *ephemeralTabs = [ephemeral featureOfClass:NSClassFromString(@"VeinTabs")];
+    WKWebView *ephemeralTab = [ephemeralTabs openRequest:[NSURLRequest requestWithURL:base] background:NO];
+    Await([ephemeralTab.title isEqual:@"Files"] && !ephemeralTab.loading);
+    Script(ephemeralTab, @"slow.click()");
+    NSArray *ephemeralItems = [ephemeralTransfers valueForKey:@"items"];
+    Await(ephemeralItems.count == 1 && [[[ephemeralItems.lastObject valueForKey:@"download"] progress] completedUnitCount] > 0);
+    Check([[ephemeralTransfers valueForKey:@"progressTimer"] isValid]);
+    [ephemeral.window close];
+    Check([ephemeralTransfers valueForKey:@"progressTimer"] == nil);
+    Await(Clean());
 
     // Failed, cancelled and completed rows alone never need a warning.
     VeinTestMarkPassed();
