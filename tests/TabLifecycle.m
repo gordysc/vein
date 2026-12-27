@@ -41,7 +41,7 @@ static NSEvent *Mouse(NSWindow *window, NSEventType type, NSPoint point) {
 
 // Hold just outside the clip view. No further mouse motion should be
 // necessary to reach the end, even if several tabs are off screen.
-static void DragToEdge(NSButton *button, BOOL right) {
+static void DragToEdge(NSButton *button, BOOL right, CGFloat leftLimit) {
     NSWindow *window = button.window;
     NSView *tab = button.superview;
     NSView *strip = tab.superview;
@@ -53,13 +53,13 @@ static void DragToEdge(NSButton *button, BOOL right) {
     NSTimeInterval down = NSProcessInfo.processInfo.systemUptime;
     __block BOOL followed = NO;
     NSTimer *release = [NSTimer timerWithTimeInterval:0.02 repeats:YES block:^(NSTimer *timer) {
-        if (NSMinX(strip.visibleRect) > NSWidth(tab.bounds) &&
+        if (NSMinX(strip.visibleRect) > leftLimit + NSWidth(tab.bounds) &&
             NSMaxX(strip.visibleRect) < NSWidth(strip.bounds) - NSWidth(tab.bounds)) {
             CHECK(fabs([tab convertPoint:edge fromView:nil].x - grab) < 1);
             followed = YES;
         }
         BOOL end = right ? NSMaxX(strip.visibleRect) >= NSMaxX(strip.bounds) :
-                           NSMinX(strip.visibleRect) <= 0;
+                           NSMinX(strip.visibleRect) <= leftLimit;
         if (!end && NSProcessInfo.processInfo.systemUptime - down < 3) return;
         [timer invalidate];
         [NSApp postEvent:Mouse(window, NSEventTypeLeftMouseUp, edge) atStart:YES];
@@ -69,7 +69,7 @@ static void DragToEdge(NSButton *button, BOOL right) {
     [NSApp postEvent:Mouse(window, NSEventTypeLeftMouseDragged, edge) atStart:YES];
     [button mouseDown:Mouse(window, NSEventTypeLeftMouseDown, start)];
     [release invalidate];
-    if (right ? NSMaxX(strip.visibleRect) != NSMaxX(strip.bounds) : NSMinX(strip.visibleRect) != 0) {
+    if (right ? NSMaxX(strip.visibleRect) != NSMaxX(strip.bounds) : NSMinX(strip.visibleRect) != leftLimit) {
         fprintf(stderr, "Tab drag %s after %.3fs: visible %.1f..%.1f of %.1f points\n",
                 right ? "right" : "left", NSProcessInfo.processInfo.systemUptime - down,
                 NSMinX(strip.visibleRect), NSMaxX(strip.visibleRect), NSWidth(strip.bounds));
@@ -163,7 +163,7 @@ static void CheckOverflow(VeinBrowser *browser, VeinTabs *tabs) {
     NSView *strip = tab.superview;
     CHECK(NSWidth(strip.bounds) > 2 * NSWidth(strip.visibleRect));
     NSArray *original = tabs.webViews;
-    DragToEdge(button, YES);
+    DragToEdge(button, YES, 0);
     CHECK(tabs.webViews.lastObject == first);
 
     // Release over a different slot than the last drag sample, with
@@ -182,7 +182,7 @@ static void CheckOverflow(VeinBrowser *browser, VeinTabs *tabs) {
     [button.menu performActionForItemAtIndex:1];
     [button.menu performActionForItemAtIndex:1];
     CHECK(tabs.webViews.lastObject == first);
-    DragToEdge(button, NO);
+    DragToEdge(button, NO, 0);
     CHECK([tabs.webViews isEqual:original]);
     CHECK(browser.webView == first && [tabs accessoriesForWebView:first] == accessories);
     // A drag past the boundary must stop at the last pinned slot.
@@ -194,6 +194,13 @@ static void CheckOverflow(VeinBrowser *browser, VeinTabs *tabs) {
     [NSApp postEvent:Mouse(window, NSEventTypeLeftMouseDragged, drop) atStart:YES];
     [button mouseDown:Mouse(window, NSEventTypeLeftMouseDown, start)];
     CHECK(tabs.webViews[1] == first && tabs.webViews.firstObject == original[1]);
+    WKWebView *last = original.lastObject;
+    [tabs selectWebView:last];
+    NSButton *lastButton = (NSButton *)[tabs accessoriesForWebView:last].superview.subviews.firstObject;
+    DragToEdge(lastButton, NO, 2 * NSWidth(tab.bounds));
+    CHECK(tabs.webViews[2] == last && tabs.webViews[1] == first);
+    [tabs moveWebView:last toIndex:original.count - 1];
+    [tabs selectWebView:first];
     [tabs setPinned:NO forWebView:original[1]];
     [tabs setPinned:NO forWebView:first];
     CHECK([tabs.webViews isEqual:original]);

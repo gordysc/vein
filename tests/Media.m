@@ -126,10 +126,14 @@ void VeinTest(VeinBrowser *browser) {
     WKWebView *other = [tabs openRequest:nil background:NO];
     NSRect frame = browser.window.frame;
     [browser.window setContentSize:browser.window.contentMinSize];
+    WKWebView *extra = [tabs openRequest:nil background:YES];
     [tabs setPinned:YES forWebView:view];
     [browser.window.contentView layoutSubtreeIfNeeded];
+    NSView *row = strip.superview.superview;
+    check(NSWidth(row.visibleRect) < NSWidth(row.bounds), @"overflowing tab strip");
     check([tabs accessoriesForWebView:view] == strip && !NSIsEmptyRect(speaker.visibleRect),
           @"pinned tab keeps its speaker in a narrow window");
+    [tabs closeWebViewWithoutConfirmation:extra];
     [speaker performClick:nil];
     until(@"mute background tab", ^BOOL{
         return evaluate(view, @"sound.muted && !sound.paused") && [speaker.accessibilityLabel isEqual:@"Unmute Tab"];

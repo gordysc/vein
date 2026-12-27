@@ -95,7 +95,18 @@ static void Seed(VeinBrowser *browser) {
     CHECK(browser.webView == first && button.accessibilitySelected && !NSIsEmptyRect(button.visibleRect));
 
     WKWebView *closed = Open(browser, @"closed");
-    Command(Button(tabs, closed), @"Pin Tab");
+    NSButton *closing = Button(tabs, closed);
+    CHECK([window makeFirstResponder:closing.superview.subviews.lastObject]);
+    Command(closing, @"Pin Tab");
+    CHECK(window.firstResponder == closing);
+    // The previous document remains visible during a provisional load.
+    NSURLComponents *pending = [NSURLComponents componentsWithURL:closed.URL resolvingAgainstBaseURL:NO];
+    pending.host = @"localhost";
+    pending.path = @"/pending";
+    [closed loadRequest:[NSURLRequest requestWithURL:pending.URL]];
+    WAIT(closed.loading && [closing.accessibilityLabel containsString:@"Loading"]);
+    CHECK([closing.accessibilityLabel containsString:@"127.0.0.1"] &&
+          ![closing.accessibilityLabel containsString:@"localhost"]);
     [tabs selectWebView:first];
     Command(Button(tabs, closed), @"Close Pinned Tab");
     WAIT(![tabs.webViews containsObject:closed]);
@@ -132,6 +143,13 @@ void VeinTest(VeinBrowser *browser) {
     NSString *phase = NSProcessInfo.processInfo.environment[@"PIN_PHASE"];
     if ([phase isEqual:@"seed"]) {
         Seed(browser);
+    } else if ([phase isEqual:@"offline"]) {
+        WKWebView *view = browser.webView;
+        WAIT(view.hidden && !view.loading && Choice(browser.window.contentView, @"Retry"));
+        NSButton *button = Button(Tabs(browser), view);
+        CHECK([button.title containsString:@"127.0.0.1"] &&
+              [button.accessibilityLabel containsString:@"127.0.0.1"] &&
+              [button.accessibilityLabel containsString:@"Pinned"]);
     } else {
         if ([phase isEqual:@"restore"] || [phase isEqual:@"discard"]) {
             NSString *title = [phase isEqual:@"restore"] ? @"Restore Tabs" : @"Start Fresh";

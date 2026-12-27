@@ -198,6 +198,7 @@ static void ScrollAtEdge(NSView *strip, NSPoint point, NSTimeInterval elapsed, N
 @property(nonatomic, readonly) VeinTabButton *button;
 @property(nonatomic, readonly) VeinMoveCommands *moves;
 @property(nonatomic) NSURL *deferredURL;
+@property(nonatomic, copy) NSString *siteHost;
 @property(nonatomic) BOOL pinned;
 @property(nonatomic) BOOL confirming;
 @end
@@ -274,7 +275,7 @@ static void ScrollAtEdge(NSView *strip, NSPoint point, NSTimeInterval elapsed, N
 
 - (NSString *)displayTitle {
     if (_deferredURL) return [NSString stringWithFormat:@"%@ (Not loaded)", _deferredURL.host];
-    NSString *title = _view.title.length ? _view.title : _view.URL.host;
+    NSString *title = _view.title.length ? _view.title : (_pinned ? _siteHost : _view.URL.host);
     return title.length ? title : @"New Tab";
 }
 
@@ -287,8 +288,9 @@ static void ScrollAtEdge(NSView *strip, NSPoint point, NSTimeInterval elapsed, N
     if (_view.loading) label = [@"Loading " stringByAppendingString:label];
     if (_pinned) {
         label = [@"Pinned, " stringByAppendingString:label];
-        NSString *host = _view.URL.host;
-        if (host.length && ![host isEqual:title]) label = [label stringByAppendingFormat:@", %@", host];
+        if (!_deferredURL && _siteHost.length && ![_siteHost isEqual:title]) {
+            label = [label stringByAppendingFormat:@", %@", _siteHost];
+        }
         _button.toolTip = label;
     }
     _button.accessibilityLabel = label;
@@ -300,7 +302,10 @@ static void ScrollAtEdge(NSView *strip, NSPoint point, NSTimeInterval elapsed, N
     NSURL *url = _deferredURL;
     if (!url) return;
     _deferredURL = nil;
-    if (!_view.loading && !_view.URL) [_view loadRequest:[NSURLRequest requestWithURL:url]];
+    if (!_view.loading && !_view.URL) {
+        self.siteHost = url.host;
+        [_view loadRequest:[NSURLRequest requestWithURL:url]];
+    }
     [self refresh];
     [NSNotificationCenter.defaultCenter postNotificationName:VeinTabsDidChangeNotification object:_button.tabs];
 }
@@ -522,6 +527,22 @@ VEIN_FEATURE(VeinTabs)
     [self appendView:view background:background];
     [self tabsChanged];
     return view;
+}
+
+// Keep a destination for the first load even if it fails. Once there's
+// a document, its title must never be paired with a provisional host.
+- (void)webView:(WKWebView *)view willAllowNavigationAction:(WKNavigationAction *)action {
+    if (view.backForwardList.currentItem) return;
+    VeinTab *tab = [self tabForView:view];
+    tab.siteHost = action.request.URL.host;
+    if (tab.pinned) [tab refresh];
+}
+
+- (void)webView:(WKWebView *)view didCommitNavigation:(WKNavigation *)navigation {
+    VeinTab *tab = [self tabForView:view];
+    VeinTrust *trust = [_browser featureOfClass:VeinTrust.class];
+    tab.siteHost = [trust committedURLForWebView:view].host;
+    if (tab.pinned) [tab refresh];
 }
 
 - (BOOL)webView:(WKWebView *)view handleModifiedClick:(WKNavigationAction *)action {

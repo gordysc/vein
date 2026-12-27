@@ -2,9 +2,11 @@
 
 import os
 import plistlib
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
@@ -13,9 +15,15 @@ from fixtures.serve import serve
 
 class Pages(BaseHTTPRequestHandler):
     requests = []
+    release = threading.Event()
 
     def do_GET(self):
         self.requests.append(self.path)
+        if self.path == "/pending":
+            self.release.wait(15)
+            return
+        if self.path == "/last":
+            self.release.set()
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
         self.send_header("Cache-Control", "no-store")
@@ -60,6 +68,12 @@ with tempfile.TemporaryDirectory() as home, serve(Pages) as origin:
     assert launch("fresh") is None and not Pages.requests
     seed(saved, restore=False)
     assert launch("fresh") is None and not Pages.requests
+    # A bound, non-listening loopback port refuses the first load.
+    with socket.socket() as refused:
+        refused.bind(("127.0.0.1", 0))
+        url = f"http://127.0.0.1:{refused.getsockname()[1]}/offline"
+        seed(dict(saved, windows=[dict(tabs=[url], selected=0, pinned=[0])]))
+        launch("offline")
     # Never partially load a snapshot with invalid layout metadata.
     seed(dict(saved, windows=[windows[0], dict(windows[1], pinned=[0, True])]))
     assert launch("fresh") is None and not Pages.requests
