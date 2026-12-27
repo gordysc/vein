@@ -46,9 +46,12 @@ class Pages(BaseHTTPRequestHandler):
         if self.path == "/drop":
             self.close_connection = True
             return
-        if self.path in ("/redirect", "/cross"):
+        if self.path in ("/redirect", "/cross", "/cancel"):
+            target = "/b"
+            if self.path != "/redirect":
+                target = self.server.other + ("/pending" if self.path == "/cancel" else "/page-final")
             self.send_response(302)
-            self.send_header("Location", "/b" if self.path == "/redirect" else self.server.other + "/page-final")
+            self.send_header("Location", target)
             self.end_headers()
             return
         if self.path == "/page-final":
@@ -113,6 +116,7 @@ with tempfile.TemporaryDirectory() as directory, origin(directory) as other, ori
     env = dict(os.environ, VEIN_NAV_URL=base, VEIN_NAV_OTHER=other, VEIN_NAV_SIGNALS=directory)
     result = subprocess.call(sys.argv[1:], env=env)
     posts = Path(directory) / "posts"
-    if not result and posts.exists() and posts.read_text().splitlines() != ["/submit"]:
+    if not result and "tests/NavigationHistory.m" in sys.argv and (
+            not posts.exists() or posts.read_text().splitlines() != ["/submit"]):
         sys.exit("Expected exactly one form submission")
     sys.exit(result)

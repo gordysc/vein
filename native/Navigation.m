@@ -80,6 +80,9 @@ static void *NavigationContext = &NavigationContext;
 @property(nonatomic) NSURL *interruptedURL;
 @property(nonatomic) NSURL *beforeTraversal;
 @property(nonatomic) WKNavigationAction *decidingTraversal;
+@property(nonatomic) NSURL *allowedTraversalURL;
+@property(nonatomic) WKNavigation *traversal;
+@property(nonatomic) NSURL *traversalURL;
 @property(nonatomic) BOOL failed;
 @end
 
@@ -346,6 +349,7 @@ VEIN_FEATURE(VeinNavigation)
 
 - (void)webView:(WKWebView *)view willAllowNavigationAction:(WKNavigationAction *)action {
     VeinAddress *address = [self.addresses objectForKey:view];
+    address.allowedTraversalURL = action.navigationType == WKNavigationTypeBackForward ? action.request.URL : nil;
     if (address.decidingTraversal != action) return;
     address.decidingTraversal = nil;
     address.loadingDocument = nil;
@@ -354,6 +358,9 @@ VEIN_FEATURE(VeinNavigation)
 
 - (void)webView:(WKWebView *)view didStartProvisionalNavigation:(WKNavigation *)navigation {
     VeinAddress *address = [self.addresses objectForKey:view];
+    address.traversalURL = address.allowedTraversalURL;
+    address.traversal = address.traversalURL ? navigation : nil;
+    address.allowedTraversalURL = nil;
     address.loadingDocument = nil;
     address.failed = NO;
     address.showingRequest = address.request == navigation;
@@ -371,6 +378,8 @@ VEIN_FEATURE(VeinNavigation)
     }
     address.interruptedItem = nil;
     address.interruptedURL = nil;
+    address.traversal = nil;
+    address.traversalURL = nil;
     address.beforeTraversal = nil;
     address.decidingTraversal = nil;
     if (address.request == navigation) address.request = nil;
@@ -387,8 +396,10 @@ VEIN_FEATURE(VeinNavigation)
       withError:(NSError *)error {
     VeinAddress *address = [self.addresses objectForKey:view];
     WKBackForwardListItem *item = view.backForwardList.currentItem;
-    if (![item.URL isEqual:address.committed] &&
-        (![item.URL isEqual:view.URL] || [item.URL isEqual:error.userInfo[NSURLErrorFailingURLErrorKey]])) {
+    // A retained document can push a new entry while a request is pending.
+    // Only the traversal that targeted this entry can mark it interrupted.
+    if (address.traversal == navigation && [item.URL isEqual:address.traversalURL] &&
+        ![item.URL isEqual:address.committed]) {
         address.interruptedItem = item;
         address.interruptedURL = item.URL;
     }
