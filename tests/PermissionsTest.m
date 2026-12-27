@@ -1,0 +1,208 @@
+#import "TestApp.h"
+#import "Contexts.h"
+#import "Permissions.h"
+#import <objc/runtime.h>
+
+#define CHECK(ok) do { if (!(ok)) { fprintf(stderr, "Permission check failed at %d\n", __LINE__); exit(1); } } while (0)
+
+// No page loads, device requests or TCC prompts. Drive the real UI delegate,
+// AppKit sheet and profile with simulated frame, origin and capture state.
+@interface PermissionView : NSView
+@property(nonatomic) NSURL *URL;
+@property(nonatomic) WKWebViewConfiguration *configuration;
+@property(nonatomic) WKMediaCaptureState cameraCaptureState;
+@property(nonatomic) WKMediaCaptureState microphoneCaptureState;
+@end
+@implementation PermissionView
+- (void)setCameraCaptureState:(WKMediaCaptureState)state completionHandler:(dispatch_block_t)done {
+    self.cameraCaptureState = state;
+    if (done) done();
+}
+- (void)setMicrophoneCaptureState:(WKMediaCaptureState)state completionHandler:(dispatch_block_t)done {
+    self.microphoneCaptureState = state;
+    if (done) done();
+}
+@end
+
+@interface PermissionFrame : NSObject
+@property(nonatomic) PermissionView *webView;
+@property(nonatomic) BOOL isMainFrame;
+@end
+@implementation PermissionFrame
+- (id)securityOrigin { return self; }
+- (NSString *)protocol { return self.webView.URL.scheme; }
+- (NSString *)host { return self.webView.URL.host; }
+- (NSInteger)port { return self.webView.URL.port.integerValue; }
+@end
+
+@interface PermissionWindow : NSWindow
+@end
+@implementation PermissionWindow
+- (BOOL)isKeyWindow { return YES; }
+@end
+
+@interface PermissionBrowser : NSObject
+@property(nonatomic) NSWindow *window;
+@property(nonatomic) NSStackView *trailingControls;
+@property(nonatomic) PermissionView *webView;
+@property(nonatomic) NSArray *features;
+@end
+@implementation PermissionBrowser
+@end
+
+static BOOL systemOK = YES;
+static BOOL SimulateOS(id self, SEL selector, uint8_t devices) { return systemOK; }
+static VeinPermissions *permissions;
+static VeinContexts *contexts;
+static PermissionBrowser *host;
+static NSInteger replies;
+static WKPermissionDecision answer;
+
+static NSAlert *Request(PermissionView *view, WKMediaCaptureType type, BOOL mainFrame) {
+    PermissionFrame *frame = [PermissionFrame new];
+    frame.webView = view;
+    frame.isMainFrame = mainFrame;
+    replies = 0;
+    [contexts webView:(id)view requestMediaCapturePermissionForOrigin:(id)frame
+        initiatedByFrame:(id)frame type:type decisionHandler:^(WKPermissionDecision decision) {
+            CHECK(++replies == 1);
+            answer = decision;
+        }];
+    return [permissions valueForKey:@"prompt"];
+}
+
+static void Expect(WKPermissionDecision decision) {
+    NSDate *end = [NSDate dateWithTimeIntervalSinceNow:3];
+    while (host.window.attachedSheet || !replies) {
+        CHECK(end.timeIntervalSinceNow > 0);
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    }
+    CHECK(replies == 1 && answer == decision);
+}
+
+static void Choose(NSAlert *prompt, NSModalResponse result, BOOL remember) {
+    CHECK(prompt && host.window.attachedSheet == prompt.window && !replies);
+    if (remember) {
+        CHECK(prompt.showsSuppressionButton);
+        prompt.suppressionButton.state = NSControlStateValueOn;
+    }
+    [host.window endSheet:prompt.window returnCode:result];
+    Expect(result == NSAlertSecondButtonReturn ? WKPermissionDecisionGrant : WKPermissionDecisionDeny);
+}
+
+static PermissionView *Tab(NSString *address, BOOL persistent) {
+    PermissionView *tab = [PermissionView new];
+    tab.URL = [NSURL URLWithString:address];
+    tab.configuration = [WKWebViewConfiguration new];
+    if (!persistent) tab.configuration.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
+    [permissions configureWebView:(id)tab];
+    [permissions webView:(id)tab didCommitNavigation:nil];
+    return tab;
+}
+
+static NSPopUpButton *ChoicesIn(NSView *view) {
+    if ([view isKindOfClass:NSPopUpButton.class]) return (id)view;
+    for (NSView *child in view.subviews) {
+        NSPopUpButton *list = ChoicesIn(child);
+        if (list) return list;
+    }
+    return nil;
+}
+
+void VeinTest(VeinBrowser *browser) {
+    Class api = NSClassFromString(@"VeinPermissions");
+    CHECK([browser featureOfClass:api]);
+    CHECK([browser.webView.UIDelegate isKindOfClass:NSClassFromString(@"VeinContexts")]);
+    Class simulation = objc_allocateClassPair(api, "SimulatedPermissions", 0);
+    SEL status = NSSelectorFromString(@"systemAllowsDevices:");
+    CHECK(class_addMethod(simulation, status, (IMP)SimulateOS,
+                          method_getTypeEncoding(class_getInstanceMethod(api, status))));
+    objc_registerClassPair(simulation);
+    host = [PermissionBrowser new];
+    host.window = [[PermissionWindow alloc] initWithContentRect:NSMakeRect(0, 0, 680, 440)
+        styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+    host.window.releasedWhenClosed = NO;
+    [host.window orderFront:nil];
+    host.trailingControls = [NSStackView new];
+    permissions = [[simulation alloc] initWithBrowser:(id)host];
+    contexts = [[NSClassFromString(@"VeinContexts") alloc] initWithBrowser:(id)host];
+    host.features = @[contexts, permissions];
+    NSString *first = @"https://one.test";
+    NSString *second = @"https://two.test:8443";
+    PermissionView *a = Tab(@"https://one.test:443/path", YES);
+    PermissionView *b = Tab(second, YES);
+    host.webView = a;
+    WKMediaCaptureType camera = WKMediaCaptureTypeCamera;
+    WKMediaCaptureType mic = WKMediaCaptureTypeMicrophone;
+    Request(b, camera, YES); Expect(WKPermissionDecisionDeny);
+    Request(a, camera, NO); Expect(WKPermissionDecisionDeny);
+    Request(a, (WKMediaCaptureType)99, YES); Expect(WKPermissionDecisionDeny);
+    NSAlert *prompt = Request(a, camera, YES);
+    CHECK([prompt.messageText containsString:@"camera"] && [prompt.informativeText containsString:first]);
+    Choose(prompt, NSModalResponseCancel, NO);
+    Choose(Request(a, mic, YES), NSAlertFirstButtonReturn, YES);
+    Request(a, mic, YES); Expect(WKPermissionDecisionDeny);
+    Choose(Request(a, camera, YES), NSAlertSecondButtonReturn, NO);
+    CHECK(![api decisionsWithError:NULL][first][@"camera"]);
+    Choose(Request(a, camera, YES), NSAlertSecondButtonReturn, YES);
+    Request(a, camera, YES); Expect(WKPermissionDecisionGrant);
+    Request(a, WKMediaCaptureTypeCameraAndMicrophone, YES); Expect(WKPermissionDecisionDeny);
+    systemOK = NO;
+    Request(a, camera, YES); Expect(WKPermissionDecisionDeny);
+    systemOK = YES;
+    a.cameraCaptureState = WKMediaCaptureStateActive;
+    NSButton *stop = host.trailingControls.arrangedSubviews.firstObject;
+    CHECK(!stop.hidden && [stop.title containsString:@"camera"]);
+    [stop performClick:nil];
+    CHECK(stop.hidden && a.cameraCaptureState == WKMediaCaptureStateNone);
+    [permissions willHideWebView:(id)a];
+    host.webView = b;
+    Request(a, camera, YES); Expect(WKPermissionDecisionDeny);
+    prompt = Request(b, camera, YES);
+    CHECK([prompt.informativeText containsString:second]);
+    [permissions webView:(id)b didStartProvisionalNavigation:nil];
+    Expect(WKPermissionDecisionDeny);
+    [permissions webView:(id)b didCommitNavigation:nil];
+    Choose(Request(b, camera, YES), NSAlertSecondButtonReturn, YES);
+    b.cameraCaptureState = WKMediaCaptureStateMuted;
+    CHECK(!stop.hidden && [[api activeOrigins] containsObject:second]);
+    CHECK([api resetOrigins:[NSSet setWithObject:second] error:NULL]);
+    CHECK(stop.hidden && b.cameraCaptureState == WKMediaCaptureStateNone);
+    CHECK(![api decisionsWithError:NULL][second] && [api decisionsWithError:NULL][first].count == 2);
+    CHECK(Request(b, camera, YES));
+    [permissions willCloseWebView:(id)b];
+    Expect(WKPermissionDecisionDeny);
+
+    PermissionView *private = Tab(first, NO);
+    host.webView = private;
+    prompt = Request(private, camera, YES);
+    CHECK(prompt && !prompt.showsSuppressionButton && ![api activeOrigins].count);
+    Choose(prompt, NSAlertFirstButtonReturn, NO);
+    Choose(Request(private, mic, YES), NSAlertSecondButtonReturn, NO);
+    CHECK([api decisionsWithError:NULL][first][@"camera"].boolValue);
+    CHECK(![api decisionsWithError:NULL][first][@"microphone"].boolValue);
+    [permissions willCloseWebView:(id)private];
+    host.webView = a;
+    [permissions showPermissions:nil];
+    NSWindow *sheet = host.window.attachedSheet;
+    NSPopUpButton *list = ChoicesIn(sheet.contentView);
+    CHECK(list.numberOfItems == 2 && [list.selectedItem.title containsString:first]);
+    CHECK([list.selectedItem.title containsString:@"Allow camera"]);
+    [host.window endSheet:sheet returnCode:NSAlertSecondButtonReturn];
+    NSDate *end = [NSDate dateWithTimeIntervalSinceNow:3];
+    while (host.window.attachedSheet || [api decisionsWithError:NULL][first].count == 2) {
+        CHECK(end.timeIntervalSinceNow > 0);
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    }
+    CHECK([api decisionsWithError:NULL][first][@"microphone"]);
+    CHECK(Request(a, camera, YES));
+    CHECK([api resetOrigins:nil error:NULL] && ![api decisionsWithError:NULL].count);
+    Expect(WKPermissionDecisionDeny);
+    CHECK(Request(a, camera, YES));
+    [permissions willHideWebView:(id)a];
+    Expect(WKPermissionDecisionDeny);
+    [permissions willCloseWebView:(id)a];
+    [permissions windowWillClose];
+    [host.window close];
+    VeinTestPass(browser);
+}

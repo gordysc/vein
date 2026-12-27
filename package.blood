@@ -14,9 +14,10 @@ Package {
                 "native/Tabs.m"
                 "native/Contexts.m"
                 "native/Menus.m"
+                "native/Permissions.m"
             ]
             c_flags: ["-fobjc-arc"]
-            frameworks: ["AppKit", "WebKit", "Foundation"]
+            frameworks: ["AppKit", "WebKit", "Foundation", "AVFoundation"]
         }
     }
 }
