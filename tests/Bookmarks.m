@@ -140,6 +140,7 @@ static void CheckEditing(VeinBrowser *browser, VeinBookmarks *feature, NSString 
                       @{@"title": @"second", @"url": [page stringByAppendingString:@"#second"]}];
     Check([profile setObject:rows forKey:Key error:&error]);
     [feature showBookmarks:nil];
+    Check(!browser.window.attachedSheet.preventsApplicationTerminationWhenModal);
     NSButton *open = Find(Sheet(browser), NSButton.class, @"Open");
     NSButton *newTab = Find(Sheet(browser), NSButton.class, @"Open in New Tab");
     Check(open && !open.enabled && newTab && !newTab.enabled);
@@ -150,6 +151,7 @@ static void CheckEditing(VeinBrowser *browser, VeinBookmarks *feature, NSString 
     [table sendAction:table.doubleAction to:table.target];
     Check(Sheet(browser) && table.selectedRow == 2);
     Click(browser, @"Edit…");
+    Check(browser.window.attachedSheet.preventsApplicationTerminationWhenModal);
     NSTextField *url = Find(Sheet(browser), NSTextField.class, @"URL");
     url.stringValue = page;
     Click(browser, @"Save");
@@ -162,6 +164,13 @@ static void CheckEditing(VeinBrowser *browser, VeinBookmarks *feature, NSString 
     NSString *stored = Bookmarks()[2][@"url"];
     Check([stored hasPrefix:[page stringByAppendingString:@"%E6%9D%B1/%E4%BA%AC?"]]);
     Check([stored isEqual:[page stringByAppendingString:@"%E6%9D%B1/%E4%BA%AC?f%5B0%5D=a%20b"]]);
+    Check(!browser.window.attachedSheet.preventsApplicationTerminationWhenModal);
+
+    Click(browser, @"Edit…");
+    url = Find(Sheet(browser), NSTextField.class, @"URL");
+    url.stringValue = [page stringByAppendingString:@"?q=a\\b#c\\d"];
+    Click(browser, @"Save");
+    Check([Bookmarks()[2][@"url"] isEqual:[page stringByAppendingString:@"?q=a%5Cb#c%5Cd"]]);
 
     // Preserve IPv6 brackets and opaque path bytes even when the path
     // cannot be decoded as UTF-8. Escape only the literal percent and hash.
@@ -225,6 +234,7 @@ void VeinTest(VeinBrowser *browser) {
         WaitUntil(title.window && url.window && title.frame.size.width > 200 && url.frame.size.width > 200);
         title.stringValue = Title;
         for (NSString *bad in @[@"javascript:alert(1)", @"file:///tmp/", @"https://", @"http://x@127.0.0.1/",
+                                 @"https://127.0.0.1\\other/?q=a", @"http://127.0.0.1/a\\b",
                                  @"https://127.0.0.1:99999999999999999999/"]) {
             url.stringValue = bad;
             Click(browser, @"Save");

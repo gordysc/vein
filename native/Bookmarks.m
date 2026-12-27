@@ -1,4 +1,5 @@
 #import "Bookmarks.h"
+#import "Editing.h"
 #import "Menus.h"
 #import "Navigation.h"
 #import "Profile.h"
@@ -50,8 +51,16 @@ static NSURL *ParseBookmarkURL(NSString *text) {
 }
 
 static NSURL *Destination(NSString *text) {
-    if (!text.length || [text containsString:@"\\"] ||
+    if (!text.length ||
         [text rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound) return nil;
+    // Backslashes can change authority or path boundaries in WebKit.
+    // In a query or fragment they are data.
+    NSRange backslash = [text rangeOfString:@"\\"];
+    if (backslash.location != NSNotFound) {
+        NSCharacterSet *suffix = [NSCharacterSet characterSetWithCharactersInString:@"?#"];
+        if (backslash.location < [text rangeOfCharacterFromSet:suffix].location) return nil;
+        text = [text stringByReplacingOccurrencesOfString:@"\\" withString:@"%5C"];
+    }
     NSURL *parsed = ParseBookmarkURL(text);
     if (!parsed) return nil;
     NSURLComponents *parts = [NSURLComponents componentsWithURL:parsed resolvingAgainstBaseURL:NO];
@@ -201,8 +210,8 @@ VEIN_FEATURE(VeinBookmarks)
 - (void)editBookmark:(Bookmark)row page:(NSURL *)page {
     [self detachTable];
     _original = row;
-    _title = [NSTextField textFieldWithString:row[@"title"] ?: _browser.webView.title ?: @""];
-    _url = [NSTextField textFieldWithString:row[@"url"] ?: page.absoluteString];
+    _title = [VeinTextField textFieldWithString:row[@"title"] ?: _browser.webView.title ?: @""];
+    _url = [VeinTextField textFieldWithString:row[@"url"] ?: page.absoluteString];
     _title.accessibilityLabel = @"Title";
     _url.accessibilityLabel = @"URL";
     _url.lineBreakMode = NSLineBreakByTruncatingMiddle;
@@ -275,7 +284,7 @@ VEIN_FEATURE(VeinBookmarks)
 }
 
 - (void)presentList:(NSString *)query selecting:(Bookmark)bookmark {
-    _search = [NSSearchField new];
+    _search = [VeinSearchField new];
     _search.stringValue = query;
     _search.placeholderString = @"Search by title or URL";
     _search.accessibilityLabel = @"Search bookmarks";
@@ -406,6 +415,7 @@ VEIN_FEATURE(VeinBookmarks)
         _sheet = [[NSPanel alloc] initWithContentRect:NSZeroRect styleMask:NSWindowStyleMaskTitled
                                               backing:NSBackingStoreBuffered defer:NO];
     }
+    _sheet.preventsApplicationTerminationWhenModal = _table == nil;
     _sheet.title = heading;
     [_sheet setContentSize:stack.fittingSize];
     _sheet.contentView = stack;
