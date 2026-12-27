@@ -38,6 +38,8 @@ static BOOL CanOpen(NSURL *url) {
 // WebKit normalizes these components on its document URLs. A history
 // change to a different origin always needs a new document to commit.
 static BOOL SameOrigin(NSURL *a, NSURL *b) {
+    if (!a || !b) return NO;
+    if (a == b) return YES;
     return [a.scheme isEqual:b.scheme] && [a.host isEqual:b.host] &&
         ((!a.port && !b.port) || [a.port isEqual:b.port]);
 }
@@ -58,8 +60,40 @@ static NSURL *DisplayURL(NSURL *url) {
     return parts.URL;
 }
 
-static void SetAction(NSButton *button, NSString *symbol, NSString *label, SEL action) {
-    button.image = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:label];
+static NSImage *NavigationSymbol(NSString *name, NSString *label) {
+    return [NSImage imageWithSystemSymbolName:name accessibilityDescription:label];
+}
+
+static NSImage *BackSymbol(void) {
+    static NSImage *image;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ image = NavigationSymbol(@"chevron.backward", @"Back"); });
+    return image;
+}
+
+static NSImage *ForwardSymbol(void) {
+    static NSImage *image;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ image = NavigationSymbol(@"chevron.forward", @"Forward"); });
+    return image;
+}
+
+static NSImage *StopSymbol(void) {
+    static NSImage *image;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ image = NavigationSymbol(@"xmark", @"Stop"); });
+    return image;
+}
+
+static NSImage *ReloadSymbol(void) {
+    static NSImage *image;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ image = NavigationSymbol(@"arrow.clockwise", @"Reload"); });
+    return image;
+}
+
+static void SetAction(NSButton *button, NSImage *image, NSString *label, SEL action) {
+    button.image = image;
     button.accessibilityLabel = label;
     button.toolTip = label;
     button.action = action;
@@ -98,6 +132,11 @@ static void *NavigationContext = &NavigationContext;
 @property(nonatomic) NSButton *forward;
 @property(nonatomic) NSButton *refresh;
 @property(nonatomic) NSProgressIndicator *spinner;
+@property(nonatomic) BOOL backEnabled;
+@property(nonatomic) BOOL forwardEnabled;
+@property(nonatomic) BOOL refreshEnabled;
+@property(nonatomic) BOOL showingStop;
+@property(nonatomic) BOOL spinnerActive;
 @property(nonatomic) BOOL syncPending;
 @property(nonatomic) BOOL editing;
 @end
@@ -121,13 +160,16 @@ VEIN_FEATURE(VeinNavigation)
         _back = [self button];
         _forward = [self button];
         _refresh = [self button];
-        SetAction(_back, @"chevron.backward", @"Back", @selector(goBack:));
-        SetAction(_forward, @"chevron.forward", @"Forward", @selector(goForward:));
+        SetAction(_back, BackSymbol(), @"Back", @selector(goBack:));
+        SetAction(_forward, ForwardSymbol(), @"Forward", @selector(goForward:));
+        SetAction(_refresh, ReloadSymbol(), @"Reload", @selector(reload:));
+        _back.enabled = _forward.enabled = _refresh.enabled = NO;
         _spinner = [NSProgressIndicator new];
         _spinner.style = NSProgressIndicatorStyleSpinning;
         _spinner.controlSize = NSControlSizeSmall;
         _spinner.displayedWhenStopped = NO;
         _spinner.accessibilityLabel = @"Loading";
+        _spinner.hidden = YES;
         [browser.leadingControls addArrangedSubview:_spinner];
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(textChanged:)
             name:NSControlTextDidChangeNotification object:browser.addressField];
@@ -229,10 +271,10 @@ VEIN_FEATURE(VeinNavigation)
     [view stopLoading];
 }
 
-- (WKBackForwardListItem *)documentItemForWebView:(WKWebView *)view {
-    VeinAddress *address = [self.addresses objectForKey:view];
-    if (address.decidingTraversal) return nil;
-    WKBackForwardListItem *item = view.backForwardList.currentItem;
+- (WKBackForwardListItem *)documentItemForWebView:(WKWebView *)view
+                                          address:(VeinAddress *)address
+                                      currentItem:(WKBackForwardListItem *)item {
+    if (address.decidingTraversal || !address.committed) return nil;
     NSURL *reported = view.URL;
     // A retained page can still replace its own URL while the cursor
     // points at a failed traversal. Follow the page's entry in that case.
@@ -242,21 +284,54 @@ VEIN_FEATURE(VeinNavigation)
     return [reported isEqual:item.URL] && SameOrigin(reported, address.committed) ? item : nil;
 }
 
+- (WKBackForwardListItem *)documentItemForWebView:(WKWebView *)view {
+    return [self documentItemForWebView:view
+                                address:[self.addresses objectForKey:view]
+                            currentItem:view.backForwardList.currentItem];
+}
+
 - (void)sync {
     WKWebView *view = self.observedView;
-    if (!view || view != self.browser.webView) return;
+    VeinBrowser *browser = self.browser;
+    if (!view || view != browser.webView) return;
 
-    Controls controls = self.controls;
-    self.back.enabled = self.canGoBack;
-    self.forward.enabled = self.canGoForward;
-    self.refresh.enabled = controls.reload || controls.stop;
-    self.spinner.hidden = !controls.stop;
-    if (controls.stop) {
-        SetAction(self.refresh, @"xmark", @"Stop", @selector(stop:));
-        [self.spinner startAnimation:nil];
-    } else {
-        SetAction(self.refresh, @"arrow.clockwise", @"Reload", @selector(reload:));
-        [self.spinner stopAnimation:nil];
+    BOOL loading = view.loading;
+    WKBackForwardListItem *currentItem = view.backForwardList.currentItem;
+    NSTextField *field = browser.addressField;
+    Snapshot snapshot = {
+        .loading = loading,
+        .has_entry = currentItem != nil,
+        .editing = self.editing && field.currentEditor != nil
+    };
+    Controls controls = vein_navigation_controls(&snapshot);
+    BOOL canGoBack = view.canGoBack;
+    if (self.backEnabled != canGoBack) {
+        self.backEnabled = canGoBack;
+        self.back.enabled = canGoBack;
+    }
+    BOOL canGoForward = view.canGoForward;
+    if (self.forwardEnabled != canGoForward) {
+        self.forwardEnabled = canGoForward;
+        self.forward.enabled = canGoForward;
+    }
+    BOOL canRefresh = controls.reload || controls.stop;
+    if (self.refreshEnabled != canRefresh) {
+        self.refreshEnabled = canRefresh;
+        self.refresh.enabled = canRefresh;
+    }
+    if (self.showingStop != controls.stop) {
+        self.showingStop = controls.stop;
+        if (controls.stop) {
+            SetAction(self.refresh, StopSymbol(), @"Stop", @selector(stop:));
+        } else {
+            SetAction(self.refresh, ReloadSymbol(), @"Reload", @selector(reload:));
+        }
+    }
+    if (self.spinnerActive != controls.stop) {
+        self.spinnerActive = controls.stop;
+        self.spinner.hidden = !controls.stop;
+        if (controls.stop) [self.spinner startAnimation:nil];
+        else [self.spinner stopAnimation:nil];
     }
 
     VeinAddress *address = [self.addresses objectForKey:view];
@@ -266,13 +341,13 @@ VEIN_FEATURE(VeinNavigation)
     // A no-content response can leave URL or the list cursor pointing at
     // an uncommitted destination. Only follow same-document changes here.
     // A new document (including a change of origin) must commit first.
-    WKBackForwardListItem *item = [self documentItemForWebView:view];
-    if (item && (!view.loading || address.loadingDocument)) {
+    WKBackForwardListItem *item = [self documentItemForWebView:view address:address currentItem:currentItem];
+    if (item && (!loading || address.loadingDocument)) {
         // WebKit can advance both URL and currentItem before deciding
         // whether the traversal needs a new document. Remember the URL
         // we would otherwise lose while following pushState and hashes.
         if (item != address.item) {
-            if (view.loading) address.beforeTraversal = address.committed;
+            if (loading) address.beforeTraversal = address.committed;
             address.item = item;
         }
         if (![item.URL isEqual:address.committed]) address.failed = NO;
@@ -282,18 +357,22 @@ VEIN_FEATURE(VeinNavigation)
         // case this is an idle notification before its provisional start.
         address.showingRequest = NO;
     }
-    if (!view.loading) {
+    if (!loading) {
         address.loadingDocument = nil;
         address.showingRequest = NO;
     }
-    self.visibleDocumentURL = DisplayURL(address.committed);
+    if (address.committed != self.visibleDocumentURL) {
+        NSURL *visible = DisplayURL(address.committed);
+        if (self.visibleDocumentURL != visible && ![self.visibleDocumentURL isEqual:visible]) {
+            self.visibleDocumentURL = visible;
+        }
+    }
     // A failed submission stays selected across subsequent idle updates
     // until editing ends or another navigation starts.
     BOOL pending = address.request && address.showingRequest;
     NSURL *url = (pending || address.failed) ? DisplayURL(address.submitted) : self.visibleDocumentURL;
     if (!address.request && !address.failed) address.submitted = nil;
     if (!controls.update_address) return;
-    NSTextField *field = self.browser.addressField;
     NSString *text = url.absoluteString ?: @"";
     if (![field.stringValue isEqual:text]) {
         field.stringValue = text;
@@ -443,13 +522,27 @@ VEIN_FEATURE(VeinNavigation)
 - (void)willHideWebView:(WKWebView *)view {
     [self.addresses objectForKey:view].failed = NO;
     [self observeView:nil];
-    self.visibleDocumentURL = nil;
-    self.back.enabled = self.forward.enabled = self.refresh.enabled = NO;
-    [self.spinner stopAnimation:nil];
-    self.spinner.hidden = YES;
+    if (self.visibleDocumentURL) self.visibleDocumentURL = nil;
+    if (self.backEnabled) {
+        self.backEnabled = NO;
+        self.back.enabled = NO;
+    }
+    if (self.forwardEnabled) {
+        self.forwardEnabled = NO;
+        self.forward.enabled = NO;
+    }
+    if (self.refreshEnabled) {
+        self.refreshEnabled = NO;
+        self.refresh.enabled = NO;
+    }
+    if (self.spinnerActive) {
+        self.spinnerActive = NO;
+        [self.spinner stopAnimation:nil];
+        self.spinner.hidden = YES;
+    }
     [self.browser.addressField abortEditing];
     self.editing = NO;
-    self.browser.addressField.stringValue = @"";
+    if (self.browser.addressField.stringValue.length) self.browser.addressField.stringValue = @"";
 }
 
 - (void)willCloseWebView:(WKWebView *)view {

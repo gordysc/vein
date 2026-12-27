@@ -346,12 +346,141 @@ static void CheckRedirects(VeinBrowser *browser, NSURL *base) {
     }
 }
 
+@interface PostRequest : NSObject
+@property NSURLRequest *request;
+@end
+@implementation PostRequest
+- (WKNavigationType)navigationType { return WKNavigationTypeFormSubmitted; }
+@end
+
+static void DrainQueue(void) {
+    __block BOOL done = NO;
+    dispatch_async(dispatch_get_main_queue(), ^{ done = YES; });
+    while (!done) {
+        [NSRunLoop.mainRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+    }
+}
+
+static void CheckPanelReuseAndCoalescing(VeinBrowser *browser, NSURL *base) {
+    VeinTabs *tabs = [browser featureOfClass:VeinTabs.class];
+    id<VeinNavigationObserver> errors = [browser featureOfClass:NSClassFromString(@"VeinErrors")];
+    WKWebView *orig = browser.webView;
+    Wait(^BOOL{ return !orig.loading; });
+
+    // Create 3 tabs with distinct failure configurations:
+    // tabA: GET offline with live doc -> Back + Retry
+    // tabB: POST timeout with live doc -> Back only
+    // tabC: renderer crash -> Retry only
+    WKWebView *tabA = [tabs openRequest:[NSURLRequest requestWithURL:base] background:YES];
+    WKWebView *tabB = [tabs openRequest:[NSURLRequest requestWithURL:base] background:YES];
+    WKWebView *tabC = [tabs openRequest:[NSURLRequest requestWithURL:base] background:YES];
+    Wait(^BOOL{
+        return !tabA.loading && [tabA.title isEqual:@"First page"] &&
+               !tabB.loading && [tabB.title isEqual:@"First page"] &&
+               !tabC.loading && [tabC.title isEqual:@"First page"];
+    });
+
+    NSURL *urlA = [base URLByAppendingPathComponent:@"offline-reuse"];
+    NSURL *urlB = [base URLByAppendingPathComponent:@"post-reuse"];
+
+    WKNavigation *navA = (id)[NSObject new];
+    Fail(tabA, navA, urlA, NSURLErrorNotConnectedToInternet);
+
+    PostRequest *post = [PostRequest new];
+    NSMutableURLRequest *postReq = [NSMutableURLRequest requestWithURL:urlB];
+    postReq.HTTPMethod = @"POST";
+    post.request = postReq;
+    [errors webView:tabB willAllowNavigationAction:(id)post];
+    WKNavigation *navB = (id)[NSObject new];
+    Fail(tabB, navB, urlB, NSURLErrorTimedOut);
+
+    [tabC.navigationDelegate webViewWebContentProcessDidTerminate:tabC];
+
+    // Switch across all 3 failed tabs and verify exact same panel instance is reused
+    // with accurate heading, destination, buttons, and first responder.
+    [tabs selectWebView:tabA];
+    NSView *panelA = Panel(tabA);
+    Check(panelA && tabA.hidden);
+    Check(Find(panelA, @"You’re offline") && Find(panelA, urlA.absoluteString));
+    Check(Find(panelA, @"Back") && Find(panelA, @"Retry"));
+    Check(browser.window.firstResponder == Find(panelA, @"Retry"));
+
+    [tabs selectWebView:tabB];
+    NSView *panelB = Panel(tabB);
+    Check(panelB == panelA && tabB.hidden);
+    Check(Find(panelB, @"The request timed out") && Find(panelB, urlB.absoluteString));
+    Check(Find(panelB, @"Back") && !Find(panelB, @"Retry"));
+    Check(browser.window.firstResponder == Find(panelB, @"Back"));
+
+    [tabs selectWebView:tabC];
+    NSView *panelC = Panel(tabC);
+    Check(panelC == panelA && tabC.hidden);
+    Check(Find(panelC, @"The page stopped working") && Find(panelC, base.absoluteString));
+    Check(!Find(panelC, @"Back") && Find(panelC, @"Retry"));
+    Check(browser.window.firstResponder == Find(panelC, @"Retry"));
+
+    // Switching to a healthy tab detaches the panel cleanly.
+    [tabs selectWebView:orig];
+    Check(!Panel(orig) && !orig.hidden);
+
+    // KVO coalescing: 50 bursts on a live tab drain in a single pass,
+    // and bursts on a dead (crashed) tab skip scheduling completely.
+    Class errorsClass = NSClassFromString(@"VeinErrors");
+    Method drainM = class_getInstanceMethod(errorsClass, @selector(drainDirtyViews));
+    Check(drainM != NULL);
+    __block NSUInteger drainCalls = 0;
+    void (*origDrain)(id, SEL) = (void *)method_getImplementation(drainM);
+    IMP repDrain = imp_implementationWithBlock(^(id self_) {
+        if (self_ == errors) drainCalls++;
+        origDrain(self_, @selector(drainDirtyViews));
+    });
+    method_setImplementation(drainM, repDrain);
+    DrainQueue();
+    drainCalls = 0;
+    for (int i = 0; i < 25; i++) {
+        [tabC willChangeValueForKey:@"URL"];
+        [tabC didChangeValueForKey:@"URL"];
+        [tabC willChangeValueForKey:@"loading"];
+        [tabC didChangeValueForKey:@"loading"];
+    }
+    DrainQueue();
+    Check(drainCalls == 0);
+    for (int i = 0; i < 25; i++) {
+        [tabA willChangeValueForKey:@"URL"];
+        [tabA didChangeValueForKey:@"URL"];
+        [tabA willChangeValueForKey:@"loading"];
+        [tabA didChangeValueForKey:@"loading"];
+    }
+    DrainQueue();
+    Check(drainCalls == 1);
+    method_setImplementation(drainM, (IMP)origDrain);
+    imp_removeBlock(repDrain);
+
+    // Verify recovery works on the reused panel: Back on tabA, Retry on tabC.
+    [tabs selectWebView:tabA];
+    Check(Panel(tabA) == panelA);
+    Click(tabA, @"Back");
+    Check(!Panel(tabA) && !tabA.hidden && [tabA.title isEqual:@"First page"]);
+
+    [tabs selectWebView:tabC];
+    Check(Panel(tabC) == panelA);
+    Click(tabC, @"Retry");
+    Wait(^BOOL{ return !Panel(tabC) && !tabC.hidden && !tabC.loading && [tabC.title isEqual:@"First page"]; });
+
+    [tabs closeWebView:tabA];
+    [tabs closeWebView:tabB];
+    [tabs closeWebView:tabC];
+    [tabs selectWebView:orig];
+    Wait(^BOOL{ return browser.webView == orig; });
+}
+
 void VeinTest(VeinBrowser *browser) {
     WKWebView *view = browser.webView;
     VeinNavigation *controls = [browser featureOfClass:NSClassFromString(@"VeinNavigation")];
     NSURL *base = [NSURL URLWithString:NSProcessInfo.processInfo.environment[@"VEIN_ERRORS_URL"]];
     NSURL *other = [NSURL URLWithString:NSProcessInfo.processInfo.environment[@"VEIN_ERRORS_OTHER"]];
     Check(controls && [base.host isEqual:@"127.0.0.1"] && [other.host isEqual:@"127.0.0.1"]);
+    CheckPanelReuseAndCoalescing(browser, base);
     CheckBackgroundCrash(browser, base);
     CheckRolledBackRetry(browser, base);
     CheckNoContent(browser, base, other);
@@ -462,15 +591,40 @@ void VeinTest(VeinBrowser *browser) {
             Check(!Panel(view) && !view.hidden);
             Submit(browser, drop);
             break;
-        case 8:
+        case 8: {
             if (!Panel(view)) return;
             Check(Find(Panel(view), drop.absoluteString));
             Check(!browser.addressField.currentEditor);
             firstDrop = Panel(view);
+            __block BOOL hiddenOnRetry = NO;
+            __block BOOL shownAgain = NO;
+            Class errorsClass = NSClassFromString(@"VeinErrors");
+            Method hideM = class_getInstanceMethod(errorsClass, @selector(willHideWebView:));
+            Method showM = class_getInstanceMethod(errorsClass, @selector(didShowWebView:));
+            void (*origHide)(id, SEL, WKWebView *) = (void *)method_getImplementation(hideM);
+            void (*origShow)(id, SEL, WKWebView *) = (void *)method_getImplementation(showM);
+            IMP repHide = imp_implementationWithBlock(^(id self_, WKWebView *w) {
+                origHide(self_, @selector(willHideWebView:), w);
+                if (w == view && !Panel(w)) hiddenOnRetry = YES;
+            });
+            IMP repShow = imp_implementationWithBlock(^(id self_, WKWebView *w) {
+                origShow(self_, @selector(didShowWebView:), w);
+                if (w == view && hiddenOnRetry && Panel(w)) shownAgain = YES;
+            });
+            method_setImplementation(hideM, repHide);
+            method_setImplementation(showM, repShow);
             Click(view, @"Retry");
+            Wait(^BOOL{ return shownAgain; });
+            method_setImplementation(hideM, (IMP)origHide);
+            method_setImplementation(showM, (IMP)origShow);
+            imp_removeBlock(repHide);
+            imp_removeBlock(repShow);
+            Check(hiddenOnRetry && shownAgain && Panel(view) == firstDrop);
+            Check(Find(Panel(view), drop.absoluteString));
             break;
+        }
         case 9:
-            if (!Panel(view) || Panel(view) == firstDrop) return;
+            if (!Panel(view)) return;
             Click(view, @"Back");
             Check(!Panel(view) && !view.hidden && [view.title isEqualToString:@"Server supplied this body"]);
             Submit(browser, [base URLByAppendingPathComponent:@"form"]);

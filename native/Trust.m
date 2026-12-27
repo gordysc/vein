@@ -28,21 +28,42 @@ static NSString *origin(NSURL *url) {
 }
 
 @interface VeinSite : NSObject
-@property NSURL *url;
+@property(nonatomic) NSURL *url;
+@property(nonatomic, readonly) NSString *originText;
 @property WKNavigation *navigation;
 @property NSURL *responseURL;
 @property NSString *warning;
 @property BOOL hasDocument;
 @end
+
 @implementation VeinSite
+- (void)setUrl:(NSURL *)url {
+    if (_url == url || [_url isEqual:url]) return;
+    _url = url;
+    if (!url) {
+        _originText = @"";
+        return;
+    }
+    NSString *name = origin(url);
+    if ([url.scheme.lowercaseString isEqual:@"http"]) {
+        name = [name stringByAppendingString:@"  ·  Not secure"];
+    }
+    _originText = name;
+}
 @end
 
 @implementation VeinTrust {
     __weak VeinBrowser *_browser;
     NSMapTable<WKWebView *, VeinSite *> *_sites;
+    CFMutableDictionaryRef _observerCache;
+    NSURL *_startPage;
     NSTextField *_identity;
     NSStackView *_warning;
     NSTextField *_message;
+    NSString *_identityText;
+    BOOL _identityHidden;
+    NSString *_warningText;
+    BOOL _warningHidden;
 }
 VEIN_FEATURE(VeinTrust)
 
@@ -50,6 +71,10 @@ VEIN_FEATURE(VeinTrust)
     if ((self = [super init])) {
         _browser = browser;
         _sites = [NSMapTable weakToStrongObjectsMapTable];
+        _identityText = @"";
+        _identityHidden = YES;
+        _warningText = @"";
+        _warningHidden = YES;
         _identity = [NSTextField wrappingLabelWithString:@""];
         _identity.identifier = @"VeinOrigin";
         _identity.lineBreakMode = NSLineBreakByCharWrapping;
@@ -88,14 +113,36 @@ VEIN_FEATURE(VeinTrust)
     [_sites removeObjectForKey:view];
 }
 
+- (void)didCloseAllWebViews {
+    if (_observerCache) CFDictionaryRemoveAllValues(_observerCache);
+}
+
+- (void)dealloc {
+    if (_observerCache) CFRelease(_observerCache);
+}
+
 - (void)didShowWebView:(WKWebView *)view {
     VeinSite *site = [_sites objectForKey:view];
-    NSString *name = site.url ? origin(site.url) : @"";
-    if ([site.url.scheme.lowercaseString isEqual:@"http"]) name = [name stringByAppendingString:@"  ·  Not secure"];
-    _identity.stringValue = name;
-    _identity.hidden = !site.url;
-    _message.stringValue = site.warning ?: @"";
-    _warning.hidden = !site.warning;
+    NSString *name = site.originText ?: @"";
+    BOOL hideIdentity = !site.url;
+    if (_identityText != name && ![_identityText isEqualToString:name]) {
+        _identityText = name;
+        _identity.stringValue = name;
+    }
+    if (_identityHidden != hideIdentity) {
+        _identityHidden = hideIdentity;
+        _identity.hidden = hideIdentity;
+    }
+    NSString *warning = site.warning ?: @"";
+    BOOL hideWarning = !site.warning;
+    if (_warningText != warning && ![_warningText isEqualToString:warning]) {
+        _warningText = warning;
+        _message.stringValue = warning;
+    }
+    if (_warningHidden != hideWarning) {
+        _warningHidden = hideWarning;
+        _warning.hidden = hideWarning;
+    }
 }
 
 - (void)refresh:(WKWebView *)view {
@@ -125,22 +172,45 @@ VEIN_FEATURE(VeinTrust)
            error.code >= NSURLErrorClientCertificateRequired;
 }
 
+- (BOOL)isStartPage:(NSURL *)url {
+    if (!url.isFileURL) return NO;
+    if (_startPage) return [_startPage isEqual:url];
+    if ([_browser isStartPage:url]) {
+        _startPage = url;
+        return YES;
+    }
+    return NO;
+}
+
 - (NSArray<id<VeinNavigationObserver>> *)observersFor:(SEL)selector {
+    if (!selector) return @[];
+    if (_observerCache) {
+        NSArray *cached = (__bridge NSArray *)CFDictionaryGetValue(_observerCache, selector);
+        if (cached) return cached;
+    }
+    NSArray<id<VeinFeature>> *features = _browser.features;
+    if (!features) return @[];
     NSMutableArray *observers = [NSMutableArray array];
-    for (id feature in _browser.features) {
+    for (id feature in features) {
         if (feature != self && [feature respondsToSelector:selector]) [observers addObject:feature];
     }
-    return observers;
+    NSArray *result = [observers copy];
+    if (!_observerCache) {
+        _observerCache = CFDictionaryCreateMutable(kCFAllocatorDefault, 16, NULL, &kCFTypeDictionaryValueCallBacks);
+    }
+    CFDictionarySetValue(_observerCache, selector, (__bridge const void *)result);
+    return result;
 }
 
 - (void)webView:(WKWebView *)view decidePolicyForNavigationAction:(WKNavigationAction *)action
         decisionHandler:(void (^)(WKNavigationActionPolicy))decide {
     NSURL *url = action.request.URL;
     BOOL main = action.targetFrame.isMainFrame;
-    BOOL start = main && [_browser isStartPage:url] &&
+    BOOL start = main && url.isFileURL &&
         (action.navigationType == WKNavigationTypeOther ||
          action.navigationType == WKNavigationTypeBackForward ||
-         action.navigationType == WKNavigationTypeReload);
+         action.navigationType == WKNavigationTypeReload) &&
+        [self isStartPage:url];
     Disposition request = policy(url, action.targetFrame && !main, start);
     if (request == Block || request == External) {
         decide(WKNavigationActionPolicyCancel);
@@ -208,7 +278,8 @@ VEIN_FEATURE(VeinTrust)
         return;
     }
     NSURL *url = response.response.URL;
-    Disposition result = policy(url, !response.isForMainFrame, [_browser isStartPage:url]);
+    BOOL main = response.isForMainFrame;
+    Disposition result = policy(url, !main, main && [self isStartPage:url]);
     if (result == Web || result == DownloadOnly || result == Embedded) {
         for (id<VeinNavigationObserver> observer in [self observersFor:@selector(webView:shouldDownloadResponse:)]) {
             if ([observer webView:view shouldDownloadResponse:response]) {

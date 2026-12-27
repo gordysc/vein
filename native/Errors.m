@@ -52,7 +52,20 @@ static void *FailureURLContext = &FailureURLContext;
 @property(nonatomic) NSMapTable<WKWebView *, VeinLoad *> *loads;
 @property(nonatomic) NSMapTable<WKWebView *, VeinLoad *> *pending;
 @property(nonatomic) NSMapTable<WKWebView *, VeinRecoveryDocument *> *documents;
-@property(nonatomic) NSView *panel;
+@property(nonatomic) NSHashTable<WKWebView *> *dirtyViews;
+@property(nonatomic) BOOL syncScheduled;
+@property(nonatomic) NSStackView *panel;
+@property(nonatomic) NSTextField *headingField;
+@property(nonatomic) NSTextField *addressField;
+@property(nonatomic) NSTextField *adviceField;
+@property(nonatomic) NSStackView *actionsRow;
+@property(nonatomic) NSButton *backButton;
+@property(nonatomic) NSButton *retryButton;
+@property(nonatomic, weak) NSView *panelContainer;
+@property(nonatomic) NSArray<NSLayoutConstraint *> *panelConstraints;
+@property(nonatomic) BOOL panelVisible;
+@property(nonatomic) BOOL showingBack;
+@property(nonatomic) BOOL showingRetry;
 @end
 
 @implementation VeinErrors
@@ -64,6 +77,7 @@ VEIN_FEATURE(VeinErrors)
         _loads = [NSMapTable weakToStrongObjectsMapTable];
         _pending = [NSMapTable weakToStrongObjectsMapTable];
         _documents = [NSMapTable weakToStrongObjectsMapTable];
+        _dirtyViews = [NSHashTable weakObjectsHashTable];
     }
     return self;
 }
@@ -103,6 +117,7 @@ VEIN_FEATURE(VeinErrors)
 }
 
 - (void)webView:(WKWebView *)view didStartProvisionalNavigation:(WKNavigation *)navigation {
+    [self.dirtyViews removeObject:view];
     [self clear:view];
     VeinLoad *load = [self.pending objectForKey:view] ?: [VeinLoad new];
     [self.pending removeObjectForKey:view];
@@ -124,6 +139,7 @@ VEIN_FEATURE(VeinErrors)
 }
 
 - (void)webView:(WKWebView *)view didCommitNavigation:(WKNavigation *)navigation {
+    [self.dirtyViews removeObject:view];
     VeinLoad *load = [self.loads objectForKey:view];
     VeinRecoveryDocument *document = [VeinRecoveryDocument new];
     document.item = view.backForwardList.currentItem;
@@ -181,6 +197,7 @@ VEIN_FEATURE(VeinErrors)
 }
 
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)view {
+    [self.dirtyViews removeObject:view];
     VeinRecoveryDocument *document = [self.documents objectForKey:view];
     document.live = NO;
     [self.pending removeObjectForKey:view];
@@ -214,6 +231,40 @@ VEIN_FEATURE(VeinErrors)
     if (view == self.browser.webView) [self didShowWebView:view];
 }
 
+- (void)scheduleDocumentSyncForWebView:(WKWebView *)view {
+    [self.dirtyViews addObject:view];
+    if (self.syncScheduled) return;
+    self.syncScheduled = YES;
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [weakSelf drainDirtyViews];
+    });
+}
+
+- (void)drainDirtyViews {
+    self.syncScheduled = NO;
+    if (!self.dirtyViews.count) return;
+    VeinBrowser *browser = self.browser;
+    NSArray<WKWebView *> *views = self.dirtyViews.allObjects;
+    [self.dirtyViews removeAllObjects];
+    if (!browser) return;
+    for (VeinWebView *view in views) {
+        if (view.browser != browser) continue;
+        VeinRecoveryDocument *document = [self.documents objectForKey:view];
+        if (!document.live) continue;
+        WKBackForwardListItem *item = view.backForwardList.currentItem;
+        if (![item.URL isEqual:view.URL]) continue;
+        VeinLoad *current = [self.loads objectForKey:view];
+        // A committed page can push a route while subresources still load.
+        // Remember its previous entry until we know this is a local change.
+        if (view.loading) {
+            if (!current.navigation || current.previous == document || [self.pending objectForKey:view]) continue;
+            if (item != document.item) current.beforeTraversal = document.item;
+        }
+        document.item = item;
+    }
+}
+
 - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
                         change:(NSDictionary *)change context:(void *)context {
     if (context != FailureURLContext) {
@@ -222,24 +273,10 @@ VEIN_FEATURE(VeinErrors)
     }
     // Follow the retained document, even if didFinish clears the load before
     // this runs. Page scripts changing history must never dismiss our panel.
-    VeinWebView *view = object;
-    VeinLoad *load = [self.loads objectForKey:view];
+    WKWebView *view = object;
     VeinRecoveryDocument *document = [self.documents objectForKey:view];
-    dispatch_async(dispatch_get_main_queue(), ^{
-        // The document can move while WebKit updates its history cursor.
-        VeinErrors *owner = [view.browser featureOfClass:VeinErrors.class];
-        WKBackForwardListItem *item = view.backForwardList.currentItem;
-        if (!document.live || [owner.documents objectForKey:view] != document) return;
-        VeinLoad *current = [owner.loads objectForKey:view];
-        if ((current && current != load) || ![item.URL isEqual:view.URL]) return;
-        // A committed page can push a route while subresources still load.
-        // Remember its previous entry until we know this is a local change.
-        if (view.loading) {
-            if (!current.navigation || current.previous == document || [owner.pending objectForKey:view]) return;
-            if (item != document.item) current.beforeTraversal = document.item;
-        }
-        document.item = item;
-    });
+    if (!document.live) return;
+    [self scheduleDocumentSyncForWebView:view];
 }
 
 - (void)restore:(VeinRecoveryDocument *)document inView:(WKWebView *)view
@@ -330,7 +367,7 @@ VEIN_FEATURE(VeinErrors)
 }
 
 - (void)clear:(WKWebView *)view {
-    if (view == self.browser.webView && self.panel) {
+    if (view == self.browser.webView && self.panelVisible) {
         BOOL editing = self.browser.addressField.currentEditor != nil;
         [self willHideWebView:view];
         if (!editing) [view.window makeFirstResponder:view];
@@ -345,36 +382,39 @@ VEIN_FEATURE(VeinErrors)
 }
 
 - (void)transferWebView:(WKWebView *)view toFeature:(VeinErrors *)destination {
+    BOOL dirty = [self.dirtyViews containsObject:view];
+    [self.dirtyViews removeObject:view];
     [self stopObserving:view];
     VeinMoveRecord(self.documents, destination.documents, view);
     VeinMoveRecord(self.pending, destination.pending, view);
     VeinMoveRecord(self.loads, destination.loads, view);
     [destination configureWebView:view];
+    if (dirty) [destination scheduleDocumentSyncForWebView:view];
 }
 
 - (void)willCloseWebView:(WKWebView *)view {
+    [self.dirtyViews removeObject:view];
     [self stopObserving:view];
     [self.documents removeObjectForKey:view];
     [self.pending removeObjectForKey:view];
     [self clear:view];
 }
 
-- (void)willHideWebView:(WKWebView *)view {
-    if (!self.panel) return;
-    [self.panel removeFromSuperview];
-    self.panel = nil;
-    view.hidden = NO;
+- (void)windowWillClose {
+    [self.dirtyViews removeAllObjects];
+    if (self.panelVisible) {
+        [self.panel removeFromSuperview];
+        self.panelVisible = NO;
+    }
 }
 
-- (void)didShowWebView:(WKWebView *)view {
-    VeinLoad *load = [self.loads objectForKey:view];
-    if (!load.title || self.panel) return;
-
-    NSTextField *heading = [NSTextField labelWithString:load.title];
+- (void)ensurePanel {
+    if (self.panel) return;
+    NSTextField *heading = [NSTextField labelWithString:@""];
     heading.font = [NSFont preferredFontForTextStyle:NSFontTextStyleTitle1 options:@{}];
-    NSTextField *advice = [NSTextField wrappingLabelWithString:load.advice];
+    NSTextField *advice = [NSTextField wrappingLabelWithString:@""];
     advice.alignment = NSTextAlignmentCenter;
-    NSTextField *address = [NSTextField labelWithString:load.destination.absoluteString ?: @"Vein start page"];
+    NSTextField *address = [NSTextField labelWithString:@""];
     address.lineBreakMode = NSLineBreakByTruncatingMiddle;
     address.textColor = NSColor.secondaryLabelColor;
     address.selectable = YES;
@@ -383,8 +423,6 @@ VEIN_FEATURE(VeinErrors)
     NSButton *retry = [NSButton buttonWithTitle:@"Retry" target:self action:@selector(retry:)];
     NSButton *back = [NSButton buttonWithTitle:@"Back" target:self action:@selector(back:)];
     NSStackView *actions = [NSStackView stackViewWithViews:@[]];
-    if (load.offerBack) [actions addArrangedSubview:back];
-    if (load.retry != BackOnly) [actions addArrangedSubview:retry];
     NSStackView *panel = [NSStackView stackViewWithViews:@[heading, address, advice, actions]];
     panel.orientation = NSUserInterfaceLayoutOrientationVertical;
     panel.alignment = NSLayoutAttributeCenterX;
@@ -393,17 +431,75 @@ VEIN_FEATURE(VeinErrors)
     panel.translatesAutoresizingMaskIntoConstraints = NO;
     panel.accessibilityRole = NSAccessibilityGroupRole;
     panel.accessibilityLabel = @"Vein page error";
+    [panel.widthAnchor constraintLessThanOrEqualToConstant:520].active = YES;
+
+    self.headingField = heading;
+    self.adviceField = advice;
+    self.addressField = address;
+    self.actionsRow = actions;
+    self.backButton = back;
+    self.retryButton = retry;
     self.panel = panel;
+}
+
+- (void)willHideWebView:(WKWebView *)view {
+    if (!self.panelVisible) return;
+    if (self.addressField.currentEditor) [self.addressField abortEditing];
+    [self.panel removeFromSuperview];
+    self.panelVisible = NO;
+    view.hidden = NO;
+}
+
+- (void)didShowWebView:(WKWebView *)view {
+    VeinLoad *load = [self.loads objectForKey:view];
+    if (!load.title || self.panelVisible) return;
+
+    [self ensurePanel];
+    if (![self.headingField.stringValue isEqualToString:load.title]) {
+        self.headingField.stringValue = load.title;
+    }
+    NSString *destination = load.destination.absoluteString ?: @"Vein start page";
+    if (![self.addressField.stringValue isEqualToString:destination]) {
+        self.addressField.stringValue = destination;
+    }
+    NSString *advice = load.advice ?: @"";
+    if (![self.adviceField.stringValue isEqualToString:advice]) {
+        self.adviceField.stringValue = advice;
+    }
+    BOOL offerBack = load.offerBack;
+    BOOL offerRetry = load.retry != BackOnly;
+    if (offerBack != self.showingBack || offerRetry != self.showingRetry) {
+        if (self.backButton.superview) {
+            [self.actionsRow removeArrangedSubview:self.backButton];
+            [self.backButton removeFromSuperview];
+        }
+        if (self.retryButton.superview) {
+            [self.actionsRow removeArrangedSubview:self.retryButton];
+            [self.retryButton removeFromSuperview];
+        }
+        if (offerBack) [self.actionsRow addArrangedSubview:self.backButton];
+        if (offerRetry) [self.actionsRow addArrangedSubview:self.retryButton];
+        self.showingBack = offerBack;
+        self.showingRetry = offerRetry;
+    }
+
     BOOL editing = self.browser.addressField.currentEditor != nil;
     view.hidden = YES;
-    [view.superview addSubview:panel];
-    [NSLayoutConstraint activateConstraints:@[
-        [panel.centerXAnchor constraintEqualToAnchor:view.centerXAnchor],
-        [panel.centerYAnchor constraintEqualToAnchor:view.centerYAnchor],
-        [panel.widthAnchor constraintLessThanOrEqualToAnchor:view.widthAnchor constant:-40],
-        [panel.widthAnchor constraintLessThanOrEqualToConstant:520],
-    ]];
-    if (!editing) [view.window makeFirstResponder:load.retry == BackOnly ? back : retry];
+    NSView *container = view.superview;
+    if (container) {
+        [container addSubview:self.panel];
+        if (self.panelContainer != container) {
+            self.panelContainer = container;
+            self.panelConstraints = @[
+                [self.panel.centerXAnchor constraintEqualToAnchor:container.centerXAnchor],
+                [self.panel.centerYAnchor constraintEqualToAnchor:container.centerYAnchor],
+                [self.panel.widthAnchor constraintLessThanOrEqualToAnchor:container.widthAnchor constant:-40],
+            ];
+        }
+        [NSLayoutConstraint activateConstraints:self.panelConstraints];
+    }
+    self.panelVisible = YES;
+    if (!editing) [view.window makeFirstResponder:load.retry == BackOnly ? self.backButton : self.retryButton];
     NSAccessibilityPostNotificationWithUserInfo(view.window, NSAccessibilityAnnouncementRequestedNotification, @{
         NSAccessibilityAnnouncementKey: load.title,
         NSAccessibilityPriorityKey: @(NSAccessibilityPriorityHigh),
