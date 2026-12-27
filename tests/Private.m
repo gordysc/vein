@@ -3,6 +3,7 @@
 #import "Navigation.h"
 #import "Permissions.h"
 #import "Private.h"
+#import "Profile.h"
 #import "Session.h"
 #import "Tabs.h"
 #import <objc/runtime.h>
@@ -108,8 +109,7 @@ static void testSession(VeinBrowser *normal) {
     NSMenu *file = [NSApp.mainMenu itemWithTitle:@"File"].submenu;
     NSMenuItem *item = [file itemWithTitle:@"New Private Window"];
     CHECK(item);
-    visit(normal.webView, @"normal");
-    CHECK([run(normal.webView, @"return (await fetch('/cached')).text()") isEqual:@"normal"]);
+    waitUntil(^BOOL{ return !normal.webView.loading; });
 
     NSEvent *shortcut = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
         modifierFlags:NSEventModifierFlagCommand | NSEventModifierFlagShift
@@ -123,6 +123,10 @@ static void testSession(VeinBrowser *normal) {
     }
     CHECK(first);
     WKWebsiteDataStore *store = first.webView.configuration.websiteDataStore;
+    visit(first.webView, @"vein-private-22-visit/before");
+    CHECK([NSClassFromString(@"VeinProfile") shutdownGrace] == 0);
+    visit(normal.webView, @"normal");
+    CHECK([run(normal.webView, @"return (await fetch('/cached')).text()") isEqual:@"normal"]);
     visit(first.webView, @"vein-private-22-visit");
     CHECK([first.window.title hasPrefix:@"Private"]);
     checkState(first.webView, @"guest", @"empty");

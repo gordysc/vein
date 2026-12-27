@@ -16,6 +16,8 @@ static NSMenu *addMenu(NSString *title) {
 @implementation VeinApp
 
 - (void)application:(NSApplication *)application openURLs:(NSArray<NSURL *> *)urls {
+    // A replacement window could overwrite the just-saved session.
+    if (self.finishing) return;
     [VeinLinks openURLs:urls];
 }
 

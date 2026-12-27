@@ -108,13 +108,15 @@ static NSError *openProfile(void) {
 @interface VeinProfile () <VeinNavigationObserver>
 @end
 
-@implementation VeinProfile
+@implementation VeinProfile {
+    __weak VeinBrowser *_browser;
+}
 VEIN_FEATURE(VeinProfile)
 
 - (void)webView:(WKWebView *)view didCommitNavigation:(WKNavigation *)navigation {
-    if (view.configuration.websiteDataStore.persistent && [VeinTrust isWebURL:view.URL]) {
-        usedPersistentSite = YES;
-    }
+    if (usedPersistentSite || !view.configuration.websiteDataStore.persistent) return;
+    VeinTrust *trust = [_browser featureOfClass:VeinTrust.class];
+    if ([trust committedURLForWebView:view]) usedPersistentSite = YES;
 }
 
 + (NSTimeInterval)shutdownGrace {
@@ -147,7 +149,10 @@ VEIN_FEATURE(VeinProfile)
 }
 
 - (instancetype)initWithBrowser:(VeinBrowser *)browser {
-    if ((self = [super init]) && !store) {
+    self = [super init];
+    if (!self) return nil;
+    _browser = browser;
+    if (!store) {
         if ([VeinProfile prepare:NULL]) {
             store = [WKWebsiteDataStore dataStoreForIdentifier:identifier];
         } else {
