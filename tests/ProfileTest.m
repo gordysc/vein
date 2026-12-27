@@ -60,7 +60,11 @@ void VeinTest(VeinBrowser *browser) {
         CHECK(!wrote && error && ![error.description containsString:home]);
         CHECK([[profile objectForKey:key error:&error] isEqual:value] && !error);
         visit(view, site, @"signin", @"guest-saved", ^{
-            visit(view, site, @"state", @"member-saved", ^{
+            // A new normal tab must see both the cookie and local storage.
+            WKWebView *other = [browser newWebView];
+            CHECK([other.configuration.websiteDataStore.identifier isEqual:store.identifier]);
+            visit(other, site, @"state", @"member-saved", ^{
+                [browser closeWebView:other];
                 VeinTestPass(browser);
             });
         });
