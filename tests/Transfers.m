@@ -108,11 +108,11 @@ void VeinTest(VeinBrowser *browser) {
     NSURL *report = [folder URLByAppendingPathComponent:@"report.bin"];
     __block NSArray<NSURL *> *revealed;
     class_replaceMethod(NSWorkspace.class, @selector(activateFileViewerSelectingURLs:),
-        imp_implementationWithBlock(^(id self, NSArray<NSURL *> *files) { revealed = files; }), "v@:@");
+        imp_implementationWithBlock(^(__unused id self, NSArray<NSURL *> *files) { revealed = files; }), "v@:@");
     class_replaceMethod(object_getClass(NSOpenPanel.class), @selector(openPanel),
-                        imp_implementationWithBlock(^id(id cls){ return [UploadPicker new]; }), "@@:");
+                        imp_implementationWithBlock(^id(__unused id cls) { return [UploadPicker new]; }), "@@:");
     class_replaceMethod(object_getClass(NSSavePanel.class), @selector(savePanel),
-                        imp_implementationWithBlock(^id(id cls){ return [SavePicker new]; }), "@@:");
+                        imp_implementationWithBlock(^id(__unused id cls) { return [SavePicker new]; }), "@@:");
     choose = ^(NSString *name, void (^done)(NSURL *)) {
         Check([name isEqual:@"report.bin"] || [name isEqual:@"slow.bin"] || [name isEqual:@"new.bin"]);
         // Decline the first duplicate, approve for the interrupted attempt and retry.
@@ -211,7 +211,7 @@ void VeinTest(VeinBrowser *browser) {
         }
         return ((int (*)(id, SEL, BOOL))publishNormally)(self, @selector(movePayloadReplacing:), replace);
     }));
-    choose = ^(NSString *name, void (^done)(NSURL *)) {
+    choose = ^(__unused NSString *name, void (^done)(NSURL *)) {
         if (saves == 6) {
             done(report);
             Check([old writeToURL:report atomically:YES]);
@@ -244,7 +244,7 @@ void VeinTest(VeinBrowser *browser) {
         if (replace && ++replacements == 1) return EXDEV;
         return ((int (*)(id, SEL, BOOL))publishNormally)(self, @selector(movePayloadReplacing:), replace);
     }));
-    choose = ^(NSString *name, void (^done)(NSURL *)) {
+    choose = ^(__unused NSString *name, void (^done)(NSURL *)) {
         if (saves == 10) {
             done(report);
             Check([old writeToURL:report atomically:YES]);
@@ -272,7 +272,7 @@ void VeinTest(VeinBrowser *browser) {
         return replace ? EXDEV : ((int (*)(id, SEL, BOOL))publishNormally)(self, @selector(movePayloadReplacing:), NO);
     }));
     Check([old writeToURL:other atomically:YES]);
-    choose = ^(NSString *name, void (^done)(NSURL *)) {
+    choose = ^(__unused NSString *name, void (^done)(NSURL *)) {
         if (saves == 12) {
             done(report);
             Check([old writeToURL:report atomically:YES]);
@@ -290,7 +290,7 @@ void VeinTest(VeinBrowser *browser) {
 
     // A second response while a save sheet is up is retryable, not a user cancellation.
     __block void (^held)(NSURL *);
-    choose = ^(NSString *name, void (^done)(NSURL *)) { held = [done copy]; };
+    choose = ^(__unused NSString *name, void (^done)(NSURL *)) { held = [done copy]; };
     [tabs openRequest:duplicate background:NO];
     Await(held != nil);
     id pending = items.lastObject;
@@ -303,8 +303,8 @@ void VeinTest(VeinBrowser *browser) {
 
     Method supports = class_getInstanceMethod(NSClassFromString(@"VeinTransfer"), @selector(supportsExclusiveRename:));
     Check(supports);
-    IMP original = method_setImplementation(supports, imp_implementationWithBlock(^BOOL(id self, NSURL *dir) { return NO; }));
-    choose = ^(NSString *name, void (^done)(NSURL *)) { done(report); };
+    IMP original = method_setImplementation(supports, imp_implementationWithBlock(^BOOL(__unused id self, __unused NSURL *dir) { return NO; }));
+    choose = ^(__unused NSString *name, void (^done)(NSURL *)) { done(report); };
     [tabs openRequest:duplicate background:NO];
     Await(items.count == 10 && [[items.lastObject valueForKeyPath:@"title.stringValue"] containsString:@"safe saves"]);
     Check(Clean() && [[NSData dataWithContentsOfURL:report] isEqual:old]);
@@ -313,9 +313,9 @@ void VeinTest(VeinBrowser *browser) {
     // Exercise the macOS 15.0 path without WKDownload.isUserInitiated.
     Method gesture = class_getInstanceMethod(transfers.class, @selector(wasUserInitiated:));
     Check(gesture);
-    IMP oldGesture = method_setImplementation(gesture, imp_implementationWithBlock(^BOOL(id self, id download) { return NO; }));
+    IMP oldGesture = method_setImplementation(gesture, imp_implementationWithBlock(^BOOL(__unused id self, __unused id download) { return NO; }));
     int before = saves;
-    choose = ^(NSString *name, void (^done)(NSURL *)) { done(nil); };
+    choose = ^(__unused NSString *name, void (^done)(NSURL *)) { done(nil); };
     WKWebView *same = [tabs openRequest:[NSURLRequest requestWithURL:base] background:NO];
     Await([same.title isEqual:@"Files"] && !same.loading);
     [same loadRequest:duplicate];
@@ -330,13 +330,20 @@ void VeinTest(VeinBrowser *browser) {
     Await(saves == before + 3);
     Check([navigation submitAddress:duplicate.URL.absoluteString]);
     Await(saves == before + 4);
+    // Contexts reports trusted input from embedded frames too. A click
+    // on a frame's own link must rearm the same tab on macOS 15.0.
+    Script(same, @"const frame = document.createElement('iframe');"
+                 "frame.srcdoc = '<a style=display:block;height:70px href=/duplicate>Download</a>';"
+                 "frame.style = 'position:fixed;inset:0;border:0'; document.body.append(frame); void 0");
+    Await([Script(same, @"!!document.querySelector('iframe').contentDocument?.links.length") boolValue]);
+    ClickDownload(same);
+    Await(saves == before + 5);
     method_setImplementation(gesture, oldGesture);
 
     // Exercise actual application termination, bypassing the window close path.
-    choose = ^(NSString *name, void (^done)(NSURL *)) { done([folder URLByAppendingPathComponent:@"quit.bin"]); };
+    choose = ^(__unused NSString *name, void (^done)(NSURL *)) { done([folder URLByAppendingPathComponent:@"quit.bin"]); };
     [tabs openRequest:[NSURLRequest requestWithURL:[base URLByAppendingPathComponent:@"slow"]] background:NO];
-    Await(items.count == 16 && !Clean() && [[[items.lastObject valueForKey:@"download"] progress] completedUnitCount] > 0);
-    NSString *marker = NSProcessInfo.processInfo.environment[@"VEIN_TEST_MARKER"];
-    Check([NSFileManager.defaultManager createFileAtPath:marker contents:nil attributes:nil]);
+    Await(items.count == 17 && !Clean() && [[[items.lastObject valueForKey:@"download"] progress] completedUnitCount] > 0);
+    VeinTestMarkPassed();
     [NSApp terminate:nil];
 }

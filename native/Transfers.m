@@ -287,8 +287,8 @@ VEIN_FEATURE(VeinTransfers)
 }
 @end
 
-static int CopyProgress(int what, int stage, copyfile_state_t state, const char *source,
-                        const char *target, void *context) {
+static int CopyProgress(__unused int what, int stage, __unused copyfile_state_t state,
+                        __unused const char *source, __unused const char *target, void *context) {
     VeinTransfer *item = (__bridge VeinTransfer *)context;
     // CONTINUE on a write error would ask copyfile to retry it indefinitely.
     return stage == COPYFILE_ERR || item.copyCancelled ? COPYFILE_QUIT : COPYFILE_CONTINUE;
@@ -351,7 +351,7 @@ static int CopyProgress(int what, int stage, copyfile_state_t state, const char 
     download.delegate = self;
     [self updateProgress];
     __weak VeinTransfer *weakSelf = self;
-    self.timer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *timer) {
+    self.timer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(__unused NSTimer *timer) {
         [weakSelf updateProgress];
     }];
 }
