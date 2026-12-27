@@ -129,6 +129,7 @@ VEIN_FEATURE(VeinProfile)
 }
 
 - (void)configureWebViewConfiguration:(WKWebViewConfiguration *)configuration {
-    if (configuration.websiteDataStore.persistent) configuration.websiteDataStore = store;
+    // New windows start with a temporary store until this hook runs.
+    configuration.websiteDataStore = store;
 }
 @end
