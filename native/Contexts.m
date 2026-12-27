@@ -485,7 +485,7 @@ static BOOL isFragmentLink(WKWebView *view, WKNavigationAction *action) {
     return NO;
 }
 
-- (NSApplicationTerminateReply)applicationShouldTerminate {
+- (NSApplicationTerminateReply)confirmQuit:(void (^)(BOOL))reply {
     for (NSWindow *window in NSApp.windows) {
         if (![window.windowController isKindOfClass:VeinBrowser.class]) continue;
         VeinBrowser *browser = (VeinBrowser *)window.windowController;
@@ -493,9 +493,7 @@ static BOOL isFragmentLink(WKWebView *view, WKNavigationAction *action) {
         if (!browser.webView || !contexts.hasEdits) continue;
         if (contexts.busy) return NSTerminateCancel;
         [window makeKeyAndOrderFront:nil];
-        [contexts confirmLeaving:nil action:@"Quit Vein" completion:^(BOOL allow) {
-            [NSApp replyToApplicationShouldTerminate:allow];
-        }];
+        [contexts confirmLeaving:nil action:@"Quit Vein" completion:reply];
         return NSTerminateLater;
     }
     return NSTerminateNow;

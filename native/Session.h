@@ -7,6 +7,7 @@ NS_ASSUME_NONNULL_BEGIN
 FOUNDATION_EXPORT NSNotificationName const VeinStartupPreferenceDidChangeNotification;
 
 @interface VeinSession : NSObject <VeinFeature>
++ (void)prepareForQuit;
 + (BOOL)restoreOnStartup:(NSError **)error;
 + (BOOL)setRestoreOnStartup:(BOOL)restore error:(NSError **)error;
 

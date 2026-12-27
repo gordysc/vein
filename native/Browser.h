@@ -48,8 +48,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)willPerformNavigationCommand;
 - (BOOL)windowShouldClose;
 // One owner across all windows. Handles Quit instead of windowShouldClose.
-// If returning NSTerminateLater, reply to NSApp once for the entire app.
-- (NSApplicationTerminateReply)applicationShouldTerminate;
+// If returning NSTerminateLater, call reply once for the entire app.
+- (NSApplicationTerminateReply)confirmQuit:(void (^)(BOOL allow))reply;
 - (void)windowWillClose;
 // After the window has detached and stopped every web view.
 - (void)didCloseAllWebViews;
