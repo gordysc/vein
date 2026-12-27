@@ -3,16 +3,17 @@ namespace vein.trust
 // The bridge supplies a lower-case scheme and checks the exact bundle URL.
 // Return cancel (0), web (1), local/embedded (2), or external handoff (3).
 @export("vein_navigation_policy")
-pub fn navigation_policy(scheme: [u8], has_host: bool, subframe: bool, start: bool) -> u8 {
+pub fn navigation_policy(scheme: [u8], has_host: bool, context: u8) -> u8 {
+    // 0 = ordinary top-level or new window, 1 = subframe, 2 = app start page.
     let name = scheme.to_str() ?? ""
     if name == "http" || name == "https" {
         return if has_host { 1 } else { 0 }
     }
     if name == "file" {
-        return if start && !subframe { 2 } else { 0 }
+        return if context == 2 { 2 } else { 0 }
     }
     if name == "data" || name == "blob" || name == "about" {
-        return if subframe { 2 } else { 0 }
+        return if context == 1 { 2 } else { 0 }
     }
     if name == "" || name == "vein" || name == "javascript" || name == "filesystem" {
         return 0
@@ -21,24 +22,24 @@ pub fn navigation_policy(scheme: [u8], has_host: bool, subframe: bool, start: bo
 }
 
 test "only web requests with a host may display a remote origin" {
-    assert navigation_policy("https", true, false, false) == 1
-    assert navigation_policy("http", true, true, false) == 1
-    assert navigation_policy("https", false, false, false) == 0
-    assert navigation_policy("http", false, true, false) == 0
+    assert navigation_policy("https", true, 0) == 1
+    assert navigation_policy("http", true, 1) == 1
+    assert navigation_policy("https", false, 0) == 0
+    assert navigation_policy("http", false, 1) == 0
 }
 
 test "local pages and embedded documents stay in their own contexts" {
-    assert navigation_policy("file", false, false, true) == 2
-    assert navigation_policy("file", false, false, false) == 0
-    assert navigation_policy("file", false, true, true) == 0
-    assert navigation_policy("vein", true, false, false) == 0
-    assert navigation_policy("vein", true, true, false) == 0
-    assert navigation_policy("javascript", false, true, false) == 0
-    assert navigation_policy("data", false, false, false) == 0
-    assert navigation_policy("blob", false, false, false) == 0
-    assert navigation_policy("about", false, false, false) == 0
-    assert navigation_policy("about", false, true, false) == 2
-    assert navigation_policy("data", false, true, false) == 2
-    assert navigation_policy("mailto", false, false, false) == 3
-    assert navigation_policy("", false, false, false) == 0
+    assert navigation_policy("file", false, 2) == 2
+    assert navigation_policy("file", false, 0) == 0
+    assert navigation_policy("file", false, 1) == 0
+    assert navigation_policy("vein", true, 0) == 0
+    assert navigation_policy("vein", true, 1) == 0
+    assert navigation_policy("javascript", false, 1) == 0
+    assert navigation_policy("data", false, 0) == 0
+    assert navigation_policy("blob", false, 0) == 0
+    assert navigation_policy("about", false, 0) == 0
+    assert navigation_policy("about", false, 1) == 2
+    assert navigation_policy("data", false, 1) == 2
+    assert navigation_policy("mailto", false, 0) == 3
+    assert navigation_policy("", false, 0) == 0
 }
