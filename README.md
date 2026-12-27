@@ -24,10 +24,11 @@ signature. It uses the system AppKit and WebKit frameworks and needs no
 developer account or external packages.
 
 `make run` builds and runs `build/Vein.app/Contents/MacOS/Vein` in the
-terminal. The current entry point prints `Vein loaded AppKit and WebKit.`
-and exits. The browser window is still to come.
+terminal. Vein opens a window on its offline start page. Press Command-L
+to focus the address bar. Close the last window to quit.
 
 `make test` builds the app, runs the Blood tests and checks the app bundle.
+The window smoke test needs a logged-in desktop session.
 A failed assertion or script stops the command with a nonzero exit status.
 Build output stays in the ignored `build/` directory. Blood caches compiler
 data under `$XDG_CACHE_HOME/blood`, which defaults to `~/.cache/blood`.

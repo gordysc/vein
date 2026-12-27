@@ -1,9 +1,0 @@
-namespace vein
-
-// Replace this check with a window test when the app starts an event loop.
-@timeout(ms: 5000)
-test "native entry reports success" {
-    provide { App } {
-        assert App.run() == 0
-    }
-}
