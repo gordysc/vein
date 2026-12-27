@@ -1,0 +1,53 @@
+namespace vein
+
+// The bridge passes NSURLErrorDomain codes, or zero for other failures.
+// Empty text suppresses cancellation. No part of the copy comes from a page.
+@export("vein_failure_text")
+priv fn failure_text(url_error: i64, renderer: bool, detail: bool) -> std.ffi.CStr {
+    if renderer {
+        return if detail { c"Reload this page to start a new web process." }
+            else { c"The page stopped working" }
+    }
+    if url_error == -999 || url_error == -1012 { return c"" }
+    if url_error == -1009 {
+        return if detail { c"Check your internet connection, then try again." }
+            else { c"You’re offline" }
+    }
+    if url_error == -1003 || url_error == -1006 {
+        return if detail { c"Check the spelling of the website address." }
+            else { c"Server not found" }
+    }
+    if url_error == -1001 {
+        return if detail { c"The server took too long to respond. Try again in a moment." }
+            else { c"The request timed out" }
+    }
+    if detail { c"Check the address and your connection, then try again." }
+    else { c"The page couldn’t load" }
+}
+
+// Only a provisional failure leaves a working document to return to.
+// Reloading it would retry the wrong URL.
+@export("vein_retry_with_reload")
+priv fn retry_with_reload(renderer: bool, provisional: bool) -> bool {
+    renderer || !provisional
+}
+
+test "offline, DNS, timeout and connection failures give different advice" {
+    assert failure_text(-1009, false, false).to_str()? == "You’re offline"
+    assert failure_text(-1003, false, false).to_str()? == "Server not found"
+    assert failure_text(-1006, false, false).to_str()? == "Server not found"
+    assert failure_text(-1001, false, false).to_str()? == "The request timed out"
+    assert failure_text(-1004, false, false).to_str()? == "The page couldn’t load"
+}
+
+test "Stop and authentication cancellation are silent" {
+    assert failure_text(-999, false, false).len() == 0
+    assert failure_text(-1012, false, false).len() == 0
+}
+
+test "only provisional failures retry outside the current history item" {
+    assert !retry_with_reload(false, true)
+    assert retry_with_reload(false, false)
+    assert retry_with_reload(true, true)
+    assert failure_text(0, true, false).to_str()? == "The page stopped working"
+}
