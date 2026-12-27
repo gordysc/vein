@@ -119,13 +119,82 @@ static void Clear(VeinBrowser *browser, NSArray *categories, NSString *site, BOO
             CHECK(Find(result, NSTextField.class, failure));
             CHECK(!Find(result, NSTextField.class, @"Cached images and files"));
         } else {
-            CHECK(Find(result, NSTextField.class, @"Browsing data cleared"));
+            if (!Find(result, NSTextField.class, @"Browsing data cleared")) {
+                for (NSString *label in @[@"Cookies and site storage", @"Cached images and files",
+                                         @"Site permissions", @"Browsing history", @"Session recovery"]) {
+                    if (Find(result, NSTextField.class, label)) fprintf(stderr, "Residual category %s\n", label.UTF8String);
+                }
+                exit(1);
+            }
         }
         Click(window.attachedSheet, @"OK");
     }
     [center removeObserver:observer];
     WAIT(!window.attachedSheet);
     WAIT([feature validateMenuItem:[NSMenuItem new]]);
+}
+
+// Exercise WebKit's completion-without-deletion case deterministically.
+// The real chooser, confirmation and result are covered above.
+@interface VeinClearData (ResetTest)
+- (void)confirm:(NSString *)site store:(WKWebsiteDataStore *)store;
+@end
+
+@interface CacheRecord : NSObject
+@property(nonatomic, copy) NSString *displayName;
+@end
+
+@implementation CacheRecord
+- (NSSet *)dataTypes { return [NSSet setWithObject:WKWebsiteDataTypeDiskCache]; }
+@end
+
+@interface CacheStore : NSObject
+@property(nonatomic) CacheRecord *selected;
+@property(nonatomic) BOOL retained;
+@property(nonatomic) NSUInteger removals;
+@end
+
+@implementation CacheStore
+- (BOOL)isPersistent { return YES; }
+
+- (void)fetchDataRecordsOfTypes:(NSSet *)types completionHandler:(void (^)(NSArray *))done {
+    CHECK([types containsObject:WKWebsiteDataTypeDiskCache]);
+    CacheRecord *unrelated = [CacheRecord new];
+    unrelated.displayName = @"other.invalid";
+    done(self.removals < 2 || self.retained ? @[unrelated, self.selected] : @[unrelated]);
+}
+
+- (void)removeDataOfTypes:(NSSet *)types forDataRecords:(NSArray *)records completionHandler:(dispatch_block_t)done {
+    CHECK([records isEqual:@[self.selected]]);
+    CHECK(++self.removals <= 2);
+    if (self.removals == 2) CHECK([types isEqual:[NSSet setWithObject:WKWebsiteDataTypeDiskCache]]);
+    done();
+}
+@end
+
+static void CheckCacheRetry(VeinBrowser *browser, BOOL retained) {
+    VeinClearData *feature = [browser featureOfClass:NSClassFromString(@"VeinClearData")];
+    CacheStore *store = [CacheStore new];
+    store.selected = [CacheRecord new];
+    store.selected.displayName = @"selected.invalid";
+    store.retained = retained;
+    NSWindow *window = browser.window;
+    [feature confirm:store.selected.displayName store:(id)store];
+    WAIT(Find(window.attachedSheet.contentView, NSButton.class, @"Reset Site") != nil);
+    Click(window.attachedSheet, @"Reset Site");
+    WAIT(Find(window.attachedSheet.contentView, NSButton.class, @"OK") != nil);
+    CHECK(store.removals == 2);
+    NSView *result = window.attachedSheet.contentView;
+    if (retained) {
+        CHECK(Find(result, NSTextField.class, @"still needs attention"));
+        CHECK(Find(result, NSTextField.class, @"Cached images and files"));
+        CHECK(!Find(result, NSTextField.class, @"Cookies and site storage"));
+        CHECK(!Find(result, NSTextField.class, @"Site permissions"));
+    } else {
+        CHECK(Find(result, NSTextField.class, @"Browsing data cleared"));
+    }
+    Click(window.attachedSheet, @"OK");
+    WAIT(!window.attachedSheet);
 }
 
 void VeinTest(VeinBrowser *browser) {
@@ -254,6 +323,8 @@ void VeinTest(VeinBrowser *browser) {
             CHECK(!Record(permissions)[@"https://team.invalid"] && [Record(permissions) count] == 2);
             JS(view, @"document.cookie='session=reset; Max-Age=3600'");
             Clear(browser, @[], @"localhost", NO, nil);
+            CheckCacheRetry(browser, NO);
+            CheckCacheRetry(browser, YES);
             CHECK(([Record(permissions) isEqual:@{@"https://chat.team.invalid": grant}]));
         }
     }

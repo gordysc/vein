@@ -191,6 +191,33 @@ VEIN_FEATURE(VeinClearData)
     }];
 }
 
+// WebKit has no error callback. Verify only the requested sites and types.
+// A disk cache write can land after removal. Retry those exact records once
+// without deleting freshly written cookies, storage, or another site's data.
+- (void)verifyWebData:(uint8_t)plan site:(NSString *)site store:(WKWebsiteDataStore *)store
+             failures:(uint8_t)failed retryDiskCache:(BOOL)retry {
+    [store fetchDataRecordsOfTypes:DataTypes(plan) completionHandler:^(NSArray *remaining) {
+        uint8_t issues = failed;
+        NSMutableArray *disk = [NSMutableArray array];
+        for (WKWebsiteDataRecord *record in MatchingRecords(remaining, site)) {
+            if (retry && (plan & Cache) && [record.dataTypes containsObject:WKWebsiteDataTypeDiskCache]) {
+                [disk addObject:record];
+            }
+            for (uint8_t bit = History; bit <= Cache; bit <<= 1) {
+                if ((plan & bit) && [record.dataTypes intersectsSet:DataTypes(bit)]) issues |= bit;
+            }
+        }
+        if (disk.count) {
+            [store removeDataOfTypes:[NSSet setWithObject:WKWebsiteDataTypeDiskCache]
+                      forDataRecords:disk completionHandler:^{
+                [self verifyWebData:plan site:site store:store failures:failed retryDiskCache:NO];
+            }];
+        } else {
+            [self reportFailures:issues];
+        }
+    }];
+}
+
 - (void)removeWebData:(uint8_t)plan site:(NSString *)site store:(WKWebsiteDataStore *)store
               records:(NSArray *)matches failures:(uint8_t)failed {
     NSSet *types = DataTypes(plan);
@@ -198,18 +225,8 @@ VEIN_FEATURE(VeinClearData)
         [self reportFailures:failed];
         return;
     }
-    // WebKit has no error callback. Read back only the requested scope
-    // so a retained category can be reported without exposing site names.
     dispatch_block_t verify = ^{
-        [store fetchDataRecordsOfTypes:types completionHandler:^(NSArray *remaining) {
-            uint8_t issues = failed;
-            for (WKWebsiteDataRecord *record in MatchingRecords(remaining, site)) {
-                for (uint8_t bit = History; bit <= Cache; bit <<= 1) {
-                    if ((plan & bit) && [record.dataTypes intersectsSet:DataTypes(bit)]) issues |= bit;
-                }
-            }
-            [self reportFailures:issues];
-        }];
+        [self verifyWebData:plan site:site store:store failures:failed retryDiskCache:YES];
     };
     if (site) {
         [store removeDataOfTypes:types forDataRecords:matches completionHandler:verify];
