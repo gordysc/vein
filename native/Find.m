@@ -23,7 +23,7 @@ typedef NS_ENUM(NSUInteger, FindRequest) {
     NSUInteger _generation;
     BOOL _searching;
     FindRequest _pending;
-    int64_t _total;
+    int64_t _total; // -1 until the initial count, 0 after a miss.
     int64_t _moves;
 }
 VEIN_FEATURE(VeinFind)
@@ -95,6 +95,9 @@ VEIN_FEATURE(VeinFind)
 - (void)resetZoom:(id)sender { [self zoomBy:0]; }
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
+    NSWindow *window = _browser.window;
+    NSWindow *key = NSApp.keyWindow;
+    if (!_browser.webView || window.attachedSheet || window.miniaturized || (key && key != window)) return NO;
     if (item.action == @selector(zoomIn:)) return self.percent < vein_page_zoom(self.percent, 1);
     if (item.action == @selector(zoomOut:)) return self.percent > vein_page_zoom(self.percent, -1);
     if (item.action == @selector(next:) || item.action == @selector(previous:)) return _query.stringValue.length > 0;
@@ -167,7 +170,7 @@ VEIN_FEATURE(VeinFind)
     }
     NSUInteger generation = _generation;
     NSString *query = _query.stringValue;
-    int64_t position = vein_find_position(_total ?: 1, _moves);
+    int64_t position = vein_find_position(MAX(_total, 1), _moves);
     _status.stringValue = @"";
     if (!_script) {
         _status.stringValue = @"Find unavailable";
@@ -188,7 +191,7 @@ VEIN_FEATURE(VeinFind)
             return;
         }
         if (error) {
-            if (pending == FindRefresh) [self search:FindRefresh];
+            if (pending == FindRefresh) [self search:request];
             else self->_status.stringValue = @"Find unavailable";
             return;
         }
@@ -210,12 +213,21 @@ VEIN_FEATURE(VeinFind)
 }
 
 - (void)controlTextDidChange:(NSNotification *)notification {
-    _total = _moves = 0;
+    _total = -1;
+    _moves = 0;
     [self search:FindReveal];
 }
 
-- (void)previous:(id)sender { --_moves; [self search:FindReveal]; }
-- (void)next:(id)sender { ++_moves; [self search:FindReveal]; }
+- (void)moveBy:(int)direction {
+    // After a miss, Next should find the first newly loaded match.
+    // Further keys while counting still move relative to that match.
+    if (_total != 0 || direction < 0) _moves += direction;
+    if (_total == 0) _total = -1;
+    [self search:FindReveal];
+}
+
+- (void)previous:(id)sender { [self moveBy:-1]; }
+- (void)next:(id)sender { [self moveBy:1]; }
 
 - (BOOL)control:(NSControl *)control textView:(NSTextView *)editor doCommandBySelector:(SEL)command {
     if (command == @selector(cancelOperation:)) {

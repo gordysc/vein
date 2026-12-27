@@ -78,6 +78,17 @@ void VeinTest(VeinBrowser *browser) {
     NSWindow *window = browser.window;
     NSEventModifierFlags cmd = NSEventModifierFlagCommand;
     Check(WaitFor(^BOOL { return !first.loading && [browser isStartPage:first.URL]; }));
+    NSWindow *sheet = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 160, 80)
+        styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+    [window beginSheet:sheet completionHandler:nil];
+    Check(WaitFor(^BOOL { return window.attachedSheet == sheet; }));
+    NSMenu *edit = [NSApp.mainMenu itemWithTitle:@"Edit"].submenu;
+    NSMenu *viewMenu = [NSApp.mainMenu itemWithTitle:@"View"].submenu;
+    [edit update];
+    [viewMenu update];
+    Check(![edit itemWithTitle:@"Find…"].enabled && ![viewMenu itemWithTitle:@"Zoom In"].enabled);
+    [window endSheet:sheet];
+    Check(WaitFor(^BOOL { return !window.attachedSheet; }));
     // A disposable document, including a page script that would break a
     // search run in the page world. No external site or shared pasteboard.
     Page(first, @"document.querySelectorAll('style').forEach(s => s.remove());"
@@ -137,7 +148,6 @@ void VeinTest(VeinBrowser *browser) {
     CheckZoom(browser, 110);
     for (int i = 0; i < 9; i++) Key(window, @"+", 24, cmd | NSEventModifierFlagShift);
     CheckZoom(browser, 200);
-    NSMenu *viewMenu = [NSApp.mainMenu itemWithTitle:@"View"].submenu;
     [viewMenu update];
     Check(![viewMenu itemWithTitle:@"Zoom In"].enabled && [viewMenu itemWithTitle:@"Zoom Out"].enabled);
 
@@ -195,6 +205,9 @@ void VeinTest(VeinBrowser *browser) {
                 "history.pushState({}, '', '/other'); true");
     CheckMatch(browser, @"No matches", @"");
     Check([field.stringValue isEqual:@"Passage"] && field.currentEditor == window.firstResponder);
+    Page(first, @"passage.textContent = 'New route Passage PASSAGE'; true");
+    Key(window, @"g", 5, cmd);
+    CheckMatch(browser, @"1 of 2", @"Passage");
     Type(browser, @"New route");
     CheckMatch(browser, @"1 of 1", @"New route");
     // Grow a results list after wrapping. A URL refresh should keep the
