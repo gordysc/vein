@@ -114,6 +114,7 @@ void VeinTest(VeinBrowser *browser) {
             case 2:
                 if (!at(@"/b")) return;
                 CHECK(back.enabled && !forward.enabled);
+                [browser focusAddress];
                 [back performClick:nil];
                 break;
             case 3:
@@ -184,6 +185,7 @@ void VeinTest(VeinBrowser *browser) {
             case 14: {
                 if (!at(@"/a")) return;
                 CHECK(!forward.enabled);
+                [browser focusAddress];
                 WKWebView *blank = [browser newWebView];
                 [browser showWebView:blank];
                 CHECK(!back.enabled && !forward.enabled && !nav.canReload);
@@ -197,12 +199,19 @@ void VeinTest(VeinBrowser *browser) {
             case 15:
                 if (view.loading || ![browser isStartPage:view.URL] || !forward.enabled) return;
                 CHECK(!back.enabled && browser.addressField.stringValue.length == 0);
-                Submit(browser, url(@"/drop"));
+                CHECK([nav openURL:[NSURL URLWithString:url(@"/p1")]]);
+                CHECK([nav openURL:[NSURL URLWithString:url(@"/drop")]]);
                 break;
             case 16:
                 // A recovery feature may present its own destination panel.
                 if (view.loading || (!view.hidden && !browser.addressField.currentEditor)) return;
-                if (!view.hidden) CHECK([browser.addressField.currentEditor.string isEqual:url(@"/drop")]);
+                if (!view.hidden) {
+                    CHECK([browser.addressField.currentEditor.string isEqual:url(@"/drop")]);
+                    [nav goForward:nil];
+                }
+                break;
+            case 17:
+                if (!view.hidden && !at(@"/a")) return;
                 [browser.window makeFirstResponder:nil];
                 [browser closeWebView:view];
                 CHECK(!back.enabled && !forward.enabled && !Button(browser, @selector(reload:)).enabled);

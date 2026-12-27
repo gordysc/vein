@@ -48,6 +48,17 @@ void VeinTest(VeinBrowser *browser) {
         Wait(^BOOL{ return !view.loading && [view.URL.absoluteString isEqual:url]; });
         return view.backForwardList.currentItem;
     };
+    // Both submissions happen before WebKit starts either one. A transient
+    // idle notification must not discard the second submission.
+    visit(base, @"/a");
+    CHECK([nav openURL:[NSURL URLWithString:[base stringByAppendingString:@"/p1"]]]);
+    NSString *pending = [base stringByAppendingString:@"/superseded"];
+    CHECK([nav openURL:[NSURL URLWithString:pending]]);
+    Wait(^BOOL{ return Signal(@"superseded") && nav.canStop; });
+    CHECK([browser.addressField.stringValue isEqual:pending]);
+    [nav stop:nil];
+    Wait(^BOOL{ return Signal(@"superseded.closed") && !view.loading; });
+
     WKBackForwardListItem *slow = visit(other, @"/once");
     WKBackForwardListItem *drop = visit(other, @"/oncedrop");
     // Evict the two destinations from WebKit's page cache, then start

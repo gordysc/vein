@@ -50,6 +50,7 @@ static void *NavigationContext = &NavigationContext;
 @property(nonatomic) NSURL *committed;
 @property(nonatomic) NSURL *submitted;
 @property(nonatomic) WKNavigation *request;
+@property(nonatomic) BOOL showingRequest;
 @property(nonatomic) WKNavigation *loadingDocument;
 @property(nonatomic) BOOL failed;
 @end
@@ -66,6 +67,7 @@ static void *NavigationContext = &NavigationContext;
 @property(nonatomic) NSButton *refresh;
 @property(nonatomic) NSProgressIndicator *spinner;
 @property(nonatomic) BOOL syncPending;
+@property(nonatomic) BOOL editing;
 @end
 
 @implementation VeinNavigation
@@ -95,6 +97,8 @@ VEIN_FEATURE(VeinNavigation)
         _spinner.displayedWhenStopped = NO;
         _spinner.accessibilityLabel = @"Loading";
         [browser.leadingControls addArrangedSubview:_spinner];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(textChanged:)
+            name:NSControlTextDidChangeNotification object:browser.addressField];
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(editingEnded:)
             name:NSControlTextDidEndEditingNotification object:browser.addressField];
     }
@@ -129,6 +133,7 @@ VEIN_FEATURE(VeinNavigation)
     if (!request) return NO;
     VeinAddress *address = [self.addresses objectForKey:view];
     address.request = request;
+    address.showingRequest = YES;
     address.submitted = url;
     address.failed = NO;
     [self scheduleSync];
@@ -143,7 +148,7 @@ VEIN_FEATURE(VeinNavigation)
     Snapshot snapshot = {
         .loading = view.loading,
         .has_entry = view.backForwardList.currentItem != nil,
-        .editing = self.browser.addressField.currentEditor != nil
+        .editing = self.editing && self.browser.addressField.currentEditor != nil
     };
     return vein_navigation_controls(&snapshot);
 }
@@ -181,19 +186,27 @@ VEIN_FEATURE(VeinNavigation)
     VeinAddress *address = [self.addresses objectForKey:view];
     // Check focus after all failure observers have run. A recovery panel
     // takes precedence over selecting the address for correction.
-    BOOL correct = address.request && address.failed && !view.hidden;
+    if (view.hidden || !controls.update_address) address.failed = NO;
     // After an interrupted traversal the history list can still point
     // at the failed target. URL follows the document that stayed visible.
     // During a load, wait for commit before following same-document changes.
     if (!view.loading || (address.loadingDocument && [view.URL isEqual:view.backForwardList.currentItem.URL])) {
+        // A same-document traversal may skip didStart entirely.
+        if (address.committed && ![view.URL isEqual:address.committed]) address.failed = NO;
         address.committed = view.URL;
     }
+    // A cancelled load can report idle before its replacement starts.
+    // Hide the provisional URL, but keep the latest request and URL paired
+    // so only its own start or failure can bring that address back.
     if (!view.loading) {
         address.loadingDocument = nil;
-        address.request = nil;
+        address.showingRequest = NO;
     }
-    NSURL *url = (address.request || correct) ? address.submitted : address.committed;
-    if (!address.request) address.submitted = nil;
+    // A failed submission stays selected across subsequent idle updates
+    // until editing ends or another navigation starts.
+    BOOL pending = address.request && address.showingRequest;
+    NSURL *url = (pending || address.failed) ? address.submitted : address.committed;
+    if (!address.request && !address.failed) address.submitted = nil;
     if (!controls.update_address) return;
     if (![VeinTrust isWebURL:url]) url = nil;
     if (url.user || url.password) {
@@ -202,8 +215,13 @@ VEIN_FEATURE(VeinNavigation)
         parts.password = nil;
         url = parts.URL;
     }
-    self.browser.addressField.stringValue = url.absoluteString ?: @"";
-    if (correct) [self.browser focusAddress];
+    NSTextField *field = self.browser.addressField;
+    NSString *text = url.absoluteString ?: @"";
+    if (![field.stringValue isEqual:text]) {
+        field.stringValue = text;
+        if (field.currentEditor) [field selectText:nil];
+    }
+    if (address.failed && !field.currentEditor) [field selectText:nil];
 }
 
 // Let WebKit finish changing the history list and AppKit finish releasing
@@ -217,7 +235,13 @@ VEIN_FEATURE(VeinNavigation)
     });
 }
 
-- (void)editingEnded:(NSNotification *)notification { [self scheduleSync]; }
+- (void)textChanged:(NSNotification *)notification { self.editing = YES; }
+
+- (void)editingEnded:(NSNotification *)notification {
+    [self.addresses objectForKey:self.observedView].failed = NO;
+    self.editing = NO;
+    [self scheduleSync];
+}
 
 - (void)configureWebView:(WKWebView *)view {
     [self.addresses setObject:[VeinAddress new] forKey:view];
@@ -226,7 +250,9 @@ VEIN_FEATURE(VeinNavigation)
 - (void)webView:(WKWebView *)view didStartProvisionalNavigation:(WKNavigation *)navigation {
     VeinAddress *address = [self.addresses objectForKey:view];
     address.loadingDocument = nil;
-    if (address.request != navigation) address.request = nil;
+    address.failed = NO;
+    address.showingRequest = address.request == navigation;
+    if (view == self.observedView) [self scheduleSync];
 }
 
 - (void)webView:(WKWebView *)view didCommitNavigation:(WKNavigation *)navigation {
@@ -241,19 +267,19 @@ VEIN_FEATURE(VeinNavigation)
 - (void)webView:(WKWebView *)view didFinishNavigation:(WKNavigation *)navigation {
     VeinAddress *address = [self.addresses objectForKey:view];
     if (address.loadingDocument == navigation) address.loadingDocument = nil;
+    if (address.request == navigation) address.request = nil;
 }
 
 - (void)webView:(WKWebView *)view didFailProvisionalNavigation:(WKNavigation *)navigation
       withError:(NSError *)error {
     VeinAddress *address = [self.addresses objectForKey:view];
     if (!address.request || address.request != navigation) return;
-    if (view == self.observedView && [error.domain isEqual:NSURLErrorDomain] &&
-        error.code != NSURLErrorCancelled && ![VeinTrust isCertificateError:error]) {
-        address.failed = YES;
-        [self scheduleSync];
-    } else {
-        address.request = nil;
-    }
+    BOOL networkError = [error.domain isEqual:NSURLErrorDomain] &&
+        error.code != NSURLErrorCancelled && ![VeinTrust isCertificateError:error];
+    BOOL restrictedPort = [error.domain isEqual:@"WebKitErrorDomain"] && error.code == 103;
+    address.request = nil;
+    address.failed = view == self.observedView && (networkError || restrictedPort);
+    if (view == self.observedView) [self scheduleSync];
 }
 
 - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
@@ -278,10 +304,13 @@ VEIN_FEATURE(VeinNavigation)
 }
 
 - (void)willHideWebView:(WKWebView *)view {
+    [self.addresses objectForKey:view].failed = NO;
     [self observeView:nil];
     self.back.enabled = self.forward.enabled = self.refresh.enabled = NO;
     [self.spinner stopAnimation:nil];
     self.spinner.hidden = YES;
+    [self.browser.addressField abortEditing];
+    self.editing = NO;
     self.browser.addressField.stringValue = @"";
 }
 
