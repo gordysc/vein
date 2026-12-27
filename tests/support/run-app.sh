@@ -14,7 +14,9 @@ clang -fobjc-arc -dynamiclib -undefined dynamic_lookup -framework AppKit -framew
 # domain, retaining the exact executable and resources from the build.
 app="$work/Vein.app"
 ditto "$(dirname "$exe")/../.." "$app"
-domain="org.gordysc.vein.test.$(uuidgen)"
+# Reuse the same identity across launches of one disposable profile.
+identity=$(python3 -c 'import os, sys, uuid; print(uuid.uuid5(uuid.NAMESPACE_URL, os.path.realpath(sys.argv[1])))' "${VEIN_TEST_HOME:-$work/home}")
+domain="org.gordysc.vein.test.$identity"
 plist="$HOME/Library/Preferences/$domain.plist"
 if [[ -e "$plist" || -L "$plist" ]] || defaults read "$domain" >/dev/null 2>&1; then
     echo 'Test preferences domain already exists' >&2
@@ -31,6 +33,9 @@ cleanup() {
 }
 trap cleanup EXIT
 plutil -replace CFBundleIdentifier -string "$domain" "$app/Contents/Info.plist"
+if [[ -n "${VEIN_TEST_START_PAGE:-}" ]]; then
+    cp "$VEIN_TEST_START_PAGE" "$app/Contents/Resources/start.html"
+fi
 codesign --force --sign - "$app" 2>/dev/null
 exe="$app/Contents/MacOS/Vein"
 
