@@ -91,6 +91,32 @@ def check_recovery(directory, *, cleared):
             raise SystemExit("Cleared records remain in the profile.")
     elif not all(records.get(key) for key in keys):
         raise SystemExit("Missing pre-clear records.")
+    return records
+
+
+def check_private_records(records, origin, *, clean):
+    """Check the complete expected layout, including unloaded destinations."""
+    regular = origin + "VeinRegular85"
+    window = {"selected": 0, "tabs": [regular]}
+    if clean:
+        window["pinned"] = [0]
+    snapshot = records.get("session.snapshot")
+    if (snapshot != {"version": 2, "clean": clean, "windows": [window]}
+            or snapshot["clean"] is not clean):
+        raise SystemExit("Unexpected regular session after private browsing.")
+
+    visits = records.get("history.visits")
+    if (not isinstance(visits, list) or not visits or (not clean and len(visits) != 1)
+            or any(not isinstance(item, dict) or item.get("url") != regular for item in visits)):
+        raise SystemExit("Unexpected history after private browsing.")
+    rows = records.get("bookmarks.items.v1")
+    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+        raise SystemExit("Unexpected saved bookmark count.")
+    identity = rows[0].get("id")
+    expected = {"title": "VeinExport85", "url": origin + "VeinExport85", "parent": "", "id": identity}
+    if not isinstance(identity, str) or not identity or rows[0] != expected:
+        raise SystemExit("Unexpected saved bookmark after private browsing.")
+    return identity
 
 
 def check_export(path, origin):

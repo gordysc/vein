@@ -58,7 +58,7 @@ static void CheckSession(WKWebView *view, BOOL signedIn) {
 static id Find(NSView *view, Class type, NSString *text) {
     if ([view isKindOfClass:type]) {
         if (!text) return view;
-        if (type == NSStackView.class && [view.accessibilityLabel isEqual:text]) return view;
+        if ([view.accessibilityLabel isEqual:text]) return view;
         if (type == NSButton.class && [[(NSButton *)view title] isEqual:text]) return view;
         if (type == NSTextField.class && [[(NSTextField *)view stringValue] containsString:text]) return view;
     }
@@ -84,10 +84,10 @@ static void SearchTabs(VeinBrowser *browser, NSInteger expected) {
     [menu performActionForItemAtIndex:index];
     WAIT(window.attachedSheet != nil);
     NSView *sheet = window.attachedSheet.contentView;
-    NSTableView *table = Find(sheet, NSTableView.class, nil);
-    WAIT(table.numberOfRows > 0);
-    WAIT([window.attachedSheet.firstResponder isKindOfClass:NSTextView.class]);
-    NSTextView *editor = (NSTextView *)window.attachedSheet.firstResponder;
+    NSTableView *table = Find(sheet, NSTableView.class, @"Open tabs");
+    NSTextField *query = Find(sheet, NSTextField.class, @"Search tabs");
+    WAIT(table.numberOfRows > 0 && query.currentEditor);
+    NSTextView *editor = (NSTextView *)query.currentEditor;
     [editor insertText:@"HistoryTrace21" replacementRange:editor.selectedRange];
     CHECK(table.numberOfRows == expected);
     [editor selectAll:nil];
@@ -345,7 +345,9 @@ void VeinTest(VeinBrowser *browser) {
         // alive while a different window clears its source.
         SearchTabs(lookup, 0);
         NSButton *old = Match(lookup, @"HistoryTrace21");
-    CHECK([old.accessibilityLabel hasPrefix:@"History"] && [old.accessibilityLabel containsString:first]);
+        CHECK([old.accessibilityLabel hasPrefix:@"History"] && [old.accessibilityLabel containsString:first]);
+        [(NSTextView *)lookup.addressField.currentEditor doCommandBySelector:@selector(moveDown:)];
+        CHECK(old.state == NSControlStateValueOn);
         [browser.window makeKeyAndOrderFront:nil];
         Clear(browser, @[@"Browsing history"], nil, NO, nil);
         CHECK(!Record(@"history.visits") && !Record(@"session.snapshot") && !session.canReopenClosedTab);

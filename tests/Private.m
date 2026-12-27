@@ -131,7 +131,10 @@ static void saveFile(VeinBrowser *browser, NSString *filename) {
             done(file);
         }), "v@:@@@?");
     [browser.webView loadRequest:[NSURLRequest requestWithURL:site(@"vein-private-22-visit/download")]];
-    waitUntil(^BOOL{ return [NSFileManager.defaultManager fileExistsAtPath:file.path]; });
+    waitUntil(^BOOL{
+        return [[downloads(browser).lastObject valueForKeyPath:@"title.stringValue"] containsString:@"Completed"]
+            && [NSFileManager.defaultManager fileExistsAtPath:file.path];
+    });
     CHECK(downloads(browser).count == 1);
 }
 
@@ -234,7 +237,8 @@ static void testRestart(VeinBrowser *normal, BOOL interrupted) {
     }
     waitUntil(^BOOL{ return !normal.webView.loading && [normal.webView.URL isEqual:site(@"VeinRegular85")]; });
     VeinTabs *tabs = [normal featureOfClass:NSClassFromString(@"VeinTabs")];
-    CHECK(VeinBrowser.openBrowsers.count == 1 && tabs.webViews.count == 1 && !tabs.pinnedCount);
+    CHECK(VeinBrowser.openBrowsers.count == 1 && tabs.webViews.count == 1);
+    CHECK(tabs.pinnedCount == (interrupted ? 0 : 1));
     CHECK(!downloads(normal).count);
     NSArray *saved = [VeinProfile objectForKey:@"bookmarks.items.v1" error:NULL];
     CHECK(saved.count == 1 && [saved.firstObject[@"url"] isEqual:site(@"VeinExport85").absoluteString]);
@@ -254,6 +258,9 @@ static void testRestart(VeinBrowser *normal, BOOL interrupted) {
     waitUntil(^BOOL{ return !closedBrowser && !closedView; });
     if (interrupted) {
         CHECK([VeinSession setRestoreOnStartup:YES error:NULL]);
+        // Leave both kinds of pin open. Only this regular one should return.
+        [tabs setPinned:YES forWebView:normal.webView];
+        CHECK([tabs isPinnedWebView:normal.webView]);
         VeinBrowser *private = newPrivateWindow();
         visit(private.webView, @"vein-private-22-visit/clean");
         leavePrivateActivityOpen(private, @"clean.txt");

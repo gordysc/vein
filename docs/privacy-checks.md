@@ -207,7 +207,9 @@ security findings private under [SECURITY.md](../SECURITY.md).
 Follow [the local test procedure](ci.md) on the integrated tree. The V2
 `privacy`, `private` and `clear-data` suites run with the focused commands
 above. The private test substitutes file pickers, checks the entire export
-and leaves a private pin and a completed download open across each exit.
+and leaves a private pin and a completed download open at each exit.
+It checks both profile copies for the same saved bookmark and the expected
+regular window, first without a pin and then with one.
 The clearing test holds a result from a second window, checks both profile
 copies and relaunches from the post-clear recovery copy. Include the
 [combined journeys](journeys.md) and feature suites for bookmark HTML,

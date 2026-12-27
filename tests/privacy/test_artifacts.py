@@ -7,7 +7,7 @@ import uuid
 from pathlib import Path
 from unittest.mock import patch
 
-from check_artifacts import check_artifacts, check_export, check_launch, check_recovery
+from check_artifacts import check_artifacts, check_export, check_launch, check_private_records, check_recovery
 
 
 class ArtifactTest(unittest.TestCase):
@@ -126,6 +126,31 @@ class ArtifactTest(unittest.TestCase):
             export.write_text(altered)
             with self.assertRaisesRegex(SystemExit, "^Unexpected bookmark export contents[.]$"):
                 check_export(export, origin)
+
+    def test_private_pin_cannot_hide_in_a_regular_window_or_bookmark(self):
+        origin = "http://127.0.0.1:12345/"
+        regular = origin + "VeinRegular85"
+        private = origin + "VeinPrivate85"
+        bookmark = dict(title="VeinExport85", url=origin + "VeinExport85", parent="", id="kept")
+        window = dict(tabs=[regular], selected=0)
+        snapshot = dict(version=2, clean=False, windows=[window])
+        records = {"session.snapshot": snapshot, "bookmarks.items.v1": [bookmark],
+                   "history.visits": [{"url": regular}]}
+        self.assertEqual(check_private_records(records, origin, clean=False), "kept")
+        window["pinned"] = [0]
+        with self.assertRaisesRegex(SystemExit, "^Unexpected regular session after private browsing[.]$"):
+            check_private_records(records, origin, clean=False)
+        snapshot["clean"] = True
+        self.assertEqual(check_private_records(records, origin, clean=True), "kept")
+        for windows in ([window, dict(tabs=[private], selected=0)],
+                        [dict(window, tabs=[regular, private])], [dict(window, pinned=[])]):
+            altered = {**records, "session.snapshot": dict(snapshot, windows=windows)}
+            with self.assertRaisesRegex(SystemExit, "^Unexpected regular session after private browsing[.]$"):
+                check_private_records(altered, origin, clean=True)
+        for change in (dict(id=""), dict(parent="missing"), dict(title="private"), dict(url=private)):
+            altered = {**records, "bookmarks.items.v1": [dict(bookmark, **change)]}
+            with self.assertRaisesRegex(SystemExit, "^Unexpected saved bookmark after private browsing[.]$"):
+                check_private_records(altered, origin, clean=True)
 
     def test_recovery_needs_both_a_seed_and_a_clean_mirror(self):
         primary = self.folder / "profile.plist"

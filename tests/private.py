@@ -1,14 +1,13 @@
 """Visit one origin in both modes and restart on the same disposable profile."""
 
 import os
-import plistlib
 import subprocess
 import sys
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 from fixtures.serve import serve
-from privacy.check_artifacts import check_export, check_launch
+from privacy.check_artifacts import check_export, check_launch, check_private_records, check_recovery
 
 
 class Site(BaseHTTPRequestHandler):
@@ -64,25 +63,19 @@ class Site(BaseHTTPRequestHandler):
 
 
 def check_saved(home, origin, *, clean):
+    records = check_recovery(home / "Library/Application Support/Vein", cleared=False)
+    if "vein-private-22" in str(records).lower():
+        sys.exit("Private data found in decoded profile records.")
+    identity = check_private_records(records, origin, clean=clean)
     try:
-        profile = home / "Library/Application Support/Vein/profile.plist"
-        records = plistlib.loads(profile.read_bytes())["records"]
-        regular = origin + "VeinRegular85"
-        visits = [item["url"] for item in records["history.visits"]]
-        bookmarks = [item["url"] for item in records["bookmarks.items.v1"]]
-        if (not visits or set(visits) != {regular} or (not clean and len(visits) != 1)
-                or bookmarks != [origin + "VeinExport85"]):
-            sys.exit("Unexpected history or saved bookmarks after private browsing.")
-        snapshot = records["session.snapshot"]
-        if snapshot["clean"] is not clean or snapshot["windows"] != [{"selected": 0, "tabs": [regular]}]:
-            sys.exit("Unexpected regular session after private browsing.")
         files = ["saved.txt", "interrupted.txt"]
         if clean:
             files.append("clean.txt")
         if any((home / name).read_bytes() != b"saved file" for name in files):
             sys.exit("Unexpected saved download contents.")
-    except (OSError, plistlib.InvalidFileException, ValueError, TypeError, KeyError):
-        sys.exit("Could not verify retained private window controls.")
+    except OSError:
+        sys.exit("Could not read saved downloads.")
+    return identity
 
 
 with serve(Site) as url:
@@ -102,8 +95,9 @@ with serve(Site) as url:
         check_export(home / "export.html", url)
 
     launch("Private interruption")
-    check_saved(home, url, clean=False)
+    bookmark_id = check_saved(home, url, clean=False)
     Site.restarted = True
     launch("Private recovery and clean quit", "interrupted")
-    check_saved(home, url, clean=True)
+    if check_saved(home, url, clean=True) != bookmark_id:
+        sys.exit("Saved bookmark identity changed across restart.")
     launch("Private clean restart", "clean")
