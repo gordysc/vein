@@ -1,5 +1,6 @@
 #import "TestApp.h"
 #import "Bookmarks.h"
+#import "Navigation.h"
 #import "Profile.h"
 #import "Tabs.h"
 
@@ -220,8 +221,18 @@ void VeinTest(VeinBrowser *browser) {
         Check(Find(browser.trailingControls, NSButton.class, @"Bookmark This Page…"));
         Click(browser, @"Done");
     } else if ([phase isEqual:@"reopen"]) {
+        VeinNavigation *navigation = [browser featureOfClass:NSClassFromString(@"VeinNavigation")];
         [browser focusAddress];
-        browser.addressField.currentEditor.string = @"unfinished address";
+        NSTextField *address = browser.addressField;
+        [address.currentEditor insertText:@"unfinished address"];
+        Check(navigation.editing);
+        NSRange selection = NSMakeRange(2, 5);
+        address.currentEditor.selectedRange = selection;
+        [feature showBookmarks:nil];
+        Click(browser, @"Done");
+        WaitUntil(!Sheet(browser) && navigation.editing &&
+                  [address.currentEditor.string isEqual:@"unfinished address"] &&
+                  NSEqualRanges(address.currentEditor.selectedRange, selection));
         [feature showBookmarks:nil];
         Search(browser, @"missing", 0);
         Search(browser, @"한글".decomposedStringWithCanonicalMapping, 1);
@@ -237,7 +248,8 @@ void VeinTest(VeinBrowser *browser) {
         VeinTabs *tabs = [browser featureOfClass:NSClassFromString(@"VeinTabs")];
         NSUInteger before = tabs.webViews.count;
         [browser focusAddress];
-        browser.addressField.currentEditor.string = @"unfinished address";
+        [address.currentEditor insertText:@"unfinished address"];
+        Check(navigation.editing);
         [feature showBookmarks:nil];
         Click(browser, @"Open in New Tab");
         WaitUntil(browser.webView != initial && [browser.webView.URL.absoluteString isEqual:edited] &&
