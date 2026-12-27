@@ -11,12 +11,25 @@ cat >Makefile <<'MAKE'
 test:
 	@echo 'BLOOD_NO_VERDICT_CACHE=1 blood test'
 	@echo 'vein.detect failure (depth 0, Direct) native' >&2
+	@echo 'vein.refused test (depth 0, Direct) unprepared' >&2
 	@echo 'assertion details at /private/example'
 	@exit 1
 MAKE
 
 if bash "$check" >log 2>&1; then exit 1; fi
 grep -Fxq 'Failed vein.detect failure' log
+grep -Fxq 'Failed vein.refused test' log
+if grep -q 'private' log; then exit 1; fi
+
+cat >Makefile <<'MAKE'
+test:
+	@echo 'BLOOD_NO_VERDICT_CACHE=1 blood test'
+	@echo 'refused request: syntax error at /private/example' >&2
+	@exit 1
+MAKE
+
+if bash "$check" >log 2>&1; then exit 1; fi
+grep -Fxq 'Blood could not load the tests' log
 if grep -q 'private' log; then exit 1; fi
 
 cat >Makefile <<'MAKE'
