@@ -173,6 +173,15 @@ static void CheckNavigations(VeinBrowser *browser, VeinTabs *tabs, VeinSession *
     WAIT(Loaded(view, @"/spa"));
     [view evaluateJavaScript:@"history.pushState({}, '', '/article')" completionHandler:nil];
     WAIT(Saved(@"/article"));
+    // WebKit's native Back and Forward send different notifications from
+    // history.back() and history.forward() on the same document.
+    WAIT(!view.loading);
+    [view goBack];
+    WAIT(Loaded(view, @"/spa"));
+    WAIT(Saved(@"/spa"));
+    [view goForward];
+    WAIT(!view.loading && [view.URL.path isEqual:@"/article"]);
+    WAIT(Saved(@"/article"));
     [view evaluateJavaScript:@"history.back()" completionHandler:nil];
     WAIT([view.URL.path isEqual:@"/spa"]);
     WAIT(Saved(@"/spa"));

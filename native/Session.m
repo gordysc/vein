@@ -152,6 +152,10 @@ VEIN_FEATURE(VeinSession)
 
 - (void)configureWebView:(WKWebView *)view {
     [view addObserver:self forKeyPath:@"URL" options:0 context:NULL];
+    // Native same-document Back/Forward can announce the target URL before
+    // moving the history cursor. Recheck when loading ends, even if WebKit
+    // sends no second URL change or navigation delegate callback.
+    [view addObserver:self forKeyPath:@"loading" options:0 context:NULL];
 }
 
 // WebKit does not send a commit for pushState, replaceState or fragments.
@@ -179,6 +183,7 @@ VEIN_FEATURE(VeinSession)
 
 - (void)willCloseWebView:(WKWebView *)view {
     [view removeObserver:self forKeyPath:@"URL"];
+    [view removeObserver:self forKeyPath:@"loading"];
     // Back and Forward can move the history cursor before commit. Keep the
     // pending guard in place until we have captured the closed destination.
     [self refreshDestination:view];
