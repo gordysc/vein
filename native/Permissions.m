@@ -181,6 +181,7 @@ invalid:
         return;
     }
     NSArray *selection = list.selectedItem.representedObject;
+    BOOL awaitingSelection = list.numberOfItems && !selection;
     [list removeAllItems];
     for (NSString *origin in [records.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
         Choices choices = records[origin];
@@ -191,7 +192,8 @@ invalid:
         }
     }
     // A removed selection must not redirect a pending Forget to a different site.
-    if (selection) [list selectItemAtIndex:[list indexOfItemWithRepresentedObject:selection]];
+    if (awaitingSelection) [list selectItem:nil];
+    else if (selection) [list selectItemAtIndex:[list indexOfItemWithRepresentedObject:selection]];
     list.enabled = list.numberOfItems > 0;
     alert.informativeText = list.enabled
         ? @"Forgetting a choice stops capture for that site. If you pressed Stop, the current page stays blocked until you reload or navigate."

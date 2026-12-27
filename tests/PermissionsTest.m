@@ -302,8 +302,12 @@ void VeinTest(VeinBrowser *browser) {
     }
     CHECK([api decisionsWithError:NULL][first][@"microphone"]);
     CHECK(mirror.numberOfItems == 1 && [mirror.lastItem.title containsString:@"microphone"]);
-    CHECK(!mirror.selectedItem && ![(NSButton *)ControlIn(browser.window.attachedSheet.contentView,
-                                                         NSButton.class, @"Forget Selected") isEnabled]);
+    NSButton *forgetSelected = ControlIn(browser.window.attachedSheet.contentView, NSButton.class, @"Forget Selected");
+    CHECK(!mirror.selectedItem && forgetSelected && !forgetSelected.enabled);
+    CHECK([api resetOrigins:[NSSet setWithObject:second] error:NULL]);
+    CHECK(!mirror.selectedItem && !forgetSelected.enabled);
+    [mirror selectItemAtIndex:0];
+    CHECK([mirror sendAction:mirror.action to:mirror.target] && forgetSelected.enabled);
     CHECK(Request(a, camera, YES));
     CHECK([api resetOrigins:nil error:NULL] && ![api decisionsWithError:NULL].count);
     CHECK(!mirror.numberOfItems);
