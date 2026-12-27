@@ -28,7 +28,7 @@ class Site(BaseHTTPRequestHandler):
 
 
 with tempfile.TemporaryDirectory() as home, serve(Site) as url:
-    for phase in ("clear", "restart", "verify"):
+    for phase in ("seed", "clear", "restart", "verify"):
         result = subprocess.run(
             ["bash", "tests/support/run-app.sh", sys.argv[1], "tests/ClearData.m"],
             env=dict(os.environ, VEIN_TEST_HOME=os.path.realpath(home),

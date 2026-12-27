@@ -1,4 +1,5 @@
 #import "TestApp.h"
+#import "Bookmarks.h"
 #import "ClearData.h"
 #import "Profile.h"
 #import "Session.h"
@@ -138,7 +139,7 @@ void VeinTest(VeinBrowser *browser) {
     NSString *directory = [home stringByAppendingPathComponent:@"Library/Application Support/Vein"];
     NSString *file = [home stringByAppendingPathComponent:@"download.txt"];
     NSString *bookmarks = @"bookmarks.items.v1";
-    NSArray *bookmark = @[@{@"title": @"Saved", @"url": first}];
+    NSArray *bookmark = @[@{@"title": @"Ready", @"url": second}];
     NSString *permissions = @"permissions.media";
     NSString *left = @"https://127.0.0.1", *right = @"https://localhost";
     NSDictionary *grant = @{@"camera": @YES};
@@ -147,16 +148,28 @@ void VeinTest(VeinBrowser *browser) {
     VeinSession *session = [browser featureOfClass:NSClassFromString(@"VeinSession")];
     WKWebView *view = browser.webView;
     CHECK(view.configuration.websiteDataStore.identifier && tabs && session);
-    WAIT(!view.loading && [browser isStartPage:view.URL]);
-    if ([phase isEqual:@"clear"]) {
+    if (![phase isEqual:@"clear"]) {
+        WAIT(!view.loading && [browser isStartPage:view.URL]);
+    }
+    if ([phase isEqual:@"seed"]) {
         Class profile = NSClassFromString(@"VeinProfile");
         CHECK([NSClassFromString(@"VeinSession") setRestoreOnStartup:YES error:NULL]);
-        CHECK([profile setObject:bookmark forKey:bookmarks error:NULL]);
         CHECK([profile setObject:both forKey:permissions error:NULL]);
         CHECK([@"keep" writeToFile:file atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
         Visit(view, second);
         JS(view, @"document.cookie='session=kept; Max-Age=3600'; localStorage.account='kept'");
         CheckSession(view, YES);
+        VeinBookmarks *saved = [browser featureOfClass:NSClassFromString(@"VeinBookmarks")];
+        [saved bookmarkPage:nil];
+        WAIT(Find(browser.window.attachedSheet.contentView, NSButton.class, @"Save") != nil);
+        Click(browser.window.attachedSheet, @"Save");
+        WAIT(!browser.window.attachedSheet && [Record(bookmarks) isEqual:bookmark]);
+        CHECK(Record(@"session.snapshot"));
+    } else if ([phase isEqual:@"clear"]) {
+        // Exercise deletion in the window recovered by the real startup path.
+        WAIT(!view.loading && [view.URL.absoluteString isEqual:second] && [view.title isEqual:@"Ready"]);
+        CheckSession(view, YES);
+        CHECK([Record(bookmarks) isEqual:bookmark] && [Record(permissions) isEqual:both]);
         id version = JS(view, @"window.version");
         Visit(view, [second stringByAppendingString:@"cached"]);
         CHECK([JS(view, @"window.version") isEqual:version]);
