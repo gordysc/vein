@@ -23,6 +23,7 @@ Package {
                 "native/Tabs.m"
                 "native/BookmarkCollection.m"
                 "native/Bookmarks.m"
+                "native/BookmarkHTML.m"
                 "native/Contexts.m"
                 "native/Session.m"
                 "native/Menus.m"
@@ -33,7 +34,7 @@ Package {
                 "native/Private.m"
             ]
             c_flags: ["-fobjc-arc"]
-            frameworks: ["AppKit", "WebKit", "Foundation", "AVFoundation"]
+            frameworks: ["AppKit", "WebKit", "Foundation", "AVFoundation", "UniformTypeIdentifiers"]
         }
     }
 }

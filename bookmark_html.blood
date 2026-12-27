@@ -1,0 +1,113 @@
+namespace vein.bookmark_html
+
+// A small Netscape export vocabulary. No document tree, external entities,
+// resource loading or interpretation of attributes other than HREF.
+const invalid: u8 = 0
+const ignore: u8 = 1
+const item: u8 = 2
+const list: u8 = 3
+const end_list: u8 = 4
+const folder: u8 = 5
+const end_folder: u8 = 6
+const link: u8 = 7
+const end_link: u8 = 8
+
+priv fn space(c: u8) -> bool {
+    c == ' ' || (c >= 9 && c <= 13)
+}
+
+priv fn kind(name: [u8]) -> u8 {
+    let n = name.len()
+    if name.eq_ignore_ascii_case(0, n, "dt") { return item }
+    if name.eq_ignore_ascii_case(0, n, "dl") { return list }
+    if name.eq_ignore_ascii_case(0, n, "/dl") { return end_list }
+    if name.eq_ignore_ascii_case(0, n, "h3") { return folder }
+    if name.eq_ignore_ascii_case(0, n, "/h3") { return end_folder }
+    if name.eq_ignore_ascii_case(0, n, "a") { return link }
+    if name.eq_ignore_ascii_case(0, n, "/a") { return end_link }
+    ignore
+}
+
+// Return the byte after the raw text element, ignoring any apparent tags.
+priv fn skip_raw(input: [u8], start: u64, name: str) -> u64 {
+    let at = start
+    while at < input.len() {
+        at = input.find_byte(at, input.len(), '<')
+        let end = at + 2 + name.len()
+        if end >= input.len() { break }
+        if input[at + 1] == '/' && input.eq_ignore_ascii_case(at + 2, end, name) {
+            while end < input.len() && space(input[end]) { end += 1 }
+            if end < input.len() && input[end] == '>' { return end + 1 }
+        }
+        at += 1
+    }
+    0
+}
+
+// Start at '<'. span receives the consumed byte count and HREF offset
+// and length, all relative to this tag. Malformed input stops the import.
+@export("vein_bookmark_tag")
+pub fn tag(input: [u8], mut span: [u64]) -> u8 {
+    let n = input.len()
+    if span.len() != 3 || n < 3 || input[0] != '<' { return invalid }
+    span[1] = 0
+    span[2] = 0
+    if input.starts_with("<!--") {
+        let close = std.bytes.find(input, 4, n, "-->")
+        if close == n { return invalid }
+        span[0] = close + 3
+        return ignore
+    }
+    let at: u64 = 1
+    while at < n && !space(input[at]) && input[at] != '>' && input[at] != '<' { at += 1 }
+    if at == 1 { return invalid }
+    let name = input[1..at]
+    let token = kind(name)
+    while at < n {
+        if space(input[at]) {
+            at += 1
+            continue
+        }
+        if input[at] == '>' {
+            span[0] = at + 1
+            for raw in ["script", "style", "textarea", "title"] {
+                if name.eq_ignore_ascii_case(0, name.len(), raw) {
+                    span[0] = skip_raw(input, at + 1, raw)
+                    if span[0] == 0 { return invalid }
+                    break
+                }
+            }
+            return token
+        }
+        let key = at
+        while at < n && !space(input[at]) && input[at] != '=' && input[at] != '>' &&
+              input[at] != '<' { at += 1 }
+        if at == key { return invalid }
+        let href = token == link && input.eq_ignore_ascii_case(key, at, "href")
+        while at < n && space(input[at]) { at += 1 }
+        if at == n || input[at] != '=' { continue }
+        at += 1
+        while at < n && space(input[at]) { at += 1 }
+        if at == n { return invalid }
+        let quote = input[at]
+        let quoted = quote == '"' || quote == 39
+        if quoted { at += 1 }
+        let start = at
+        if quoted {
+            at = input.find_byte(at, n, quote)
+            if at == n { return invalid }
+        } else {
+            while at < n && !space(input[at]) && input[at] != '>' {
+                if input[at] == '<' { return invalid }
+                at += 1
+            }
+        }
+        if href {
+            if span[1] != 0 { return invalid }
+            span[1] = start
+            span[2] = at - start
+        }
+        if quoted { at += 1 }
+    }
+    invalid
+}
