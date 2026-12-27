@@ -63,6 +63,7 @@ static BOOL SystemAllows(AVAuthorizationStatus status) {
 @property(nonatomic, weak) VeinBrowser *browser;
 @property(nonatomic) NSMapTable<WKWebView *, VeinPermissionDocument *> *documents;
 @property(nonatomic) NSButton *stopButton;
+@property(nonatomic) NSAlert *manager;
 // Only the selected tab may request or retain access.
 @property(nonatomic, weak) WKWebView *owner;
 @property(nonatomic) Devices granted;
@@ -128,6 +129,14 @@ invalid:
     return origins.copy;
 }
 
++ (BOOL)saveDecisions:(NSDictionary *)records error:(NSError **)error {
+    if (![VeinProfile setObject:records.count ? records : nil forKey:ProfileKey error:error]) return NO;
+    for (VeinPermissions *feature in windows.allObjects) {
+        if (feature.manager) [feature refreshManager:records];
+    }
+    return YES;
+}
+
 + (BOOL)resetOrigins:(NSSet<NSString *> *)origins error:(NSError **)error {
     return [self resetOrigins:origins device:nil error:error];
 }
@@ -137,7 +146,7 @@ invalid:
         NSString *origin = feature.normalOrigin;
         if (origin && (!origins || [origins containsObject:origin])) [feature endAccess];
     }
-    if (!origins) return [VeinProfile setObject:nil forKey:ProfileKey error:error];
+    if (!origins) return [self saveDecisions:@{} error:error];
     NSMutableDictionary *records = [[self decisionsWithError:error] mutableCopy];
     if (!records) return NO;
     for (NSString *origin in origins) {
@@ -145,7 +154,7 @@ invalid:
         if (device) [choices removeObjectForKey:device];
         records[origin] = device && choices.count ? choices : nil;
     }
-    return [VeinProfile setObject:records.count ? records : nil forKey:ProfileKey error:error];
+    return [self saveDecisions:records error:error];
 }
 
 - (BOOL)remember:(BOOL)allow devices:(Devices)devices origin:(NSString *)origin error:(NSError **)error {
@@ -155,7 +164,7 @@ invalid:
     if (devices & Camera) choices[@"camera"] = @(allow);
     if (devices & Microphone) choices[@"microphone"] = @(allow);
     records[origin] = choices;
-    return [VeinProfile setObject:records forKey:ProfileKey error:error];
+    return [VeinPermissions saveDecisions:records error:error];
 }
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
@@ -163,15 +172,16 @@ invalid:
            !self.browser.window.isMiniaturized && !self.browser.window.attachedSheet;
 }
 
-- (void)showPermissions:(id)sender {
-    if (![self validateMenuItem:sender]) return;
-    NSError *error = nil;
-    NSDictionary *records = [VeinPermissions decisionsWithError:&error];
-    NSAlert *alert = [[NSAlert alloc] init];
-    alert.messageText = @"Site Permissions";
-    [alert addButtonWithTitle:@"Done"];
-    NSPopUpButton *list = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 0, 420, 26)];
-    [list setAccessibilityLabel:@"Saved site permissions"];
+- (void)refreshManager:(NSDictionary *)records {
+    NSAlert *alert = self.manager;
+    NSPopUpButton *list = (id)alert.accessoryView;
+    if (!list) {
+        // Another window fixed the corrupt record. Retire Forget All.
+        [self.browser.window endSheet:alert.window returnCode:NSModalResponseCancel];
+        return;
+    }
+    NSArray *selection = list.selectedItem.representedObject;
+    [list removeAllItems];
     for (NSString *origin in [records.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
         Choices choices = records[origin];
         for (NSString *device in [choices.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
@@ -180,21 +190,45 @@ invalid:
             list.lastItem.representedObject = @[origin, device];
         }
     }
-    if (list.numberOfItems) {
-        alert.informativeText = @"Forgetting a choice stops capture for that site. If you pressed Stop, the current page stays blocked until you reload or navigate.";
-        alert.accessoryView = list;
-        [alert addButtonWithTitle:@"Forget Selected"];
-    } else if (error) {
+    // A removed selection must not redirect a pending Forget to a different site.
+    if (selection) [list selectItemAtIndex:[list indexOfItemWithRepresentedObject:selection]];
+    list.enabled = list.numberOfItems > 0;
+    alert.informativeText = list.enabled
+        ? @"Forgetting a choice stops capture for that site. If you pressed Stop, the current page stays blocked until you reload or navigate."
+        : @"No saved camera or microphone choices.";
+    [self selectionChanged:list];
+}
+
+- (void)selectionChanged:(NSPopUpButton *)list {
+    self.manager.buttons.lastObject.enabled = list.selectedItem != nil;
+}
+
+- (void)showPermissions:(id)sender {
+    if (![self validateMenuItem:sender]) return;
+    NSError *error = nil;
+    NSDictionary *records = [VeinPermissions decisionsWithError:&error];
+    NSAlert *alert = self.manager = [NSAlert new];
+    alert.messageText = @"Site Permissions";
+    [alert addButtonWithTitle:@"Done"];
+    if (error) {
         alert.informativeText = @"Vein could not read site permissions. Forget all camera and microphone choices to reset them.";
         [alert addButtonWithTitle:@"Forget All"];
     } else {
-        alert.informativeText = @"No saved camera or microphone choices.";
+        NSPopUpButton *list = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 0, 420, 26)];
+        [list setAccessibilityLabel:@"Saved site permissions"];
+        list.target = self;
+        list.action = @selector(selectionChanged:);
+        alert.accessoryView = list;
+        [alert addButtonWithTitle:@"Forget Selected"];
+        [self refreshManager:records];
     }
     dispatch_block_t restore = VeinCaptureFocus(self.browser);
     [alert beginSheetModalForWindow:self.browser.window completionHandler:^(NSModalResponse result) {
+        NSPopUpButton *list = (id)self.manager.accessoryView;
+        self.manager = nil;
         restore();
-        if (result != NSAlertSecondButtonReturn) return;
         NSArray *pair = list.selectedItem.representedObject;
+        if (result != NSAlertSecondButtonReturn || (!error && !pair)) return;
         NSError *failure = nil;
         BOOL saved = error ? [VeinPermissions resetOrigins:nil error:&failure] :
             [VeinPermissions resetOrigins:[NSSet setWithObject:pair[0]] device:pair[1] error:&failure];
@@ -411,5 +445,6 @@ static char CaptureObserver;
 - (void)windowWillClose {
     [self endAccess];
     [windows removeObject:self];
+    if (self.manager) [self.browser.window endSheet:self.manager.window returnCode:NSModalResponseCancel];
 }
 @end
