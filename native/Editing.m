@@ -1,4 +1,5 @@
 #import "Editing.h"
+#import "Browser.h"
 
 typedef NS_ENUM(uint8_t, ContextItem) {
     KeepItem, RemoveItem, OpenLinkInTab, OpenImageInTab, OpenFrameInTab, OpenMediaInTab
@@ -56,6 +57,13 @@ extern ContextItem vein_context_item(const char *identifier, size_t length);
 
 - (void)willOpenMenu:(NSMenu *)menu withEvent:(NSEvent *)event {
     [super willOpenMenu:menu withEvent:event];
+    // An accessibility action can open the page menu without a pointer or
+    // key event. Allow another leave prompt just as a right-click would.
+    VeinBrowser *browser = (VeinBrowser *)self.window.windowController;
+    if ([browser isKindOfClass:VeinBrowser.class] && browser.webView == self) {
+        [browser prepareForNavigationCommand];
+    }
+
     // Keep the native target, action and validation. WebKit resolves the
     // actual hit (including frames and <base>) for Copy Link and passes the
     // new-window request through VeinContexts and normal navigation policy.

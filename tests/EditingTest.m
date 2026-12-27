@@ -193,6 +193,21 @@ void VeinTest(VeinBrowser *browser) {
     WAIT([Evaluate(view, @"entry.value") isEqual:@"Original"]);
     Perform(window, @selector(redo:));
     WAIT([Evaluate(view, @"entry.value") isEqual:@"Changed"]);
+
+    // Simulate an accessibility menu invocation without sending a mouse
+    // or key event. Each reload must ask again after a cancelled prompt.
+    for (int attempt = 0; attempt < 2; attempt++) {
+        NSMenu *menu = [NSMenu new];
+        NSEvent *event = RightClick(view, NSMakePoint(25, 230));
+        [view willOpenMenu:menu withEvent:event];
+        [view reload];
+        [view didCloseMenu:menu withEvent:event];
+        WAIT(window.attachedSheet != nil);
+        [window endSheet:window.attachedSheet returnCode:NSAlertFirstButtonReturn];
+        WAIT(!window.attachedSheet && !view.loading);
+        CHECK([Evaluate(view, @"entry.value") isEqual:@"Changed"]);
+    }
+
     Evaluate(view, @"entry.form.reset(); entry.blur()");
     ContextMenu(view, 25, ^(NSMenu *menu) {
         CHECK(Item(menu, @"WKMenuItemIdentifierCopyLink").enabled);
