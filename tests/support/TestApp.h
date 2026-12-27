@@ -4,3 +4,5 @@
 // main thread after launch. Exit nonzero on failure.
 void VeinTest(VeinBrowser *browser);
 void VeinTestPass(VeinBrowser *browser);
+// For tests that exercise their own exit path.
+void VeinTestMarkPassed(void);

@@ -6,6 +6,48 @@ static void check(BOOL condition, const char *message) {
     exit(1);
 }
 
+@interface CloseProbe : NSObject <VeinFeature>
+@property(nonatomic) NSUInteger requests;
+@property(nonatomic) BOOL allow;
+@end
+
+@implementation CloseProbe
+VEIN_FEATURE(CloseProbe)
+
+- (instancetype)initWithBrowser:(VeinBrowser *)browser {
+    return [super init];
+}
+
+- (BOOL)windowShouldClose {
+    self.requests++;
+    check(self.requests <= 2, "duplicate close request");
+    return self.allow;
+}
+
+- (void)windowWillClose {
+    check(self.allow && self.requests == 2, "closed without approval");
+}
+@end
+
+static void checkExit(VeinBrowser *browser, BOOL quit) {
+    CloseProbe *probe = [browser featureOfClass:CloseProbe.class];
+    NSMenu *app = [NSApp.mainMenu itemAtIndex:0].submenu;
+    NSMenuItem *item = [app itemWithTitle:@"Quit Vein"];
+    void (^requestExit)(void) = ^{
+        if (quit) {
+            check([item.keyEquivalent isEqual:@"q"] && [NSApp sendAction:item.action to:NSApp from:item],
+                  "Quit command missing");
+        } else {
+            [browser.window performClose:nil];
+        }
+    };
+    requestExit();
+    check(probe.requests == 1 && browser.window.visible, "veto did not keep the window open");
+    probe.allow = YES;
+    VeinTestMarkPassed();
+    requestExit();
+}
+
 static void checkLayout(VeinBrowser *browser, NSSize size) {
     NSWindow *window = browser.window;
     [window setContentSize:size];
@@ -14,6 +56,11 @@ static void checkLayout(VeinBrowser *browser, NSSize size) {
     NSView *toolbar = browser.addressField.superview;
     NSRect bar = [toolbar convertRect:toolbar.bounds toView:content];
     NSRect page = [browser.webView convertRect:browser.webView.bounds toView:content];
+    NSRect bottom = [browser.bottomRows convertRect:browser.bottomRows.bounds toView:content];
+    check(!toolbar.hasAmbiguousLayout && !browser.webView.superview.hasAmbiguousLayout,
+          "ambiguous toolbar or page layout");
+    check(bar.size.height <= 64 && NSMinY(page) == NSMaxY(bottom),
+          "unexpected toolbar height or gap below page");
     check(NSContainsRect(content.bounds, bar) && NSContainsRect(content.bounds, page),
           "toolbar or page extends beyond the window");
     check(NSEqualRects(browser.webView.frame, browser.webView.superview.bounds) &&
@@ -47,7 +94,9 @@ void VeinTest(VeinBrowser *browser) {
         if (view.loading || !view.title.length) return;
         [timer invalidate];
         check([browser isStartPage:view.URL], "unexpected start URL");
-        check(browser.addressField.currentEditor != nil, "address field lacks focus");
+        check(browser.addressField.currentEditor != nil &&
+              browser.window.firstResponder == browser.addressField.currentEditor,
+              "address field lacks focus");
         check([browser.window.title isEqual:fixture ? @"Vein fixture ready" : @"Vein"],
               "page title did not reach the window");
         [view evaluateJavaScript:
@@ -63,7 +112,7 @@ void VeinTest(VeinBrowser *browser) {
                 check([location.keyEquivalent isEqual:@"l"] &&
                       [NSApp sendAction:location.action to:browser from:location] &&
                       browser.addressField.currentEditor != nil, "Open Location did not return focus");
-                VeinTestPass(browser);
+                checkExit(browser, !fixture);
             }];
     }];
 }

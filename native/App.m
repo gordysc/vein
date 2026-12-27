@@ -32,6 +32,26 @@ static NSMenu *addMenu(NSString *title) {
 
     self.browser = [VeinBrowser new];
     [self.browser showWindow:nil];
+    [NSApp activate];
+}
+
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
+    // Quit bypasses NSWindowDelegate's windowShouldClose:. Honor synchronous
+    // vetoes first, then let one feature handle any app-wide confirmation.
+    id<VeinFeature> confirmation = nil;
+    for (NSWindow *window in sender.windows) {
+        if (![window.windowController isKindOfClass:VeinBrowser.class]) continue;
+        VeinBrowser *browser = (VeinBrowser *)window.windowController;
+        if (!browser.webView) continue; // Already torn down after Close Window.
+        for (id<VeinFeature> feature in browser.features) {
+            if ([feature respondsToSelector:@selector(applicationShouldTerminate)]) {
+                if (!confirmation) confirmation = feature;
+            } else if ([feature respondsToSelector:@selector(windowShouldClose)] && ![feature windowShouldClose]) {
+                return NSTerminateCancel;
+            }
+        }
+    }
+    return confirmation ? [confirmation applicationShouldTerminate] : NSTerminateNow;
 }
 
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender {

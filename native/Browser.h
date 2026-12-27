@@ -7,13 +7,15 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface VeinBrowser : NSWindowController
 @property(nonatomic, readonly) NSArray<id<VeinFeature>> *features;
-@property(nonatomic, readonly) WKWebView *webView;
+// Nil before the first view is shown and during teardown.
+@property(nonatomic, readonly, nullable) WKWebView *webView;
 @property(nonatomic, readonly) NSTextField *addressField;
 @property(nonatomic, readonly) NSStackView *leadingControls;
 @property(nonatomic, readonly) NSStackView *trailingControls;
 @property(nonatomic, readonly) NSStackView *topRows;
 @property(nonatomic, readonly) NSStackView *bottomRows;
 
++ (void)registerFeature:(Class<VeinFeature>)feature;
 - (void)focusAddress;
 - (nullable id)featureOfClass:(Class)featureClass;
 - (WKWebView *)newWebView;
@@ -38,13 +40,15 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)openInitialPage;
 - (BOOL)submitAddress:(NSString *)address;
 - (BOOL)windowShouldClose;
+// One owner across all windows. Handles Quit instead of windowShouldClose.
+// If returning NSTerminateLater, reply to NSApp once for the entire app.
+- (NSApplicationTerminateReply)applicationShouldTerminate;
 - (void)windowWillClose;
 @end
 
 // Use inside @implementation. Registration order is unspecified.
-void VeinRegisterFeature(Class<VeinFeature> feature);
 #define VEIN_FEATURE(ClassName) \
-    + (void)load { VeinRegisterFeature([ClassName class]); }
+    + (void)load { [VeinBrowser registerFeature:[ClassName class]]; }
 
 uint8_t vein_run(void);
 
