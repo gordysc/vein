@@ -46,7 +46,7 @@ static NSView *Find(NSView *view, NSString *label, BOOL button) {
 static void Choose(NSWindow *window, NSString *label) {
     WAIT(Find(window.attachedSheet.contentView, label, YES));
     [(NSButton *)Find(window.attachedSheet.contentView, label, YES) performClick:nil];
-    WAIT(!window.attachedSheet);
+    WAIT(!Find(window.attachedSheet.contentView, label, YES));
 }
 
 static id Evaluate(WKWebView *view, NSString *script) {

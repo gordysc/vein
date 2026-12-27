@@ -97,11 +97,10 @@ VEIN_FEATURE(VeinContexts)
     NSURL *url = action.request.URL;
     BOOL blank = !url.absoluteString.length || [url.absoluteString isEqual:@"about:blank"];
     BOOL web = [VeinTrust isWebURL:url];
-    if (!blank && !web) {
-        [self requestExternalURL:url fromFrame:action.sourceFrame inWebView:view];
+    if (!vein_context_allow_popup(view == _browser.webView, self.busy, web, blank)) {
+        if (!blank && !web) [self requestExternalURL:url fromFrame:action.sourceFrame inWebView:view];
         return nil;
     }
-    if (!vein_context_allow_popup(view == _browser.webView, self.busy, web, blank)) return nil;
 
     // Return an unloaded view. WebKit owns the opener relationship, POST
     // body, noopener behavior and the child view's data store.
@@ -186,7 +185,9 @@ VEIN_FEATURE(VeinContexts)
     [self present:alert forView:view completion:^(NSModalResponse response) {
         completion(response == NSAlertFirstButtonReturn);
         if (response == NSAlertFirstButtonReturn + (canCancel ? 2 : 1)) {
-            [self.tabs closeWebView:view];
+            // AppKit still has the alert attached during its completion.
+            // Let it detach before presenting the unsaved-form sheet.
+            dispatch_async(dispatch_get_main_queue(), ^{ [self.tabs closeWebView:view]; });
         }
     }];
 }
@@ -247,19 +248,20 @@ VEIN_FEATURE(VeinContexts)
     }];
 }
 
-- (void)webView:(WKWebView *)view confirmNavigation:(WKNavigationAction *)action
-     completion:(void (^)(BOOL))completion {
-    if (![_edited containsObject:view] || !view.URL || !action.request.URL) {
-        completion(YES);
-        return;
-    }
+static BOOL isFragmentLink(WKWebView *view, WKNavigationAction *action) {
+    if (!view.URL || !action.request.URL.fragment || action.navigationType == WKNavigationTypeReload) return NO;
     NSURLComponents *source = [NSURLComponents componentsWithURL:view.URL resolvingAgainstBaseURL:YES];
     NSURLComponents *target = [NSURLComponents componentsWithURL:action.request.URL resolvingAgainstBaseURL:YES];
-    BOOL anchor = target.fragment != nil && action.navigationType != WKNavigationTypeReload;
     source.fragment = nil;
     target.fragment = nil;
-    if (!vein_context_confirm_leave(YES,
-          action.navigationType == WKNavigationTypeFormSubmitted, anchor && [source.URL isEqual:target.URL])) {
+    return [source.URL isEqual:target.URL];
+}
+
+- (void)webView:(WKWebView *)view confirmNavigation:(WKNavigationAction *)action
+     completion:(void (^)(BOOL))completion {
+    BOOL edited = [_edited containsObject:view];
+    BOOL submitting = action.navigationType == WKNavigationTypeFormSubmitted;
+    if (!vein_context_confirm_leave(edited, submitting, edited && isFragmentLink(view, action))) {
         completion(YES);
     } else if (view != _browser.webView) {
         completion(NO);
@@ -286,8 +288,11 @@ VEIN_FEATURE(VeinContexts)
     if (_closing || !_edited.count) return YES;
     [self confirmLeaving:nil completion:^(BOOL allow) {
         if (allow) {
-            self->_closing = YES;
-            [self->_browser.window performClose:nil];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                self->_closing = YES;
+                [self->_browser.window performClose:nil];
+                self->_closing = NO;
+            });
         }
     }];
     return NO;
