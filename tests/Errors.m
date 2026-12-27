@@ -50,7 +50,8 @@ void VeinTest(VeinBrowser *browser) {
     WKWebView *view = browser.webView;
     VeinNavigation *controls = [browser featureOfClass:NSClassFromString(@"VeinNavigation")];
     NSURL *base = [NSURL URLWithString:NSProcessInfo.processInfo.environment[@"VEIN_ERRORS_URL"]];
-    Check(controls && [base.host isEqualToString:@"127.0.0.1"]);
+    NSURL *other = [NSURL URLWithString:NSProcessInfo.processInfo.environment[@"VEIN_ERRORS_OTHER"]];
+    Check(controls && [base.host isEqual:@"127.0.0.1"] && [other.host isEqual:@"127.0.0.1"]);
     NSURL *target = [NSURL URLWithString:@"recover?q=%3Cscript%3E&b=2" relativeToURL:base].absoluteURL;
     __block WKNavigation *first;
     __block WKBackForwardListItem *original;
@@ -181,7 +182,9 @@ void VeinTest(VeinBrowser *browser) {
             if (![view.title isEqual:[NSString stringWithFormat:@"/h%d", page]]) return;
             if (page == 2) h2 = view.backForwardList.currentItem;
             if (page < 8) {
-                Submit(browser, [base URLByAppendingPathComponent:[NSString stringWithFormat:@"h%d", ++page]]);
+                page++;
+                NSURL *origin = page == 8 ? other : base;
+                Submit(browser, [origin URLByAppendingPathComponent:[NSString stringWithFormat:@"h%d", page]]);
                 return;
             }
             h8 = view.backForwardList.currentItem;
@@ -190,25 +193,65 @@ void VeinTest(VeinBrowser *browser) {
             break;
         case 16:
             if (!Panel(view)) return;
-            Click(view, @"Back");
+            // A second failure must not turn the failed history entry into
+            // the displayed page. Both origins are offline during Back.
+            Submit(browser, drop);
             break;
         case 17:
-            if (Panel(view)) return;
-            Check([view.title isEqual:@"/h8"] && view.backForwardList.currentItem == h8);
-            [view goToBackForwardListItem:h2];
+            if (!Find(Panel(view), drop.absoluteString)) return;
+            Click(view, @"Back");
             break;
         case 18:
+            if (Panel(view)) return;
+            Check([view.title isEqual:@"/h8"] && view.backForwardList.currentItem == h8);
+            Check([browser.addressField.stringValue isEqual:h8.URL.absoluteString]);
+            [view evaluateJavaScript:@"document.forms[0].submit()" completionHandler:nil];
+            break;
+        case 19:
+            if (![view.title isEqual:@"Submitted"]) return;
+            [view goToBackForwardListItem:h2];
+            break;
+        case 20:
             if (!Panel(view)) return;
+            Click(view, @"Back");
+            break;
+        case 21:
+        case 23: {
+            NSWindow *sheet = browser.window.attachedSheet;
+            if (!sheet) return;
+            NSButton *cancel = (NSButton *)Find(sheet.contentView, @"Cancel");
+            Check(cancel.enabled && Find(sheet.contentView, @"Resubmit"));
+            [cancel performClick:nil];
+            break;
+        }
+        case 22:
+            if (browser.window.attachedSheet) return;
+            [view.navigationDelegate webViewWebContentProcessDidTerminate:view];
+            Check(Find(Panel(view), view.URL.absoluteString));
+            Click(view, @"Retry");
+            break;
+        case 24:
+            if (browser.window.attachedSheet) return;
+            Submit(browser, drop);
+            break;
+        case 25:
+            if (!Find(Panel(view), drop.absoluteString)) return;
+            Check(!Find(Panel(view), @"Back"));
+            [view goToBackForwardListItem:h2];
+            break;
+        case 26:
+            if (!Panel(view)) return;
+            if (!Find(Panel(view), h2.URL.absoluteString)) return;
             Check([files removeItemAtPath:offline error:nil]);
             Click(view, @"Retry");
             break;
-        case 19:
+        case 27:
             if (![view.title isEqual:@"/h2"]) return;
-            Check(view.backForwardList.currentItem == h2 && view.backForwardList.forwardList.lastObject == h8);
+            Check(view.backForwardList.currentItem == h2 && [view.backForwardList.forwardList containsObject:h8]);
             Check([browser.addressField.stringValue isEqual:view.URL.absoluteString]);
             Submit(browser, [base URLByAppendingPathComponent:@"silence.wav"]);
             break;
-        case 20:
+        case 28:
             if (![view.URL.path isEqual:@"/silence.wav"]) return;
             [timer invalidate];
             [view evaluateJavaScript:@"!!document.querySelector('audio,video')" completionHandler:^(id player, NSError *error) {

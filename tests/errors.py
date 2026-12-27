@@ -13,8 +13,13 @@ from fixtures.serve import serve
 
 class Handler(BaseHTTPRequestHandler):
     visits = 0
+    submissions = 0
 
     def do_POST(self):
+        if self.path == "/success":
+            Handler.submissions += 1
+            self.respond(200, "text/html", b"<!doctype html><title>Submitted</title>")
+            return
         self.close_connection = True
 
     def do_GET(self):
@@ -22,7 +27,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/stall":
             done.wait(30)
             return
-        if path == "/drop" or (path == "/h2" and offline.exists()):
+        if path == "/drop" or (path in ("/h2", "/h8") and offline.exists()):
             self.close_connection = True
             return
         if path == "/silence.wav":
@@ -43,6 +48,8 @@ class Handler(BaseHTTPRequestHandler):
         body = f"<!doctype html><body>{title}<script>document.title = document.body.innerText</script>".encode()
         if path.startswith("/h"):
             body = f"<!doctype html><title>{path}</title>".encode()
+        if path == "/h8":
+            body += b'<form method="post" action="/success"><input name="a" value="1"></form>'
         if path == "/form":
             body = b'<!doctype html><title>Form</title><form method="post" action="/submit"><input name="a" value="1"></form>'
         self.respond(status, "text/html; charset=utf-8", body)
@@ -57,10 +64,13 @@ class Handler(BaseHTTPRequestHandler):
 
 
 done = threading.Event()
-with tempfile.TemporaryDirectory() as work, serve(Handler) as url:
+with tempfile.TemporaryDirectory() as work, serve(Handler) as url, serve(Handler) as other:
     offline = Path(work) / "offline"
     try:
-        env = dict(os.environ, VEIN_ERRORS_URL=url, VEIN_ERRORS_OFFLINE=str(offline))
-        sys.exit(subprocess.call(sys.argv[1:], env=env))
+        env = dict(os.environ, VEIN_ERRORS_URL=url, VEIN_ERRORS_OTHER=other, VEIN_ERRORS_OFFLINE=str(offline))
+        result = subprocess.call(sys.argv[1:], env=env)
+        if not result and Handler.submissions != 1:
+            sys.exit(f"Expected exactly one successful form submission, got {Handler.submissions}")
+        sys.exit(result)
     finally:
         done.set()

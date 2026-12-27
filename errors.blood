@@ -35,6 +35,20 @@ priv fn retry_action(get: bool, provisional: bool, history: bool) -> u8 {
     3                                // Open the attempted destination
 }
 
+// Back may dismiss a provisional failure only while the old page is
+// alive. For a failed form with no live document, Back goes to Start.
+@export("vein_offer_back")
+priv fn offer_back(get: bool, provisional: bool, live: bool) -> bool {
+    !get || (provisional && live)
+}
+
+test "a second failure after a crash cannot offer a dead page" {
+    assert offer_back(true, true, true)
+    assert !offer_back(true, true, false)
+    assert !offer_back(true, false, true)
+    assert offer_back(false, true, false)
+}
+
 test "offline, DNS, timeout and connection failures give different advice" {
     assert failure_text(-1009, false, false).to_str()? == "You’re offline"
     assert failure_text(-1003, false, false).to_str()? == "Server not found"

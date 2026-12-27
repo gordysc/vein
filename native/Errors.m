@@ -4,7 +4,19 @@
 extern const char *vein_failure_text(int64_t urlError, bool renderer, bool detail);
 typedef NS_ENUM(uint8_t, RetryAction) { BackOnly, ReloadPage, RevisitItem, OpenDestination };
 extern RetryAction vein_retry_action(bool get, bool provisional, bool history);
+extern bool vein_offer_back(bool get, bool provisional, bool live);
 static void *FailureURLContext = &FailureURLContext;
+
+// A failed history traversal can leave the list cursor on a different
+// item from the document still displayed by WebKit.
+@interface VeinRecoveryDocument : NSObject
+@property(nonatomic) WKBackForwardListItem *item;
+@property(nonatomic) BOOL nonGET;
+@property(nonatomic) BOOL live;
+@property(nonatomic) WKNavigation *restoring;
+@end
+@implementation VeinRecoveryDocument
+@end
 
 // One record per pending or failed top-level load. Never insert a local
 // document into WebKit's history or give page scripts access to these controls.
@@ -15,10 +27,11 @@ static void *FailureURLContext = &FailureURLContext;
 @property(nonatomic) NSString *advice;
 @property(nonatomic) BOOL nonGET;
 @property(nonatomic) BOOL history;
-@property(nonatomic) WKBackForwardListItem *previous;
+@property(nonatomic) VeinRecoveryDocument *previous;
 @property(nonatomic) WKBackForwardListItem *selected;
 @property(nonatomic) NSURL *selectedURL;
 @property(nonatomic) RetryAction retry;
+@property(nonatomic) BOOL offerBack;
 @end
 @implementation VeinLoad
 @end
@@ -27,7 +40,7 @@ static void *FailureURLContext = &FailureURLContext;
 @property(nonatomic, weak) VeinBrowser *browser;
 @property(nonatomic) NSMapTable<WKWebView *, VeinLoad *> *loads;
 @property(nonatomic) NSMapTable<WKWebView *, VeinLoad *> *pending;
-@property(nonatomic) NSMapTable<WKWebView *, WKBackForwardListItem *> *documents;
+@property(nonatomic) NSMapTable<WKWebView *, VeinRecoveryDocument *> *documents;
 @property(nonatomic) NSView *panel;
 @end
 
@@ -51,10 +64,9 @@ VEIN_FEATURE(VeinErrors)
 
 - (void)webView:(WKWebView *)view willAllowNavigationAction:(WKNavigationAction *)action {
     VeinLoad *next = [VeinLoad new];
-    next.nonGET = ![action.request.HTTPMethod isEqual:@"GET"];
+    next.nonGET = ![action.request.HTTPMethod isEqual:@"GET"] ||
+                  action.navigationType == WKNavigationTypeFormResubmitted;
     next.history = action.navigationType == WKNavigationTypeBackForward;
-    // Back/Forward can move the list cursor before even asking for policy.
-    next.previous = next.history ? [self.documents objectForKey:view] : view.backForwardList.currentItem;
     next.destination = action.request.URL;
     [self.pending setObject:next forKey:view];
 }
@@ -64,6 +76,7 @@ VEIN_FEATURE(VeinErrors)
     VeinLoad *load = [self.pending objectForKey:view] ?: [VeinLoad new];
     [self.pending removeObjectForKey:view];
     load.navigation = navigation;
+    load.previous = [self.documents objectForKey:view];
     load.destination = load.destination ?: view.URL;
     [self.loads setObject:load forKey:view];
 }
@@ -74,7 +87,12 @@ VEIN_FEATURE(VeinErrors)
 }
 
 - (void)webView:(WKWebView *)view didCommitNavigation:(WKNavigation *)navigation {
-    if (view.backForwardList.currentItem) [self.documents setObject:view.backForwardList.currentItem forKey:view];
+    VeinLoad *load = [self.loads objectForKey:view];
+    VeinRecoveryDocument *document = [VeinRecoveryDocument new];
+    document.item = view.backForwardList.currentItem;
+    document.nonGET = !load || load.navigation != navigation || load.nonGET;
+    document.live = YES;
+    [self.documents setObject:document forKey:view];
 }
 
 - (void)webView:(WKWebView *)view didFinishNavigation:(WKNavigation *)navigation {
@@ -107,13 +125,24 @@ VEIN_FEATURE(VeinErrors)
         [self webViewWebContentProcessDidTerminate:view];
         return;
     }
+    // Back already restored the cursor. If the network is still down, the
+    // retained page is usable without a second trip through the error panel.
+    if (provisional && navigation && load.previous.restoring == navigation && load.previous.live &&
+        load.previous.item == view.backForwardList.currentItem) {
+        load.previous.restoring = nil;
+        [self clear:view];
+        return;
+    }
     NSInteger code = [error.domain isEqualToString:NSURLErrorDomain] ? error.code : 0;
     NSURL *url = error.userInfo[NSURLErrorFailingURLErrorKey] ?: load.destination ?: view.URL;
     [self showFailure:view destination:url code:code renderer:NO provisional:provisional];
 }
 
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)view {
-    NSURL *url = view.backForwardList.currentItem.URL ?: view.URL;
+    VeinRecoveryDocument *document = [self.documents objectForKey:view];
+    document.live = NO;
+    [self.pending removeObjectForKey:view];
+    NSURL *url = document.item.URL ?: view.URL ?: view.backForwardList.currentItem.URL;
     [self showFailure:view destination:url code:0 renderer:YES provisional:NO];
 }
 
@@ -135,8 +164,9 @@ VEIN_FEATURE(VeinErrors)
     load.advice = @(vein_failure_text(code, renderer, true));
     load.selected = view.backForwardList.currentItem;
     load.selectedURL = load.selected.URL;
-    BOOL moved = load.history && load.selected && load.selected != load.previous;
+    BOOL moved = load.history && load.selected && load.selected != load.previous.item;
     load.retry = vein_retry_action(!load.nonGET, provisional, moved);
+    load.offerBack = vein_offer_back(!load.nonGET, provisional, load.previous.live);
     [self.loads setObject:load forKey:view];
     if (view == self.browser.webView) [self didShowWebView:view];
 }
@@ -151,13 +181,40 @@ VEIN_FEATURE(VeinErrors)
     // Wait for history to settle and ignore WebKit rolling back a failed URL.
     WKWebView *view = object;
     VeinLoad *load = [self.loads objectForKey:view];
+    VeinRecoveryDocument *document = [self.documents objectForKey:view];
     dispatch_async(dispatch_get_main_queue(), ^{
         WKBackForwardListItem *item = view.backForwardList.currentItem;
+        if (!document.live || [self.documents objectForKey:view] != document) return;
         if ([self.loads objectForKey:view] != load || view.loading || ![item.URL isEqual:view.URL]) return;
         if (load.title && item == load.selected && [item.URL isEqual:load.selectedURL]) return;
         if (load.title) [self clear:view];
-        [self.documents setObject:item forKey:view];
+        document.item = item;
     });
+}
+
+- (void)restore:(VeinRecoveryDocument *)document inView:(WKWebView *)view
+           load:(VeinLoad *)load {
+    void (^restore)(void) = ^{
+        if (view != self.browser.webView || [self.loads objectForKey:view] != load ||
+            load.selected != view.backForwardList.currentItem) return;
+        if (document.item && document.item != load.selected) {
+            document.restoring = [view goToBackForwardListItem:document.item];
+        } else if (![view reload] && !document.nonGET) {
+            [self openDestination:load inView:view];
+        }
+    };
+    if (!document.nonGET) {
+        restore();
+        return;
+    }
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = @"Resubmit this form?";
+    alert.informativeText = @"Showing this page again may repeat an action, such as placing an order.";
+    [alert addButtonWithTitle:@"Cancel"];
+    [alert addButtonWithTitle:@"Resubmit"];
+    [alert beginSheetModalForWindow:view.window completionHandler:^(NSModalResponse response) {
+        if (response == NSAlertSecondButtonReturn) restore();
+    }];
 }
 
 - (void)retry:(NSButton *)sender {
@@ -168,7 +225,14 @@ VEIN_FEATURE(VeinErrors)
         [view goToBackForwardListItem:load.selected];
         return;
     }
-    if (load.retry == ReloadPage && [view reload]) return;
+    if (load.retry == ReloadPage) {
+        [self restore:[self.documents objectForKey:view] inView:view load:load];
+        return;
+    }
+    [self openDestination:load inView:view];
+}
+
+- (void)openDestination:(VeinLoad *)load inView:(WKWebView *)view {
     if (load.destination) {
         VeinNavigation *navigation = [self.browser featureOfClass:VeinNavigation.class];
         [navigation openURL:load.destination];
@@ -180,10 +244,10 @@ VEIN_FEATURE(VeinErrors)
 - (void)back:(NSButton *)sender {
     WKWebView *view = self.browser.webView;
     VeinLoad *load = [self.loads objectForKey:view];
-    if (load.previous && load.previous != view.backForwardList.currentItem) {
-        [view goToBackForwardListItem:load.previous];
-    } else if (load.retry == BackOnly && !load.previous) {
+    if (!load.previous.live) {
         [self.browser loadStartPage:view];
+    } else if (load.previous.item != view.backForwardList.currentItem) {
+        [self restore:load.previous inView:view load:load];
     } else {
         [self clear:view];
     }
@@ -229,10 +293,9 @@ VEIN_FEATURE(VeinErrors)
 
     NSButton *retry = [NSButton buttonWithTitle:@"Retry" target:self action:@selector(retry:)];
     NSButton *back = [NSButton buttonWithTitle:@"Back" target:self action:@selector(back:)];
-    NSStackView *actions = [NSStackView stackViewWithViews:load.retry == BackOnly ? @[back] : @[retry]];
-    if (load.retry != BackOnly && load.retry != ReloadPage && load.selected) {
-        [actions insertArrangedSubview:back atIndex:0];
-    }
+    NSStackView *actions = [NSStackView stackViewWithViews:@[]];
+    if (load.offerBack) [actions addArrangedSubview:back];
+    if (load.retry != BackOnly) [actions addArrangedSubview:retry];
     NSStackView *panel = [NSStackView stackViewWithViews:@[heading, address, advice, actions]];
     panel.orientation = NSUserInterfaceLayoutOrientationVertical;
     panel.alignment = NSLayoutAttributeCenterX;
