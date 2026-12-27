@@ -354,6 +354,96 @@ void VeinTest(VeinBrowser *browser) {
     Expect(WKPermissionDecisionDeny);
     CHECK(chmod(directory.fileSystemRepresentation, 0700) == 0);
     CHECK(host.window.presentedError && ![api decisionsWithError:NULL].count);
+
+    // Regression: stat-validated cache hit and invalidation on external mutation,
+    // corruption, unreadable mode, deletion, and resetOrigins:.
+    NSString *plistPath = [directory stringByAppendingPathComponent:@"profile.plist"];
+    CHECK([profile setObject:@{first: @{@"camera": @YES}} forKey:@"permissions.media" error:NULL]);
+    NSError *cacheError = nil;
+    NSDictionary *cached1 = [api decisionsWithError:&cacheError];
+    NSDictionary *cached2 = [api decisionsWithError:&cacheError];
+    CHECK(cached1 && !cacheError && cached1 == cached2 && [cached1[first][@"camera"] boolValue]);
+    NSData *plistBackup = [NSData dataWithContentsOfFile:plistPath];
+    CHECK(plistBackup.length > 0);
+    NSMutableDictionary *rawPlist = [[NSPropertyListSerialization propertyListWithData:plistBackup
+        options:NSPropertyListMutableContainersAndLeaves format:NULL error:nil] mutableCopy];
+    CHECK(rawPlist);
+    rawPlist[@"records"][@"permissions.media"] = @{first: @{@"camera": @NO}};
+    NSData *mutatedPlist = [NSPropertyListSerialization dataWithPropertyList:rawPlist
+        format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
+    CHECK([mutatedPlist writeToFile:plistPath atomically:NO]);
+    NSDictionary *reloaded = [api decisionsWithError:&cacheError];
+    CHECK(reloaded && !cacheError && reloaded != cached1 && ![reloaded[first][@"camera"] boolValue]);
+    Request(a, camera, YES); Expect(WKPermissionDecisionDeny);
+    CHECK([[@"corrupt" dataUsingEncoding:NSUTF8StringEncoding] writeToFile:plistPath atomically:NO]);
+    cacheError = nil;
+    CHECK(![api decisionsWithError:&cacheError] && cacheError);
+    Request(a, camera, YES); Expect(WKPermissionDecisionDeny);
+    CHECK([plistBackup writeToFile:plistPath atomically:YES]);
+    cacheError = nil;
+    cached1 = [api decisionsWithError:&cacheError];
+    CHECK(cached1 && !cacheError && [cached1[first][@"camera"] boolValue]);
+    CHECK(chmod(plistPath.fileSystemRepresentation, 0000) == 0);
+    cacheError = nil;
+    CHECK(![api decisionsWithError:&cacheError] && cacheError);
+    Request(a, camera, YES); Expect(WKPermissionDecisionDeny);
+    CHECK(chmod(plistPath.fileSystemRepresentation, 0600) == 0);
+    cacheError = nil;
+    cached1 = [api decisionsWithError:&cacheError];
+    CHECK(cached1 && !cacheError && [cached1[first][@"camera"] boolValue]);
+    CHECK(unlink(plistPath.fileSystemRepresentation) == 0);
+    cacheError = nil;
+    CHECK(![api decisionsWithError:&cacheError] && cacheError);
+    Request(a, camera, YES); Expect(WKPermissionDecisionDeny);
+    CHECK([plistBackup writeToFile:plistPath atomically:YES]);
+    cacheError = nil;
+    CHECK([api decisionsWithError:&cacheError][first][@"camera"].boolValue);
+    CHECK([api resetOrigins:[NSSet setWithObject:first] error:&cacheError]);
+    NSDictionary *afterReset1 = [api decisionsWithError:&cacheError];
+    NSDictionary *afterReset2 = [api decisionsWithError:&cacheError];
+    CHECK(afterReset1 && !cacheError && afterReset1 == afterReset2 && !afterReset1.count);
+
+    // Regression: large refreshManager: correctness (count, order, representedObjects, selection).
+    NSMutableDictionary *bulk = [NSMutableDictionary dictionaryWithCapacity:1000];
+    for (NSInteger i = 0; i < 1000; i++) {
+        NSString *origin = [NSString stringWithFormat:@"https://bulk-%04ld.test", (long)i];
+        bulk[origin] = @{@"camera": (i % 2 == 0) ? @YES : @NO, @"microphone": (i % 2 == 1) ? @YES : @NO};
+    }
+    CHECK([profile setObject:bulk forKey:@"permissions.media" error:NULL]);
+    [permissions showPermissions:nil];
+    NSWindow *bulkSheet = host.window.attachedSheet;
+    NSPopUpButton *bulkList = ControlIn(bulkSheet.contentView, NSPopUpButton.class, nil);
+    NSButton *bulkForget = ControlIn(bulkSheet.contentView, NSButton.class, @"Forget Selected");
+    CHECK(bulkList && bulkForget && bulkList.numberOfItems == 2000 && bulkList.enabled && bulkForget.enabled);
+    for (NSInteger i = 0; i < 1000; i++) {
+        NSString *origin = [NSString stringWithFormat:@"https://bulk-%04ld.test", (long)i];
+        NSMenuItem *cam = [bulkList itemAtIndex:i * 2];
+        NSMenuItem *micItem = [bulkList itemAtIndex:i * 2 + 1];
+        NSString *camTitle = [NSString stringWithFormat:@"%@ camera — %@", (i % 2 == 0) ? @"Allow" : @"Deny", origin];
+        NSString *micTitle = [NSString stringWithFormat:@"%@ microphone — %@", (i % 2 == 1) ? @"Allow" : @"Deny", origin];
+        NSArray *camPair = @[origin, @"camera"];
+        NSArray *micPair = @[origin, @"microphone"];
+        CHECK([cam.title isEqual:camTitle] && [cam.representedObject isEqual:camPair]);
+        CHECK([micItem.title isEqual:micTitle] && [micItem.representedObject isEqual:micPair]);
+    }
+    NSArray *firstPair = @[@"https://bulk-0000.test", @"camera"];
+    NSArray *midPair = @[@"https://bulk-0500.test", @"camera"];
+    CHECK([bulkList.selectedItem.representedObject isEqual:firstPair]);
+    [bulkList selectItemAtIndex:1000];
+    CHECK([bulkList sendAction:bulkList.action to:bulkList.target] && bulkForget.enabled);
+    CHECK([api resetOrigins:[NSSet setWithObject:@"https://bulk-0999.test"] error:NULL]);
+    CHECK(bulkList.numberOfItems == 1998 && bulkForget.enabled);
+    CHECK([bulkList.selectedItem.representedObject isEqual:midPair]);
+    CHECK([api resetOrigins:[NSSet setWithObject:@"https://bulk-0500.test"] error:NULL]);
+    CHECK(bulkList.numberOfItems == 1996 && !bulkList.selectedItem && !bulkForget.enabled);
+    [host.window endSheet:bulkSheet returnCode:NSModalResponseCancel];
+    end = [NSDate dateWithTimeIntervalSinceNow:3];
+    while (host.window.attachedSheet) {
+        CHECK(end.timeIntervalSinceNow > 0);
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    }
+    CHECK([api resetOrigins:nil error:NULL] && ![api decisionsWithError:NULL].count);
+
     CHECK(Request(a, mic, YES));
     [permissions webViewWebContentProcessDidTerminate:(id)a];
     Expect(WKPermissionDecisionDeny);
