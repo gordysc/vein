@@ -22,9 +22,14 @@ class Transfers(BaseHTTPRequestHandler):
             # The URL was a web page when it was first recorded in History.
             self.path = "/duplicate" if getattr(self.server, "visited", False) else "/"
             self.server.visited = True
-        if self.path not in ("/", "/retry", "/slow", "/finish", "/duplicate", "/new"):
+        if self.path not in ("/", "/retry", "/slow", "/finish", "/fail", "/duplicate", "/new"):
             self.send_error(404)
             return
+        retry = self.path == "/fail" and (folder / "release").exists()
+        if retry:
+            while not (folder / "headers").exists():
+                if finished.wait(0.02):
+                    return
         page = self.path == "/"
         body = PAGE if page else DATA
         self.send_response(200)
@@ -39,13 +44,14 @@ class Transfers(BaseHTTPRequestHandler):
         if self.path == "/retry" and not interrupted.is_set():
             interrupted.set()
             self.wfile.write(body[:65536])
-        elif self.path == "/finish":
+        elif self.path in ("/finish", "/fail") and not retry:
             self.wfile.write(body[:65536])
             while not finished.wait(0.02):
                 if (folder / "release").exists():
-                    self.wfile.write(body[65536:])
+                    if self.path == "/finish":
+                        self.wfile.write(body[65536:])
                     break
-        elif self.path == "/slow":
+        elif self.path == "/slow" or retry:
             self.wfile.write(body[:65536])
             finished.wait(30)
         else:
@@ -61,7 +67,7 @@ with tempfile.TemporaryDirectory() as tmp, serve(Transfers) as url, serve(Transf
         result = subprocess.call(sys.argv[1:], env=env)
         if result:
             sys.exit(result)
-        partials = ("quit.bin", "private.bin", "close.bin")
+        partials = ("quit.bin", "private.bin", "close.bin", "fail.bin")
         if any(folder.rglob(".vein-*")) or any((folder / name).exists() for name in partials):
             sys.exit("Quit left a partial download")
         if (folder / "release").exists() and (folder / "finish.bin").read_bytes() != DATA:

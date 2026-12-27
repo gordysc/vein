@@ -24,7 +24,8 @@ static BOOL Running(id item) {
 static id Download(VeinBrowser *browser, NSString *name) {
     destination = [folder URLByAppendingPathComponent:name];
     NSURL *site = browser.privateBrowsing ? privateSite : regularSite;
-    NSString *path = [name isEqual:@"finish.bin"] ? @"finish" : @"slow";
+    NSString *path = [name isEqual:@"finish.bin"] || [name isEqual:@"fail.bin"]
+        ? name.stringByDeletingPathExtension : @"slow";
     NSURLRequest *request = [NSURLRequest requestWithURL:[site URLByAppendingPathComponent:path]];
     VeinTabs *tabs = [browser featureOfClass:NSClassFromString(@"VeinTabs")];
     NSUInteger count = Items(browser).count;
@@ -103,6 +104,71 @@ static void Quit(VeinBrowser *browser, id regular, id private, BOOL discardEdits
     Check(!stop && (!regular || Running(regular)) && Running(private));
 }
 
+static void Activate(VeinBrowser *browser) {
+    [browser.window makeKeyAndOrderFront:nil];
+    if (!browser.window.mainWindow) {
+        [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidBecomeMainNotification object:browser.window];
+    }
+}
+
+static void CheckRetry(VeinBrowser *browser, id failed) {
+    NSWindow *window = browser.window;
+    destination = [folder URLByAppendingPathComponent:@"fail.bin"];
+    [[failed valueForKey:@"button"] performClick:nil];
+    [window performClose:nil];
+    Await(Button(window.attachedSheet.contentView, @"Keep Downloading"));
+    // Deliver the retry's response while the save panel would be blocked.
+    Check([NSData.data writeToURL:[folder URLByAppendingPathComponent:@"headers"] atomically:YES]);
+    Await([failed valueForKey:@"deferredDestination"]);
+    Check(![failed valueForKey:@"destination"]);
+    Choose(window, @"Keep Downloading");
+    Await(Running(failed));
+    [window performClose:nil];
+    Choose(window, @"Cancel Downloads and Close");
+    Await(!window.visible);
+    Check([[failed valueForKeyPath:@"title.stringValue"] containsString:@"Cancelled"]);
+}
+
+// Drive the delegate without the modal loop to inject late activity in
+// another window. Intercept only AppKit's final reply for these vetoes.
+static id CheckLateChanges(VeinBrowser *browser, VeinBrowser *privateWindow) {
+    Method method = class_getInstanceMethod(NSApplication.class, @selector(replyToApplicationShouldTerminate:));
+    __block int replies = 0;
+    IMP original = method_setImplementation(method, imp_implementationWithBlock(^(id app, BOOL allow) {
+        Check(!allow);
+        replies++;
+    }));
+    Activate(privateWindow);
+    Check([NSApp.delegate applicationShouldTerminate:NSApp] == NSTerminateLater);
+    Await(Button(privateWindow.window.attachedSheet.contentView, @"Cancel Downloads and Quit"));
+    Activate(browser);
+    id regular = Download(browser, @"quit.bin");
+    Choose(privateWindow.window, @"Cancel Downloads and Quit");
+    Await(Button(browser.window.attachedSheet.contentView, @"Keep Downloading") ||
+          Button(privateWindow.window.attachedSheet.contentView, @"Keep Downloading"));
+    Choose(browser.window.attachedSheet ? browser.window : privateWindow.window, @"Keep Downloading");
+    Await(replies == 1 && Running(regular));
+
+    WKWebView *editor = browser.webView;
+    [editor loadRequest:[NSURLRequest requestWithURL:regularSite]];
+    Await(!editor.loading && [editor.title isEqual:@"Files"]);
+    Activate(privateWindow);
+    Check([NSApp.delegate applicationShouldTerminate:NSApp] == NSTerminateLater);
+    Await(Button(privateWindow.window.attachedSheet.contentView, @"Cancel Downloads and Quit"));
+    Activate(browser);
+    [browser.window makeFirstResponder:editor];
+    Script(editor, @"document.body.innerHTML='<input id=draft>'; draft.focus()");
+    [browser.window sendEvent:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
+        timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:browser.window.windowNumber context:nil
+        characters:@"x" charactersIgnoringModifiers:@"x" isARepeat:NO keyCode:7]];
+    Await([Script(editor, @"draft.value") isEqual:@"x"]);
+    Choose(privateWindow.window, @"Cancel Downloads and Quit");
+    Await(replies == 2);
+    Check(Running(regular) && [Script(editor, @"draft.value") isEqual:@"x"]);
+    method_setImplementation(method, original);
+    return regular;
+}
+
 void VeinTest(VeinBrowser *browser) {
     NSDictionary *env = NSProcessInfo.processInfo.environment;
     regularSite = [NSURL URLWithString:env[@"VEIN_TRANSFER_URL"]];
@@ -135,6 +201,8 @@ void VeinTest(VeinBrowser *browser) {
     VeinBrowser *privateWindow = [NSClassFromString(@"VeinPrivate") openWindow];
     id private = Download(privateWindow, @"private.bin");
     Check([[private valueForKeyPath:@"detail.stringValue"] containsString:privateSite.port.stringValue]);
+    VeinBrowser *retryWindow = [NSClassFromString(@"VeinPrivate") openWindow];
+    id failing = Download(retryWindow, @"fail.bin");
     [window makeKeyAndOrderFront:nil];
     id finishing = Download(other, @"finish.bin");
     Check(Items(other).count == 2 && Items(privateWindow).count == 1);
@@ -144,28 +212,21 @@ void VeinTest(VeinBrowser *browser) {
     CheckPrivacy(window.attachedSheet.contentView);
     Check([NSData.data writeToURL:[folder URLByAppendingPathComponent:@"release"] atomically:YES]);
     Await([[finishing valueForKeyPath:@"title.stringValue"] containsString:@"Completed"]);
+    Await([[failing valueForKeyPath:@"title.stringValue"] containsString:@"Failed"]);
     Check(Running(slow) && Running(private));
     NSURL *stage = [slow valueForKey:@"stagingDirectory"];
     [Button(window.attachedSheet.contentView, @"Cancel Downloads and Close") performClick:nil];
     Await(!window.visible);
     Check(![NSFileManager.defaultManager fileExistsAtPath:stage.path] && Running(private));
 
-    [browser.window makeKeyAndOrderFront:nil];
-    if (!browser.window.mainWindow) {
-        [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidBecomeMainNotification object:browser.window];
-    }
+    Activate(retryWindow);
+    CheckRetry(retryWindow, failing);
+    Activate(browser);
     // Even a private-only transfer needs protection when quitting from a regular window.
     Quit(browser, nil, private, NO, NO);
-    id regular = Download(browser, @"quit.bin");
+    id regular = CheckLateChanges(browser, privateWindow);
+    Activate(browser);
     WKWebView *editor = browser.webView;
-    [editor loadRequest:[NSURLRequest requestWithURL:regularSite]];
-    Await(!editor.loading && [editor.title isEqual:@"Files"]);
-    [browser.window makeFirstResponder:editor];
-    Script(editor, @"document.body.innerHTML='<input id=draft>'; draft.focus()");
-    [browser.window sendEvent:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
-        timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:browser.window.windowNumber context:nil
-        characters:@"x" charactersIgnoringModifiers:@"x" isARepeat:NO keyCode:7]];
-    Await([Script(editor, @"draft.value") isEqual:@"x"]);
     [browser.window performClose:nil];
     Choose(browser.window, @"Cancel");
     Check(!browser.window.attachedSheet && Running(regular));

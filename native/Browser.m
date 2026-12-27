@@ -233,13 +233,23 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
     [view stopLoading];
 }
 
-- (BOOL)windowShouldClose:(NSWindow *)sender {
+- (BOOL)allowsClose {
     for (id<VeinFeature> feature in _features) {
-        if ([feature respondsToSelector:@selector(windowShouldClose)] && ![feature windowShouldClose]) return NO;
+        if (![feature respondsToSelector:@selector(confirmQuit:)] &&
+            [feature respondsToSelector:@selector(windowShouldClose)] && ![feature windowShouldClose]) return NO;
+    }
+    return YES;
+}
+
+- (BOOL)windowShouldClose:(NSWindow *)sender {
+    if (!self.allowsClose) return NO;
+    for (id<VeinFeature> feature in _features) {
+        if ([feature respondsToSelector:@selector(confirmQuit:)] &&
+            [feature respondsToSelector:@selector(windowShouldClose)] && ![feature windowShouldClose]) return NO;
     }
     return [VeinTransfers confirmClosing:@[self] quitting:NO reply:^(BOOL allow) {
         // performClose: would ask about the same edits a second time.
-        if (allow) [sender close];
+        if (allow && self.allowsClose) [sender close];
     }] == NSTerminateNow;
 }
 

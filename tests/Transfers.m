@@ -230,6 +230,12 @@ void VeinTest(VeinBrowser *browser) {
     [[items.lastObject valueForKey:@"saveAs"] performClick:nil];
     Check([[items.lastObject valueForKeyPath:@"title.stringValue"] containsString:@"Not saved"]);
     Check(!Clean() && ![[items.lastObject valueForKey:@"saveAs"] isHidden]);
+    // The download finished on the network, but Save As still owns its bytes.
+    Check(![browser.window.delegate windowShouldClose:browser.window]);
+    Await(browser.window.attachedSheet != nil);
+    [browser.window endSheet:browser.window.attachedSheet returnCode:NSAlertFirstButtonReturn];
+    Await(!browser.window.attachedSheet);
+    Check(!Clean() && ![[items.lastObject valueForKey:@"saveAs"] isHidden]);
     [[items.lastObject valueForKey:@"saveAs"] performClick:nil];
     Await([[items.lastObject valueForKeyPath:@"title.stringValue"] containsString:@"Completed"]);
     Check(attempts == 4 && saves == 9);

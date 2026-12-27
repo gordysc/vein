@@ -2,6 +2,7 @@
 #import "Editing.h"
 #import "Navigation.h"
 #import "Tabs.h"
+#import "Transfers.h"
 #import "Trust.h"
 
 extern bool vein_context_allow_popup(bool active, bool busy, bool web, bool blank);
@@ -61,6 +62,7 @@ static NSString *webOrigin(WKFrameInfo *frame) {
 }
 
 typedef void (^LeaveCompletion)(BOOL);
+static NSUInteger editGeneration;
 
 @interface VeinPageContext : NSObject
 @property(nonatomic) BOOL popup;
@@ -92,6 +94,10 @@ typedef void (^LeaveCompletion)(BOOL);
 }
 
 VEIN_FEATURE(VeinContexts)
+
++ (NSUInteger)editGeneration {
+    return editGeneration;
+}
 
 - (instancetype)initWithBrowser:(VeinBrowser *)browser {
     if ((self = [super init])) {
@@ -149,6 +155,7 @@ VEIN_FEATURE(VeinContexts)
     }
     if (!message.frameInfo.mainFrame) return;
     if ([message.body isEqual:@"edited"]) {
+        editGeneration++;
         page.edited = YES;
         page.approved = NO;
     }
@@ -334,8 +341,13 @@ VEIN_FEATURE(VeinContexts)
         close.keyEquivalent = @"w";
         close.keyEquivalentModifierMask = NSEventModifierFlagCommand;
     }
+    // A download may receive its headers during a Close Window or Quit
+    // decision. Keep the save picker behind that decision.
+    VeinTransfers *transfers = !view && !self.busy ? [_browser featureOfClass:VeinTransfers.class] : nil;
+    transfers.confirmingClose = YES;
     [self present:alert forView:view completion:^(NSModalResponse response) {
         completion(response == NSAlertSecondButtonReturn);
+        transfers.confirmingClose = NO;
         if (view && response == NSAlertThirdButtonReturn) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 [self.tabs closeWebViewWithoutConfirmation:view];

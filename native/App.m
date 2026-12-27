@@ -1,4 +1,5 @@
 #import "Browser.h"
+#import "Contexts.h"
 #import "Links.h"
 #import "Profile.h"
 #import "Session.h"
@@ -57,8 +58,15 @@ static NSMenu *addMenu(NSString *title) {
     [NSApp replyToApplicationShouldTerminate:allow];
 }
 
-- (NSApplicationTerminateReply)checkDownloads {
+- (NSApplicationTerminateReply)checkDownloads:(NSUInteger)generation {
+    if (generation != VeinContexts.editGeneration) return NSTerminateCancel;
     return [VeinTransfers confirmClosing:VeinBrowser.openBrowsers quitting:YES reply:^(BOOL allow) {
+        // The sheet belongs to one window. Other windows can acquire edits
+        // or start operations that must finish before the app can quit.
+        if (generation != VeinContexts.editGeneration) allow = NO;
+        for (VeinBrowser *browser in VeinBrowser.openBrowsers) {
+            if (!browser.allowsClose) allow = NO;
+        }
         [self replyToQuit:allow];
     }];
 }
@@ -68,24 +76,24 @@ static NSMenu *addMenu(NSString *title) {
     // vetoes first, then let one feature handle any app-wide confirmation.
     id<VeinFeature> confirmation = nil;
     for (VeinBrowser *browser in VeinBrowser.openBrowsers) {
+        if (!browser.allowsClose) return NSTerminateCancel;
         for (id<VeinFeature> feature in browser.features) {
             if ([feature respondsToSelector:@selector(confirmQuit:)]) {
                 if (!confirmation) confirmation = feature;
-            } else if ([feature respondsToSelector:@selector(windowShouldClose)] && ![feature windowShouldClose]) {
-                return NSTerminateCancel;
             }
         }
     }
-    if (!confirmation) return [self checkDownloads];
+    NSUInteger generation = VeinContexts.editGeneration;
+    if (!confirmation) return [self checkDownloads:generation];
     NSApplicationTerminateReply decision = [confirmation confirmQuit:^(BOOL allow) {
         // Let the edit sheet detach before presenting another sheet, even
         // inside AppKit's modal termination loop.
         [NSRunLoop.mainRunLoop performInModes:@[NSRunLoopCommonModes] block:^{
-            NSApplicationTerminateReply next = allow ? [self checkDownloads] : NSTerminateCancel;
+            NSApplicationTerminateReply next = allow ? [self checkDownloads:generation] : NSTerminateCancel;
             if (next != NSTerminateLater) [self replyToQuit:next == NSTerminateNow];
         }];
     }];
-    return decision == NSTerminateNow ? [self checkDownloads] : decision;
+    return decision == NSTerminateNow ? [self checkDownloads:generation] : decision;
 }
 
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
