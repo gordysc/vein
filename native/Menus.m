@@ -298,7 +298,8 @@ static NSMenu *fallbackMenu;
     if (item.action == @selector(newWindow:)) return YES;
     if (item.menu == self.tabMenu) {
         WKWebView *view = item.representedObject;
-        item.title = [NSString stringWithFormat:@"%ld. %@", item.tag, [self.tabs titleForWebView:view]];
+        NSString *prefix = [self.tabs isPinnedWebView:view] ? @"Pinned, " : @"";
+        item.title = [NSString stringWithFormat:@"%ld. %@%@", item.tag, prefix, [self.tabs titleForWebView:view]];
         item.state = view == self.browser.webView ? NSControlStateValueOn : NSControlStateValueOff;
     }
     NSWindow *key = NSApp.keyWindow;

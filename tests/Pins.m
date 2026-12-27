@@ -69,6 +69,9 @@ static void Seed(VeinBrowser *browser) {
     NSMenu *file = [NSApp.mainMenu itemWithTitle:@"File"].submenu;
     [file update];
     CHECK([file itemWithTitle:@"Close Pinned Tab"].enabled);
+    NSMenu *list = [NSApp.windowsMenu itemWithTitle:@"Tabs"].submenu;
+    [list update];
+    CHECK([[list itemAtIndex:1].title containsString:@"Pinned, /first"]);
     CHECK(button.superview.subviews.lastObject.hidden);
     CHECK([button.accessibilityLabel containsString:@"/first"] &&
           [button.accessibilityLabel containsString:@"127.0.0.1"]);
@@ -150,6 +153,12 @@ void VeinTest(VeinBrowser *browser) {
         CHECK([button.title containsString:@"127.0.0.1"] &&
               [button.accessibilityLabel containsString:@"127.0.0.1"] &&
               [button.accessibilityLabel containsString:@"Pinned"]);
+        CHECK([Tabs(browser) moveWebView:view toBrowser:nil]);
+        VeinBrowser *destination = (id)view.window.windowController;
+        CHECK(destination && destination != browser && [Tabs(destination) isPinnedWebView:view]);
+        CHECK([Tabs(destination).webViews isEqual:@[view]]);
+        Command(button, @"Unpin Tab");
+        CHECK(![Tabs(destination) isPinnedWebView:view] && [button.title containsString:@"127.0.0.1"]);
     } else {
         if ([phase isEqual:@"restore"] || [phase isEqual:@"discard"]) {
             NSString *title = [phase isEqual:@"restore"] ? @"Restore Tabs" : @"Start Fresh";
@@ -173,6 +182,7 @@ void VeinTest(VeinBrowser *browser) {
                 WAIT(!owner.webView.loading && [owner.webView.URL.path isEqual:path]);
                 if (views.count == 3) {
                     NSButton *button = Button(tabs, views[0]);
+                    CHECK(![[tabs titleForWebView:views[0]] containsString:@"Pinned"]);
                     CHECK([button.accessibilityLabel containsString:@"Pinned"] &&
                           [button.accessibilityLabel containsString:@"Not loaded"] &&
                           [button.accessibilityLabel containsString:@"127.0.0.1"]);

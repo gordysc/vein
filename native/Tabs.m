@@ -275,8 +275,9 @@ static void ScrollAtEdge(NSView *strip, NSPoint point, NSTimeInterval elapsed, N
 
 - (NSString *)displayTitle {
     if (_deferredURL) return [NSString stringWithFormat:@"%@ (Not loaded)", _deferredURL.host];
-    NSString *title = _view.title.length ? _view.title : (_pinned ? _siteHost : _view.URL.host);
-    return title.length ? title : @"New Tab";
+    if (_view.title.length) return _view.title;
+    NSString *host = _pinned ? _siteHost : (_view.URL.host ?: _siteHost);
+    return host.length ? host : @"New Tab";
 }
 
 - (void)refresh {
@@ -397,9 +398,7 @@ VEIN_FEATURE(VeinTabs)
 }
 
 - (NSString *)titleForWebView:(WKWebView *)view {
-    VeinTab *tab = [self tabForView:view];
-    if (!tab) return @"New Tab";
-    return tab.pinned ? [@"Pinned, " stringByAppendingString:tab.displayTitle] : tab.displayTitle;
+    return [self tabForView:view].displayTitle ?: @"New Tab";
 }
 
 - (NSURL *)deferredURLForWebView:(WKWebView *)view {
@@ -532,7 +531,7 @@ VEIN_FEATURE(VeinTabs)
 // Keep a destination for the first load even if it fails. Once there's
 // a document, its title must never be paired with a provisional host.
 - (void)webView:(WKWebView *)view willAllowNavigationAction:(WKNavigationAction *)action {
-    if (view.backForwardList.currentItem) return;
+    if (view.backForwardList.currentItem || view.title.length) return;
     VeinTab *tab = [self tabForView:view];
     tab.siteHost = action.request.URL.host;
     if (tab.pinned) [tab refresh];
