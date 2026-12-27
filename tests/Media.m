@@ -48,10 +48,14 @@ static NSButton *exitButton(WKWebView *view) {
 }
 
 static void showVideo(WKWebView *view) {
-    // WebKit can defer a paused seek and reject full screen while occluded.
+    // After a tab switch, AppKit can report the window visible before
+    // WebKit renders the selected document again. Wait for its first frame
+    // before sending another click, including after a blocked page recovers.
     [view.window orderFrontRegardless];
+    evaluate(view, @"window.frameReady = false; requestAnimationFrame(() => window.frameReady = true); true");
     until(@"visible video document", ^BOOL{
-        return evaluate(view, @"document.visibilityState === 'visible'");
+        if (!(view.window.occlusionState & NSWindowOcclusionStateVisible)) [view.window orderFrontRegardless];
+        return evaluate(view, @"window.frameReady && !document.hidden && !document.fullscreenElement");
     });
 }
 
