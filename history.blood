@@ -15,6 +15,89 @@ pub fn history_matches(title: [u8], url: [u8], query: [u8]) -> bool {
         std.bytes.find(url, 0, url.len(), query) < url.len()
 }
 
+// Sweep a packed pre-folded UTF-8 corpus in scan order, emitting each
+// matching record index once and stopping at out_indices.len().
+// offsets has 2 * record_count + 1 monotonically non-decreasing byte offsets:
+// record i has title corpus[offsets[2*i]..offsets[2*i+1]] and
+// url corpus[offsets[2*i+1]..offsets[2*i+2]]. Slicing offsets by 2*start
+// resumes from record start with indices relative to that slice.
+@export("vein_history_search_batch")
+pub fn history_search_batch(
+    corpus: [u8],
+    offsets: [u64],
+    query: [u8],
+    mut out_indices: [u64]
+) -> u64 {
+    if out_indices.len() == 0 || offsets.len() < 3 || (offsets.len() & 1) == 0 {
+        return 0
+    }
+    let num_fields = offsets.len() - 1
+    let record_count = num_fields / 2
+    if query.len() == 0 {
+        let count = if record_count < out_indices.len() { record_count } else { out_indices.len() }
+        let i: u64 = 0
+        while i < count {
+            out_indices[i] = i
+            i += 1
+        }
+        return count
+    }
+    let limit = offsets[num_fields]
+    if limit > corpus.len() {
+        return 0
+    }
+    let pos = offsets[0]
+    if pos >= limit {
+        return 0
+    }
+    let qlen = query.len()
+    let f: u64 = 0
+    let out_count: u64 = 0
+    while pos < limit && f < num_fields && out_count < out_indices.len() {
+        let hit = std.bytes.find(corpus, pos, limit, query)
+        if hit >= limit {
+            break
+        }
+        // Locate the unique field f with offsets[f] <= hit < offsets[f + 1].
+        let lo = f
+        let step: u64 = 1
+        let hi = lo + 1
+        while hi < num_fields && offsets[hi] <= hit {
+            lo = hi
+            let rem = num_fields - lo
+            if rem / 2 < step {
+                hi = num_fields
+            } else {
+                step = step * 2
+                hi = lo + step
+            }
+        }
+        while lo + 1 < hi {
+            let mid = lo + (hi - lo) / 2
+            if offsets[mid] <= hit {
+                lo = mid
+            } else {
+                hi = mid
+            }
+        }
+        f = lo
+        let field_end = offsets[f + 1]
+        if field_end >= hit && qlen <= field_end - hit {
+            let record = f / 2
+            out_indices[out_count] = record
+            out_count += 1
+            f = record * 2 + 2
+            let next_pos = offsets[f]
+            pos = if next_pos > hit { next_pos } else { hit + 1 }
+        } else {
+            f = f + 1
+            let next_pos = offsets[f]
+            pos = if next_pos > hit { next_pos } else { hit + 1 }
+        }
+    }
+    out_count
+}
+
 test "history only accepts finished, persistent web visits without URL credentials" {
     assert history_record(true, true, true, false)
     assert !history_record(false, true, true, false)
@@ -73,4 +156,118 @@ test "history drops only immediate automatic replacements by another URL" {
 test "history limits complete URLs including fragments" {
     assert history_url_fits(16384)
     assert !history_url_fits(16385)
+}
+
+test "history batch search matches single-record semantics across fields and UTF-8" {
+    // Records:
+    // 0: title="news archive" (0..12), url="https://example.test/page" (12..37)
+    // 1: title="" (37..37), url="https://tokyo.test/東京" (37..62)
+    // 2: title="cafe 東京 🌸" (62..78), url="https://cafe.test/arch" (78..100)
+    // 3: title="alpha" (100..105), url="" (105..105)
+    let corpus = "news archivehttps://example.test/pagehttps://tokyo.test/東京cafe 東京 🌸https://cafe.test/archalpha"
+    let offsets: [u64; 9] = [0, 12, 37, 37, 62, 78, 100, 105, 105]
+    let out: [u64; 4] = [0, 0, 0, 0]
+
+    // Verify exact equivalence against history_matches for every query.
+    let queries = ["", "arch", "test/page", "東京", "🌸", "alpha", "missing"]
+    for q in queries {
+        let n = history_search_batch(corpus, offsets, q, mut out)
+        let expected: u64 = 0
+        let r: u64 = 0
+        while r < 4 {
+            let t = corpus[offsets[r * 2]..offsets[r * 2 + 1]]
+            let u = corpus[offsets[r * 2 + 1]..offsets[r * 2 + 2]]
+            if history_matches(t, u, q) {
+                assert expected < n
+                assert out[expected] == r
+                expected += 1
+            }
+            r += 1
+        }
+        assert n == expected
+    }
+}
+
+test "history batch search rejects cross-field and cross-record boundary spans" {
+    // 0: title="news" (0..4), url="https://a.test" (4..18)
+    // 1: title="test2" (18..23), url="aba" (23..26)
+    // 2: title="a" (26..27), url="b" (27..28)
+    // 3: title="c" (28..29), url="abc" (29..32)
+    let corpus = "newshttps://a.testtest2abaabcabc"
+    let offsets: [u64; 9] = [0, 4, 18, 23, 26, 27, 28, 29, 32]
+    let out: [u64; 4] = [0, 0, 0, 0]
+
+    // "shttp" crosses title->url of record 0.
+    assert history_search_batch(corpus, offsets, "shttp", mut out) == 0
+    // ".testtest" crosses record 0 url -> record 1 title.
+    assert history_search_batch(corpus, offsets, ".testtest", mut out) == 0
+    // "2ab" crosses record 1 title -> url, while "ba" is valid inside record 1 url.
+    assert history_search_batch(corpus, offsets, "2ab", mut out) == 0
+    assert history_search_batch(corpus, offsets, "ba", mut out) == 1 && out[0] == 1
+    // "abc" spans record 2 title+url+record 3 title, then matches validly in record 3 url.
+    assert history_search_batch(corpus, offsets, "abc", mut out) == 1 && out[0] == 3
+}
+
+test "history batch search deduplicates repeated hits and honors limits and resumption" {
+    // 0: title="foo foo" (0..7), url="https://foo.test/foo" (7..27)
+    // 1: title="bar" (27..30), url="https://bar.test" (30..46)
+    // 2: title="foo" (46..49), url="https://baz.test" (49..65)
+    // 3: title="qux" (65..68), url="https://foo.test" (68..84)
+    let corpus = "foo foohttps://foo.test/foobarhttps://bar.testfoohttps://baz.testquxhttps://foo.test"
+    let offsets: [u64; 9] = [0, 7, 27, 30, 46, 49, 65, 68, 84]
+    let all: [u64; 4] = [0, 0, 0, 0]
+    let n = history_search_batch(corpus, offsets, "foo", mut all)
+    assert n == 3 && all[0] == 0 && all[1] == 2 && all[2] == 3
+
+    // Truncate to limit = 2, then resume from the next record via sliced offsets.
+    let small: [u64; 2] = [0, 0]
+    let first = history_search_batch(corpus, offsets, "foo", mut small)
+    assert first == 2 && small[0] == 0 && small[1] == 2
+    let next_start = small[1] + 1
+    let rest = history_search_batch(corpus, offsets[next_start * 2..offsets.len()], "foo", mut small)
+    assert rest == 1 && next_start + small[0] == 3
+
+    // Empty query truncates cleanly to output capacity.
+    let empty_out: [u64; 2] = [0, 0]
+    assert history_search_batch(corpus, offsets, "", mut empty_out) == 2
+    assert empty_out[0] == 0 && empty_out[1] == 1
+}
+
+test "history batch search preserves NUL and arbitrary bytes inside fields" {
+    // 0: title=[97, 0, 98] ("a\0b"), url=[99, 255]
+    // 1: title=[97], url=[0, 98]
+    let corpus: [u8; 8] = [97, 0, 98, 99, 255, 97, 0, 98]
+    let offsets: [u64; 5] = [0, 3, 5, 6, 8]
+    let out: [u64; 2] = [0, 0]
+
+    // [0, 98] appears inside record 0 title AND inside record 1 url.
+    let q_nul: [u8; 2] = [0, 98]
+    assert history_search_batch(corpus, offsets, q_nul, mut out) == 2
+    assert out[0] == 0 && out[1] == 1
+
+    // [97, 0] matches inside record 0 title, but crosses record 1 title->url.
+    let q_cross: [u8; 2] = [97, 0]
+    assert history_search_batch(corpus, offsets, q_cross, mut out) == 1
+    assert out[0] == 0
+
+    // [99, 255] matches inside record 0 url; [255, 97] crosses record 0->1.
+    let q_hi: [u8; 2] = [99, 255]
+    assert history_search_batch(corpus, offsets, q_hi, mut out) == 1 && out[0] == 0
+    let q_hi_cross: [u8; 2] = [255, 97]
+    assert history_search_batch(corpus, offsets, q_hi_cross, mut out) == 0
+}
+
+test "history batch search handles empty records and malformed bounds safely" {
+    let out: [u64; 2] = [0, 0]
+    let empty_rec: [u64; 3] = [0, 0, 0]
+    assert history_search_batch("", empty_rec, "", mut out) == 1 && out[0] == 0
+    assert history_search_batch("", empty_rec, "a", mut out) == 0
+
+    let bad_even: [u64; 4] = [0, 1, 2, 3]
+    assert history_search_batch("abc", bad_even, "a", mut out) == 0
+    let bad_short: [u64; 1] = [0]
+    assert history_search_batch("abc", bad_short, "a", mut out) == 0
+    let bad_oob: [u64; 3] = [0, 2, 10]
+    assert history_search_batch("abc", bad_oob, "a", mut out) == 0
+    assert history_search_batch("abc", empty_rec, "", mut out[0..0]) == 0
 }

@@ -62,6 +62,15 @@ static void CheckSheet(VeinBrowser *browser, BOOL restart) {
     CHECK([[table.dataSource tableView:table objectValueForTableColumn:table.tableColumns[1] row:0]
         isEqual:URL(@"background").absoluteString]);
     CHECK([[table.dataSource tableView:table objectValueForTableColumn:table.tableColumns[2] row:0] length]);
+    NSDate *latestTime = Visits().lastObject[@"time"];
+    NSString *expectedDate = [NSDateFormatter localizedStringFromDate:latestTime
+                                                            dateStyle:NSDateFormatterMediumStyle
+                                                            timeStyle:NSDateFormatterMediumStyle];
+    CHECK([[table.dataSource tableView:table objectValueForTableColumn:table.tableColumns[2] row:0]
+        isEqual:expectedDate]);
+    [NSNotificationCenter.defaultCenter postNotificationName:NSSystemTimeZoneDidChangeNotification object:nil];
+    CHECK([[table.dataSource tableView:table objectValueForTableColumn:table.tableColumns[2] row:0]
+        isEqual:expectedDate]);
 
     Search(search, @"CaFe 2");
     CHECK(table.numberOfRows == (restart ? 0 : 1));
@@ -98,20 +107,58 @@ static void Wait(int line, BOOL (^ready)(void)) {
 }
 #define WAIT(condition) Wait(__LINE__, ^BOOL { return (condition); })
 
+static NSArray<NSString *> *MatchedTitles(NSString *query, NSUInteger limit) {
+    NSMutableArray<NSString *> *titles = [NSMutableArray array];
+    [VeinHistory enumerateMatchesForQuery:query usingBlock:^BOOL(NSString *title, NSURL *url) {
+        [titles addObject:title];
+        return !limit || titles.count < limit;
+    }];
+    return titles;
+}
+
 static void CheckRetentionAndTitles(WKWebView *view) {
+    // Seed >1,000 valid visits interspersed with invalid/malformed entries (and a tail invalid row)
+    // while snapshot is still unloaded so ReadVisits() exercises reverse-pruned cold load.
     NSMutableArray *seed = [NSMutableArray array];
-    for (int i = 0; i < 1000; i++) {
-        [seed addObject:@{@"id": @(i).stringValue, @"time": NSDate.date, @"title": @"Old",
+    NSString *oversized = [URL(@"big#").absoluteString stringByPaddingToLength:16500 withString:@"x" startingAtIndex:0];
+    for (int i = 0; i < 1150; i++) {
+        if (i % 50 == 10) [seed addObject:@"not-a-dictionary"];
+        if (i % 50 == 20) [seed addObject:@{@"id": @"cred", @"time": NSDate.date, @"title": @"Éclair bad",
+                                            @"url": @"http://user:pass@127.0.0.1/cred"}];
+        if (i % 50 == 30) [seed addObject:@{@"id": @"file", @"time": NSDate.date, @"title": @"Éclair file",
+                                            @"url": @"file:///etc/hosts"}];
+        if (i % 50 == 40) [seed addObject:@{@"id": @"big", @"time": NSDate.date, @"title": @"Éclair big",
+                                            @"url": oversized}];
+        NSString *title = i == 1149 ? @"Éclair news" : [NSString stringWithFormat:@"Éclair %d", i];
+        [seed addObject:@{@"id": @(i).stringValue, @"time": NSDate.date, @"title": title,
                           @"url": URL(@"old").absoluteString}];
     }
     [seed addObject:@{@"invalid": @"row"}];
     CHECK([NSClassFromString(@"VeinProfile") setObject:seed forKey:@"history.visits" error:NULL]);
+
+    // Verify reverse-pruned cold load, limit truncation, diacritics, boundary check, and locale invalidation.
+    NSArray<NSString *> *top5 = MatchedTitles(@"eclair", 5);
+    NSArray<NSString *> *expectedTop5 = @[@"Éclair news", @"Éclair 1148", @"Éclair 1147", @"Éclair 1146", @"Éclair 1145"];
+    CHECK([top5 isEqual:expectedTop5]);
+    NSArray<NSString *> *allEclair = MatchedTitles(@"ECLAIR", 0);
+    CHECK(allEclair.count == 1000 && [allEclair.firstObject isEqual:@"Éclair news"] &&
+          [allEclair.lastObject isEqual:@"Éclair 150"]);
+    CHECK(!MatchedTitles(@"eclair 149", 0).count);
+    CHECK(MatchedTitles(@"eclair 150", 0).count == 1);
+    CHECK(!MatchedTitles(@"shttp", 0).count);
+    [NSNotificationCenter.defaultCenter postNotificationName:NSCurrentLocaleDidChangeNotification object:nil];
+    CHECK(MatchedTitles(@"eclair news", 0).count == 1);
+
     [view loadRequest:[NSURLRequest requestWithURL:URL(@"long-title")]];
     WAIT(!view.loading && [Visits().lastObject[@"title"] hasPrefix:@"zz"]);
     CHECK([Visits().lastObject[@"title"] length] == 511);
-    CHECK(Visits().count == 1000 && [Visits().firstObject[@"id"] isEqual:@"1"]);
+    CHECK(Visits().count == 1000 && [Visits().firstObject[@"id"] isEqual:@"151"]);
+    // Verify search index invalidated after append + prune mutation.
+    CHECK(!MatchedTitles(@"eclair 150", 0).count);
+    CHECK(MatchedTitles(@"zzzzz", 0).count == 1);
     Class history = NSClassFromString(@"VeinHistory");
     CHECK([history clearHistoryWithError:NULL]);
+    CHECK(!MatchedTitles(@"zzzzz", 0).count);
 
     [view loadRequest:[NSURLRequest requestWithURL:URL(@"untitled")]];
     WAIT(!view.loading && Visits().count == 1);
