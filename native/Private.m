@@ -72,6 +72,7 @@ VEIN_FEATURE(VeinPrivate)
     // Detach synchronously. A new window must never race WebKit's async purge.
     WKWebsiteDataStore *ended = sessionStore;
     sessionStore = nil;
+    [VeinBrowser discardConfigurationForDataStore:ended];
     [ended removeDataOfTypes:WKWebsiteDataStore.allWebsiteDataTypes
                modifiedSince:NSDate.distantPast completionHandler:^{}];
 }

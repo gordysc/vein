@@ -18,6 +18,9 @@ extern NSNotificationName const VeinOpenBrowsersDidChangeNotification;
 // Main thread. Pass nil for a normal window. VeinPrivate supplies the shared
 // ephemeral store for private windows before any features are constructed.
 + (instancetype)openWindowWithPrivateDataStore:(nullable WKWebsiteDataStore *)store;
+// Main thread. Drop any cached configuration for an ended private store
+// and release its script message handlers.
++ (void)discardConfigurationForDataStore:(nullable WKWebsiteDataStore *)store;
 @property(nonatomic, readonly) BOOL privateBrowsing;
 @property(nonatomic, readonly) NSArray<id<VeinFeature>> *features;
 // Nil before the first view is shown and during teardown.

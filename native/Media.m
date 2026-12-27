@@ -96,18 +96,23 @@ VEIN_FEATURE(VeinMedia)
 - (void)configureWebViewConfiguration:(WKWebViewConfiguration *)configuration {
     configuration.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeAll;
     configuration.preferences.elementFullscreenEnabled = YES;
-    static NSString *source;
+    static WKContentWorld *world;
+    static WKUserScript *script;
+    static VeinScriptHandler *handler;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         NSURL *url = [NSBundle.mainBundle URLForResource:@"Media" withExtension:@"js"];
-        if (url) source = [NSString stringWithContentsOfURL:url encoding:NSUTF8StringEncoding error:nil];
+        NSString *source = url ? [NSString stringWithContentsOfURL:url encoding:NSUTF8StringEncoding error:nil] : nil;
+        if (!source) return;
+        world = mediaWorld();
+        script = [[WKUserScript alloc] initWithSource:source
+            injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO inContentWorld:world];
+        handler = [[VeinScriptHandler alloc] initWithFeatureClass:VeinMedia.class];
     });
-    if (!source) return;
+    if (!script) return;
     WKUserContentController *controller = configuration.userContentController;
-    VeinScriptHandler *handler = [[VeinScriptHandler alloc] initWithFeatureClass:self.class];
-    [controller addScriptMessageHandlerWithReply:handler contentWorld:mediaWorld() name:@"veinMedia"];
-    [controller addUserScript:[[WKUserScript alloc] initWithSource:source
-        injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO inContentWorld:mediaWorld()]];
+    [controller addScriptMessageHandlerWithReply:handler contentWorld:world name:@"veinMedia"];
+    [controller addUserScript:script];
 }
 
 - (void)configureWebView:(WKWebView *)view {
