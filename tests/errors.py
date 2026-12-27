@@ -1,5 +1,7 @@
 import io
 import os
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -31,6 +33,10 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b"%x\r\n" % len(body) + body + b"\r\n")
         committed.wait(4)
+        # An ordinary close can look like a successful end of body on
+        # macOS 15. Reset only this fixture connection after the commit.
+        self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        self.connection.close()
         self.close_connection = True
 
     def do_POST(self):

@@ -242,8 +242,14 @@ VEIN_FEATURE(VeinTrust)
     // unless the committing navigation's main response confirms the URL.
     // Reload after an interrupted traversal can leave the cursor behind.
     NSURL *committed = view.backForwardList.currentItem.URL;
-    if (site.navigation == navigation && [site.responseURL isEqual:view.URL]) {
-        committed = site.responseURL;
+    NSURL *reported = view.URL;
+    if (site.navigation == navigation && site.responseURL && reported && ![committed isEqual:reported]) {
+        // The HTTP response may omit the document's fragment.
+        NSURLComponents *document = [NSURLComponents componentsWithURL:reported resolvingAgainstBaseURL:NO];
+        document.fragment = nil;
+        if ([site.responseURL isEqual:reported] || [site.responseURL isEqual:document.URL]) {
+            committed = reported;
+        }
     }
     NSURLComponents *parts = committed ? [NSURLComponents componentsWithURL:committed resolvingAgainstBaseURL:NO] : nil;
     parts.user = nil;

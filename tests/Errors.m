@@ -169,6 +169,8 @@ static void CheckIdentity(VeinBrowser *browser, NSURL *retained) {
     NSString *origin = [NSString stringWithFormat:@"http://%@:%@ ", retained.host, retained.port];
     Check([identity.stringValue hasPrefix:origin]);
     Wait(^BOOL{ return [browser.addressField.stringValue isEqual:retained.absoluteString]; });
+    VeinNavigation *nav = [browser featureOfClass:VeinNavigation.class];
+    Check([nav.visibleDocumentURL isEqual:retained]);
 }
 
 static void CheckNoContent(VeinBrowser *browser, NSURL *base, NSURL *other) {
@@ -196,6 +198,7 @@ static void CheckNoContent(VeinBrowser *browser, NSURL *base, NSURL *other) {
     WithReportedValue(view, @selector(URL), empty, ^{
         [navigation didShowWebView:view];
         Check([browser.addressField.stringValue isEqual:retained.absoluteString]);
+        Check([navigation.visibleDocumentURL isEqual:retained]);
         Check([[trust committedURLForWebView:view] isEqual:retained]);
     });
 }
@@ -243,7 +246,7 @@ static void CheckHistory(VeinBrowser *browser, NSURL *base) {
 static void CheckInterruptedHistory(VeinBrowser *browser, NSURL *base, NSURL *other, BOOL reload) {
     WKWebView *view = browser.webView;
     WKBackForwardListItem *once = EvictedTarget(browser, base, reload ? @"once-reload" : @"once-back");
-    NSURL *anchor = [other URLByAppendingPathComponent:@"anchor"];
+    NSURL *anchor = [NSURL URLWithString:reload ? @"/anchor#original" : @"/anchor" relativeToURL:other].absoluteURL;
     Submit(browser, anchor);
     Wait(^BOOL{ return !view.loading && [view.URL isEqual:anchor]; });
     if (reload) {
