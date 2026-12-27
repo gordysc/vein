@@ -303,8 +303,9 @@ Launch Vein. Only the third page should load. Leave both long names
 in the background throughout this check so neither needs to resolve.
 With the VoiceOver cursor, inspect both buttons without activating them.
 Check for **Pinned** on the first only and **Not loaded** before each
-full address. Record whether the strip clips the trailing **(Not loaded)**
-and whether the tooltip exposes it. Discard the test account afterward.
+full address. At minimum window width, check that **(Not loaded)** stays
+visible before both shortened hostnames and that each tooltip gives the
+full address. Discard the test account afterward.
 
 ### V2 verification record
 
