@@ -2,6 +2,7 @@
 #import "Navigation.h"
 #import "Tabs.h"
 #import "Transfers.h"
+#import "HistoryCursor.h"
 
 #define Check(condition) do { \
     if (!(condition)) { fprintf(stderr, "Recovery check failed at line %d: %s\n", __LINE__, #condition); exit(1); } \
@@ -106,6 +107,38 @@ static void CheckBackgroundCrash(VeinBrowser *browser, NSURL *base) {
     Check(!first.hidden && !Panel(first));
 }
 
+@interface HistoryRequest : NSObject
+@property NSURLRequest *request;
+@end
+@implementation HistoryRequest
+- (WKNavigationType)navigationType { return WKNavigationTypeBackForward; }
+@end
+
+static void CheckRolledBackRetry(VeinBrowser *browser, NSURL *base) {
+    WKWebView *view = browser.webView;
+    NSURL *target = [base URLByAppendingPathComponent:@"earlier"];
+    NSURL *retained = [base URLByAppendingPathComponent:@"later"];
+    Submit(browser, target);
+    Wait(^BOOL{ return !view.loading && [view.URL isEqual:target]; });
+    WKBackForwardListItem *earlier = view.backForwardList.currentItem;
+    WKNavigation *navigation = [view loadRequest:[NSURLRequest requestWithURL:retained]];
+    Wait(^BOOL{ return !view.loading && [view.URL isEqual:retained]; });
+
+    // Simulate WebKit selecting the destination during policy, then
+    // rolling the cursor back before reporting the failure.
+    HistoryRequest *action = [HistoryRequest new];
+    action.request = [NSURLRequest requestWithURL:target];
+    id<VeinNavigationObserver> errors = [browser featureOfClass:NSClassFromString(@"VeinErrors")];
+    WithHistoryCursor(view.backForwardList, earlier, ^{
+        [errors webView:view willAllowNavigationAction:(id)action];
+    });
+    Fail(view, navigation, target, NSURLErrorTimedOut);
+    Check(Find(Panel(view), target.absoluteString));
+    Click(view, @"Retry");
+    Wait(^BOOL{ return !Panel(view) && !view.loading && [view.URL isEqual:target]; });
+    Check([view.backForwardList.forwardItem.URL isEqual:retained]);
+}
+
 static void CheckHistory(VeinBrowser *browser, NSURL *base) {
     WKWebView *view = browser.webView;
     NSURL *drop = [base URLByAppendingPathComponent:@"drop"];
@@ -115,11 +148,12 @@ static void CheckHistory(VeinBrowser *browser, NSURL *base) {
     WKBackForwardListItem *target = EvictedTarget(browser, base, @"once-busy");
     Submit(browser, [base URLByAppendingPathComponent:@"push"]);
     Wait(^BOOL{ return view.loading && [browser.addressField.stringValue hasSuffix:@"/pushed"]; });
-    WKBackForwardListItem *route = view.backForwardList.currentItem;
+    NSURL *route = view.URL;
     Check([view goToBackForwardListItem:target]);
     Wait(^BOOL{ return Panel(view) != nil; });
     Click(view, @"Back");
-    Wait(^BOOL{ return !Panel(view) && view.backForwardList.currentItem == route; });
+    Wait(^BOOL{ return !Panel(view) && [view.URL isEqual:route] &&
+                       [view.backForwardList.currentItem.URL isEqual:route]; });
 
     Submit(browser, [base URLByAppendingPathComponent:@"push"]);
     Wait(^BOOL{ return view.loading && [view.URL.path isEqual:@"/pushed"]; });
@@ -168,11 +202,12 @@ static void CheckInterruptedHistory(VeinBrowser *browser, NSURL *base, NSURL *ot
     }
     [view evaluateJavaScript:@"document.querySelector('a').click()" completionHandler:nil];
     Wait(^BOOL{ return !view.loading && [view.URL.fragment isEqual:@"section"]; });
-    WKBackForwardListItem *section = view.backForwardList.currentItem;
+    NSURL *section = view.URL;
     Check([view goToBackForwardListItem:once]);
     Wait(^BOOL{ return Panel(view) != nil; });
     Click(view, @"Back");
-    Wait(^BOOL{ return !Panel(view) && !view.hidden && view.backForwardList.currentItem == section; });
+    Wait(^BOOL{ return !Panel(view) && !view.hidden && [view.URL isEqual:section] &&
+                       [view.backForwardList.currentItem.URL isEqual:section]; });
 }
 
 static void PushSameURL(WKWebView *view) {
@@ -243,6 +278,7 @@ void VeinTest(VeinBrowser *browser) {
     NSURL *other = [NSURL URLWithString:NSProcessInfo.processInfo.environment[@"VEIN_ERRORS_OTHER"]];
     Check(controls && [base.host isEqual:@"127.0.0.1"] && [other.host isEqual:@"127.0.0.1"]);
     CheckBackgroundCrash(browser, base);
+    CheckRolledBackRetry(browser, base);
     CheckHistory(browser, base);
     CheckInterruptedHistory(browser, base, other, NO);
     CheckInterruptedHistory(browser, base, other, YES);
@@ -413,7 +449,9 @@ void VeinTest(VeinBrowser *browser) {
             break;
         case 18:
             if (Panel(view)) return;
-            Check([view.title isEqual:@"/h8"] && view.backForwardList.currentItem == h8);
+            Check([view.title isEqual:@"/h8"]);
+            Check([view.URL isEqual:h8.URL]);
+            Check([view.backForwardList.currentItem.URL isEqual:h8.URL]);
             Check([browser.addressField.stringValue isEqual:h8.URL.absoluteString]);
             [view evaluateJavaScript:@"document.forms[0].submit()" completionHandler:nil];
             break;
@@ -421,10 +459,13 @@ void VeinTest(VeinBrowser *browser) {
             if (![view.title isEqual:@"Submitted"]) return;
             [view goToBackForwardListItem:h2];
             break;
-        case 20:
+        case 20: {
             if (!Panel(view)) return;
-            Click(view, @"Back");
+            // Force the stale cursor case even when WebKit has rolled
+            // back. Returning to a POST entry must ask before replay.
+            WithHistoryCursor(view.backForwardList, h2, ^{ Click(view, @"Back"); });
             break;
+        }
         case 21:
         case 23: {
             NSWindow *sheet = browser.window.attachedSheet;
@@ -457,7 +498,9 @@ void VeinTest(VeinBrowser *browser) {
             break;
         case 27:
             if (![view.title isEqual:@"/h2"]) return;
-            Check(view.backForwardList.currentItem == h2 && [view.backForwardList.forwardList containsObject:h8]);
+            Check([view.URL isEqual:h2.URL]);
+            Check([view.backForwardList.currentItem.URL isEqual:h2.URL]);
+            Check([[view.backForwardList.forwardList valueForKey:@"URL"] containsObject:h8.URL]);
             Check([browser.addressField.stringValue isEqual:view.URL.absoluteString]);
             Submit(browser, [base URLByAppendingPathComponent:@"silence.wav"]);
             break;

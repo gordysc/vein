@@ -31,10 +31,19 @@ static void *FailureURLContext = &FailureURLContext;
 @property(nonatomic) VeinRecoveryDocument *previous;
 @property(nonatomic) WKBackForwardListItem *beforeTraversal;
 @property(nonatomic) WKBackForwardListItem *selected;
+@property(nonatomic) WKBackForwardListItem *historyTarget;
 @property(nonatomic) RetryAction retry;
 @property(nonatomic) BOOL offerBack;
+- (void)rememberTargetInView:(WKWebView *)view document:(VeinRecoveryDocument *)document;
 @end
 @implementation VeinLoad
+// Depending on WebKit timing the cursor may move during policy or at
+// provisional start, then roll back before the failure callback.
+- (void)rememberTargetInView:(WKWebView *)view document:(VeinRecoveryDocument *)document {
+    if (!self.history || self.historyTarget) return;
+    WKBackForwardListItem *cursor = view.backForwardList.currentItem;
+    if (cursor != document.item && [cursor.URL isEqual:self.destination]) self.historyTarget = cursor;
+}
 @end
 
 @interface VeinErrors : NSObject <VeinNavigationObserver>
@@ -82,10 +91,12 @@ VEIN_FEATURE(VeinErrors)
     if (next.history) {
         VeinLoad *load = [self.loads objectForKey:view];
         VeinRecoveryDocument *document = [self.documents objectForKey:view];
-        if (load.navigation && load.beforeTraversal && document.item == view.backForwardList.currentItem &&
+        WKBackForwardListItem *cursor = view.backForwardList.currentItem;
+        if (load.navigation && load.beforeTraversal && document.item == cursor &&
             [document.item.URL isEqual:next.destination]) {
             document.item = load.beforeTraversal;
         }
+        [next rememberTargetInView:view document:document];
     }
     [self.pending setObject:next forKey:view];
 }
@@ -97,6 +108,7 @@ VEIN_FEATURE(VeinErrors)
     load.navigation = navigation;
     load.previous = [self.documents objectForKey:view];
     load.destination = load.destination ?: view.URL;
+    [load rememberTargetInView:view document:load.previous];
     [self.loads setObject:load forKey:view];
 }
 
@@ -192,8 +204,10 @@ VEIN_FEATURE(VeinErrors)
     load.title = @(title);
     load.advice = @(vein_failure_text(code, renderer, true));
     load.selected = view.backForwardList.currentItem;
-    BOOL moved = load.history && load.selected && load.selected != load.previous.item;
-    load.retry = vein_retry_action(!load.nonGET, provisional, moved);
+    if (load.history && !load.historyTarget && load.selected != load.previous.item) {
+        load.historyTarget = load.selected;
+    }
+    load.retry = vein_retry_action(!load.nonGET, provisional, load.historyTarget != nil);
     load.offerBack = vein_offer_back(!load.nonGET, provisional, load.previous.live);
     [self.loads setObject:load forKey:view];
     if (view == self.browser.webView) [self didShowWebView:view];
@@ -275,7 +289,7 @@ VEIN_FEATURE(VeinErrors)
     if (!load.title || load.retry == BackOnly) return;
     [self.browser prepareForNavigationCommand];
     if (load.retry == RevisitItem) {
-        [view goToBackForwardListItem:load.selected];
+        [view goToBackForwardListItem:load.historyTarget];
         return;
     }
     if (load.retry == ReloadPage) {
