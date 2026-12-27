@@ -142,8 +142,15 @@ void VeinTest(VeinBrowser *browser) {
     WAIT([browser.addressField.stringValue isEqual:first.URL.absoluteString]);
     NSButton *forward = Button(browser.leadingControls, @"Forward");
     CHECK(forward && !forward.accessibilityEnabled);
-    CHECK(Button(browser.leadingControls, @"Reload").accessibilityEnabled);
+    WAIT(Button(browser.leadingControls, @"Reload").accessibilityEnabled);
+    // Discard the edited fixture tab explicitly. A later navigation in that
+    // tab would correctly prompt about unsaved changes when #12 is present.
+    WKWebView *form = [tabs openRequest:[NSURLRequest requestWithURL:first.URL] background:NO];
+    WAIT(!form.loading && [form.title isEqual:@"First"]);
+    WAIT([browser.addressField.stringValue isEqual:form.URL.absoluteString]);
     CheckFocus(browser);
+    [tabs closeWebViewWithoutConfirmation:form];
+    CHECK(browser.webView == first);
 
     Load(first, @"/second");
     WAIT(!first.loading && [first.title isEqual:@"Second"]);
