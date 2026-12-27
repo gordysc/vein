@@ -1,4 +1,5 @@
 #import "Browser.h"
+#import "Links.h"
 
 @interface VeinApp : NSObject <NSApplicationDelegate>
 @property(nonatomic, strong) VeinBrowser *browser;
@@ -11,6 +12,10 @@ static NSMenu *addMenu(NSString *title) {
 }
 
 @implementation VeinApp
+
+- (void)application:(NSApplication *)application openURLs:(NSArray<NSURL *> *)urls {
+    [VeinLinks openURLs:urls];
+}
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     NSApp.mainMenu = [NSMenu new];
