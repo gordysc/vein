@@ -102,6 +102,35 @@ static void RetryLeave(WKWebView *view) {
     CHECK(!view.window.attachedSheet);
 }
 
+static void CheckReloadLeave(VeinTabs *tabs, NSString *site) {
+    NSURL *prior = [NSURL URLWithString:[site stringByAppendingString:@"/prior"]];
+    NSURL *editor = [NSURL URLWithString:[site stringByAppendingString:@"/editor"]];
+    WKWebView *view = [tabs openRequest:[NSURLRequest requestWithURL:prior] background:NO];
+    WAIT(!view.loading && [view.URL isEqual:prior]);
+    WKBackForwardListItem *item = view.backForwardList.currentItem;
+    [view loadRequest:[NSURLRequest requestWithURL:editor]];
+    WAIT(!view.loading && [view.URL isEqual:editor]);
+    Evaluate(view, @"document.title='Before reload'");
+    WAIT([view.title isEqual:@"Before reload"]);
+    NSWindow *window = view.window;
+    // A failed traversal can leave the cursor on another document even
+    // after Reload commits. A fragment of that document still leaves us.
+    WithHistoryCursor(view.backForwardList, item, ^{
+        CHECK([view reload]);
+        WAIT(!view.loading && [view.title isEqual:@"Ready"] && [view.URL isEqual:editor]);
+        Edit(view);
+        Evaluate(view, @"document.getElementById('leave').href='/prior#section'");
+        Click(view, 5);
+        WAIT(window.attachedSheet || (!view.loading && [view.URL.path isEqual:prior.path]));
+        CHECK(Find(window.attachedSheet.contentView, @"Leave", YES));
+        Choose(window, @"Cancel");
+        CHECK([Evaluate(view, @"document.querySelector('input').value") isEqual:@"x"]);
+    });
+    [tabs closeWebView:view];
+    Choose(window, @"Close Tab");
+    WAIT(![tabs.webViews containsObject:view]);
+}
+
 // Quit bypasses NSWindowDelegate. Answer AppKit's nested event loop.
 static void RequestQuit(NSWindow *window, BOOL approve) {
     __block BOOL answered = NO;
@@ -131,6 +160,7 @@ void VeinTest(VeinBrowser *browser) {
     CHECK([site hasPrefix:@"http://127.0.0.1:"]);
     NSURL *start = [NSURL URLWithString:[site stringByAppendingString:@"/start"]];
     WAIT(!view.loading && [browser isStartPage:view.URL]);
+    CheckReloadLeave(tabs, site);
     [view loadRequest:[NSURLRequest requestWithURL:start]];
     WAIT(!view.loading && [view.title isEqual:@"Blocked"]);
     CHECK(tabs.webViews.count == 1);

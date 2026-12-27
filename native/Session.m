@@ -260,8 +260,10 @@ VEIN_FEATURE(VeinSession)
     if ([_pending objectForKey:view] == navigation) [_pending removeObjectForKey:view];
     NSString *text = [_provisional objectForKey:navigation];
     [_provisional removeObjectForKey:navigation];
-    // A subsequent request may already own view.URL when this commit arrives.
-    NSURL *committed = view.backForwardList.currentItem.URL;
+    // Reload can commit the retained page with the cursor still on a
+    // failed traversal. Only save an eligible request that Trust confirmed.
+    VeinTrust *trust = [_browser featureOfClass:VeinTrust.class];
+    NSURL *committed = [trust committedURLForWebView:view];
     if (text.length && view.configuration.websiteDataStore.isPersistent && [text isEqual:committed.absoluteString]) {
         [_committedLoads setObject:navigation forKey:view];
         [_committed setObject:text forKey:view];

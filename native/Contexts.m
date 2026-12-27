@@ -382,7 +382,7 @@ static BOOL isFragmentLink(WKWebView *view, WKNavigationAction *action) {
     // Reuse consent only during the provisional load that followed it.
     BOOL approved = page.approved && page.provisional && view.loading;
     // Back/Forward can move currentItem before commit and leave it at a
-    // failed destination. Only another document commit makes it reliable.
+    // failed destination, even across a Reload of the retained page.
     if (action.navigationType == WKNavigationTypeBackForward) page.historyUncertain = YES;
     BOOL fragment = page.edited && !page.historyUncertain && isFragmentLink(view, action);
     switch (vein_context_leave(page.edited, submitting, fragment,
@@ -436,7 +436,10 @@ static BOOL isFragmentLink(WKWebView *view, WKNavigationAction *action) {
     page.provisional = nil;
     page.approved = NO;
     page.edited = NO;
-    page.historyUncertain = NO;
+    // Do not treat a link to the stale entry as a same-page fragment.
+    VeinTrust *trust = [_browser featureOfClass:VeinTrust.class];
+    NSURL *committed = [trust committedURLForWebView:view];
+    page.historyUncertain = committed && ![committed isEqual:view.backForwardList.currentItem.URL];
     page.submitting = NO;
     page.leaveSpent = NO;
 }

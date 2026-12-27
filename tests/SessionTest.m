@@ -1,4 +1,5 @@
 #import "TestApp.h"
+#import "HistoryCursor.h"
 #import "Profile.h"
 #import "Session.h"
 #import "Tabs.h"
@@ -92,6 +93,29 @@ static BOOL Saved(NSString *path) {
     return [Snapshot()[@"tabs"] containsObject:Request(path).URL.absoluteString];
 }
 
+static void CheckReload(VeinBrowser *browser, VeinTabs *tabs, VeinSession *session) {
+    WKWebView *view = [tabs openRequest:Request(@"/prior") background:NO];
+    WAIT(Loaded(view, @"/prior"));
+    WKBackForwardListItem *item = view.backForwardList.currentItem;
+    [view loadRequest:Request(@"/reloaded")];
+    WAIT(Loaded(view, @"/reloaded") && Saved(@"/reloaded"));
+    [view evaluateJavaScript:@"document.title='Before reload'" completionHandler:nil];
+    WAIT([view.title isEqual:@"Before reload"]);
+    // Keep the cursor at the interrupted destination through commit and close.
+    WithHistoryCursor(view.backForwardList, item, ^{
+        CHECK([view reload]);
+        WAIT(Loaded(view, @"/reloaded"));
+        CHECK(Saved(@"/reloaded") && !Saved(@"/prior"));
+        [tabs closeWebViewWithoutConfirmation:view];
+    });
+    CHECK(session.canReopenClosedTab);
+    [session reopenClosedTab:nil];
+    WAIT(Loaded(browser.webView, @"/reloaded"));
+    CHECK(Saved(@"/reloaded") && !Saved(@"/prior"));
+    [tabs closeWebViewWithoutConfirmation:browser.webView];
+    CHECK([session clearRecoveryData:NULL]);
+}
+
 static void CheckPendingBack(VeinBrowser *browser, VeinTabs *tabs, VeinSession *session) {
     NSString *home = NSProcessInfo.processInfo.environment[@"VEIN_TEST_HOME"];
     NSString *pending = [home stringByAppendingPathComponent:@"back-pending"];
@@ -128,6 +152,7 @@ static void CheckPendingBack(VeinBrowser *browser, VeinTabs *tabs, VeinSession *
 static void CheckNavigations(VeinBrowser *browser, VeinTabs *tabs, VeinSession *session) {
     WKWebView *view = browser.webView;
     WAIT(!view.loading && [browser isStartPage:view.URL]);
+    CheckReload(browser, tabs, session);
     CheckPendingBack(browser, tabs, session);
     WKWebView *early = [tabs openRequest:Request(@"/previous") background:NO];
     WAIT(Loaded(early, @"/previous"));
