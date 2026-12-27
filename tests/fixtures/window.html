@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Loading fixture</title>
+<style>p { color: rgb(180, 20, 60); font-size: 24px }</style>
+<p>Offline fixture</p>
+<img src="256x256.png" width="64" height="64" alt="Vein">
+<script>
+  window.addEventListener('load', () => {
+    const text = document.querySelector('p')
+    const style = getComputedStyle(text)
+    const icon = document.images[0]
+    if (style.color === 'rgb(180, 20, 60)' && style.fontSize === '24px' &&
+        text.getBoundingClientRect().height >= 24 && icon.naturalWidth === 256 &&
+        icon.getBoundingClientRect().width === 64) {
+      document.title = 'Vein fixture ready'
+    }
+  })
+</script>
+</html>
