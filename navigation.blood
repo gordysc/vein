@@ -71,3 +71,31 @@ test "schemes, private paths and malformed addresses stay out of search" {
     assert address_kind("/tmp/index.html") == 0
     assert address_kind("~/Documents") == 0
 }
+
+// A callback is only a signal to sample the selected view. Derive the
+// controls from that snapshot, never from a previous navigation's result.
+@repr(C)
+pub struct Controls {
+    reload: bool
+    stop: bool
+    update_address: bool
+}
+
+@export("vein_navigation_controls")
+pub fn controls(loading: bool, has_entry: bool, editing: bool) -> Controls {
+    Controls {
+        reload: has_entry && !loading
+        stop: loading
+        update_address: !editing
+    }
+}
+
+test "editing owns the address independently of the load controls" {
+    let empty = controls(false, false, false)
+    assert !empty.reload && !empty.stop
+    let loading = controls(true, false, true)
+    assert loading.stop && !loading.reload && !loading.update_address
+    let finished = controls(false, true, true)
+    assert !finished.stop && finished.reload && !finished.update_address
+    assert controls(false, true, false).update_address
+}
