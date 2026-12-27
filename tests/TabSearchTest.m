@@ -80,11 +80,21 @@ static NSURL *URL(NSString *path) {
     return [NSURL URLWithString:[base stringByAppendingString:path]];
 }
 
-static void Load(WKWebView *view, NSString *path) {
+static void LoadAt(WKWebView *view, NSString *path, int line) {
+    WAIT(!view.loading);
     NSURL *url = URL(path);
-    [view loadRequest:[NSURLRequest requestWithURL:url]];
-    WAIT(!view.loading && [view.URL isEqual:url] && [view.title isEqual:@"Shared heading"]);
+    CHECK([view loadRequest:[NSURLRequest requestWithURL:url]]);
+    NSDate *end = [NSDate dateWithTimeIntervalSinceNow:12];
+    while (view.loading || ![view.URL isEqual:url] || ![view.title isEqual:@"Shared heading"]) {
+        if (end.timeIntervalSinceNow <= 0) {
+            fprintf(stderr, "Tab search load timeout from line %d (loading %d, URL match %d, title match %d)\n",
+                    line, view.loading, [view.URL isEqual:url], [view.title isEqual:@"Shared heading"]);
+            exit(1);
+        }
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    }
 }
+#define Load(view, path) LoadAt(view, path, __LINE__)
 
 static NSArray *Visits(void) {
     NSError *error = nil;
@@ -277,7 +287,7 @@ void VeinTest(VeinBrowser *browser) {
     Open(browser);
     Escape(browser);
     VeinBrowser *other = [VeinBrowser openRegularWindow];
-    for (int i = 0; i < 30; i++) {
+    for (int i = 0; i < 30; i++) @autoreleasepool {
         VeinBrowser *owner = i < 15 ? browser : other;
         NSString *path = [NSString stringWithFormat:@"page-%d", i];
         if (i % 15) {
@@ -285,13 +295,12 @@ void VeinTest(VeinBrowser *browser) {
             WKWebView *page = [Tabs(owner) openRequest:request background:YES];
             WAIT(!page.loading && [page.title isEqual:@"Shared heading"]);
         } else {
-            WAIT(!owner.webView.loading);
             Load(owner.webView, path);
         }
     }
     VeinBrowser *a = [VeinPrivate openWindow];
-    VeinBrowser *b = [VeinPrivate openWindow];
     Load(a.webView, @"private-a");
+    VeinBrowser *b = [VeinPrivate openWindow];
     Load(b.webView, @"private-b");
     CheckPrivate(a);
     CheckKeyboard(browser, other);
