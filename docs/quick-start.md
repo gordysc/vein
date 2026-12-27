@@ -279,7 +279,9 @@ Vein cancels unfinished downloads when you quit. Wait for them to finish.
 Save your work. To keep eligible tabs, select **Reopen previous tabs at
 startup** in **Vein → Settings…** before you quit.
 
-Quit Vein with **Command-Q**. Replace the entire app in **Applications**.
+Quit Vein with **Command-Q**. Before opening V2 for the first time,
+[save a copy of your V1 profile](#keep-a-way-back-to-v1).
+Replace the entire app in **Applications**.
 Leave your profile and WebKit data in place. Reopen Vein. Check your
 bookmarks and settings.
 See [Install, upgrade and remove](packaging.md#install-upgrade-and-remove)
@@ -287,6 +289,39 @@ for details on what stays behind if you uninstall.
 
 Install macOS and Safari updates through **System Settings → General →
 Software Update** to keep the system WebKit up to date.
+
+### Keep a way back to V1
+
+V2 upgrades your profile on first use. V1 cannot read the upgraded file.
+The upgrade keeps your bookmarks, history, startup and search choices
+(including **Search Off**), site permissions, saved tabs and WebKit store
+identifier. The recovery copy changes as you browse.
+
+1. Quit all copies of Vein. In Finder, choose **Go → Go to Folder…** and
+   enter `~/Library/Application Support/`.
+2. Copy the entire `Vein` folder to a secure, private location outside
+   Application Support. Check that the copy contains `profile.plist`.
+   Keep this copy untouched and keep the V1 app available.
+3. To go back, quit Vein. Move the current `Vein` folder aside. Copy
+   the saved V1 folder back into Application Support under the name
+   `Vein`. Open V1 and check your bookmarks and settings. Do not combine
+   files from the two versions or edit version numbers.
+
+This restores records as of the backup. You lose later changes in the
+restored copy and can bring back deleted visits and old permissions.
+WebKit manages cookies and site storage separately. Returning to V1 cannot
+undo changes to those data. Review site permissions before browsing.
+Clear Browsing Data cannot erase copies you keep outside Vein. Remove
+those copies when you no longer need them.
+
+### Recover a damaged profile
+
+If Vein reports an incompatible version, quit and use a compatible build.
+For a damaged or missing `profile.plist`, quit Vein and copy the entire
+folder somewhere safe first. In the original folder, move the damaged
+file aside if present. Copy `recovery.plist` to `profile.plist`, keeping
+the recovery file in place. Reopen Vein and check your records. If
+the recovery file is missing or unreadable, restore a known good backup.
 
 ## Troubleshooting
 

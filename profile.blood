@@ -1,13 +1,20 @@
 namespace vein
 
 @export("vein_profile_version")
-pub fn profile_version() -> u64 { 1 }
+pub fn profile_version() -> u64 { 2 }
 
 // Initialize only a new profile. Never interpret a failed read, a missing
 // file during a session, or an unfamiliar schema as an empty profile.
 @export("vein_profile_can_open")
 priv fn profile_can_open(missing: bool, already_open: bool, version: u64) -> bool {
     if missing { !already_open } else { version == profile_version() }
+}
+
+// V1 and V2 share the store and records layout. Never upgrade a file
+// substituted under an active session, even if the store ID matches.
+@export("vein_profile_can_migrate")
+priv fn profile_can_migrate(already_open: bool, version: u64) -> bool {
+    !already_open && version == 1
 }
 
 test "only a clean launch may initialize the profile" {
@@ -17,6 +24,15 @@ test "only a clean launch may initialize the profile" {
 
 test "only the current profile schema is writable" {
     assert profile_can_open(false, false, profile_version())
+    assert !profile_can_open(false, false, 1)
     assert !profile_can_open(false, false, 0)
     assert !profile_can_open(false, true, profile_version() + 1)
+}
+
+test "only a V1 profile at startup can migrate" {
+    assert profile_can_migrate(false, 1)
+    assert !profile_can_migrate(true, 1)
+    assert !profile_can_migrate(false, 0)
+    assert !profile_can_migrate(false, profile_version())
+    assert !profile_can_migrate(false, profile_version() + 1)
 }
