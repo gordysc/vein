@@ -65,3 +65,40 @@ that profile and site.
    processes. Helper memory is unavailable here because the driver cannot
    reliably attribute shared processes. Never substitute zero or a
    system-wide total.
+
+## V1 baseline and V2 limits
+
+On 2026-12-27 the focused, headless Tart guest ran the command above
+on V1 app source `3a58d33524b57f0ffd966abdf858ee9893d3e326` plus the
+workload and its documentation. The clean checkout was
+`ed13ebf0c3fd0f51bca6f268468cac77f3e9c227`, tree
+`01a0e0da07ba0802c53a643340af14ea5066713f`. Both tests passed.
+The Apple M3 Max guest had six virtual CPUs, 8 GiB RAM, arm64 macOS
+15.7.7 (24G720), WebKit 20621.3.11.11.3, Blood 0.0.25, Apple Clang
+17.0.0, macOS SDK 15.5 and Python 3.9.6.
+
+| Run | Launch ms | Restore ms | Switch median ms | Switch p95 ms | Peak MiB | Restored MiB | Closed MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1474.29 | 1902.49 | 6.77 | 19.27 | 104.92 | 100.17 | 98.09 |
+| 2 | 1359.86 | 2256.81 | 6.54 | 7.69 | 105.20 | 94.83 | 92.62 |
+| 3 | 1355.57 | 1728.65 | 6.22 | 7.15 | 104.64 | 94.05 | 92.20 |
+| Median | 1359.86 | 1902.49 | 6.54 | 7.69 | 104.92 | 94.83 | 92.62 |
+| V2 upper limit | 1640 | 2290 | 7.9 | 9.3 | 116 | 105 | 102 |
+
+For #81 and #83 use the same workload, guest configuration, toolchain and
+build sequence. Record the exact V2 revision and tree. Compare the printed
+median of each column across three complete runs with its fixed upper
+limit. A higher median in **any** column fails the comparison. Keep all
+three rows, including outliers. For example, run 1's p95 was more than
+twice run 2's. Using the median of the three p95s keeps a single spike
+from deciding the result. Restore also varied more than memory. Allow 20%
+over baseline medians for time and 10% for RSS, rounded up to the next
+10 ms for startup, 0.1 ms for switches and 1 MiB for memory. These are
+regression budgets for this setup, not confidence intervals.
+
+Report any timeout, missing required metric or interrupted run as
+incomplete with the failing step. Investigate it before repeating the
+entire batch. If a median exceeds a limit, report the failure and repeat
+on the same idle setup to investigate variation. Keep the original result.
+If the OS, WebKit or guest resources change, repeat V1 on the new setup
+and agree on new limits before measuring V2 there.
