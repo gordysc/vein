@@ -57,6 +57,7 @@ static void CheckFocus(VeinBrowser *browser) {
     Shortcut(window, @"l", NSEventModifierFlagCommand);
     CHECK(address.currentEditor && [address.accessibilityLabel isEqual:@"Address"]);
     CHECK(address.focusRingType != NSFocusRingTypeNone);
+    address.currentEditor.string = @"exam";
     address.currentEditor.selectedRange = NSMakeRange(1, 3);
     dispatch_block_t restore = VeinCaptureFocus(browser);
     // A transient panel can bind Escape locally without intercepting page keys.
@@ -69,9 +70,11 @@ static void CheckFocus(VeinBrowser *browser) {
     [dialog.contentView addSubview:cancel];
     [dialog orderFront:nil];
     CHECK([window makeFirstResponder:browser.webView]);
+    WAIT([address.stringValue isEqual:browser.webView.URL.absoluteString]);
     CHECK([dialog performKeyEquivalent:Key(dialog, @"\x1b", 0, 53)]);
     CHECK(!dialog.visible);
     restore();
+    CHECK([address.currentEditor.string isEqual:@"exam"]);
     CHECK(address.currentEditor && NSEqualRanges(address.currentEditor.selectedRange, NSMakeRange(1, 3)));
 
     // Use another text field in the same window to exercise shared field editors.
@@ -101,6 +104,10 @@ static void CheckFocus(VeinBrowser *browser) {
     CHECK(window.firstResponder == retry);
     Shortcut(window, f6, NSEventModifierFlagFunction);
     CHECK(address.currentEditor);
+    CHECK([window makeFirstResponder:browser.webView]);
+    Shortcut(window, f6, NSEventModifierFlagFunction);
+    CHECK(window.firstResponder == retry);
+    [browser focusAddress];
     browser.webView.hidden = NO;
     [failure removeFromSuperview];
     Shortcut(window, f6, NSEventModifierFlagFunction);
@@ -112,20 +119,64 @@ static void CheckFocus(VeinBrowser *browser) {
     WAIT([Evaluate(browser.webView, @"entry.value") isEqual:@"abd"]);
 }
 
+static void CheckSheet(VeinBrowser *browser) {
+    NSWindow *window = browser.window;
+    NSWindow *sheet = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 160, 80)
+        styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+    VeinTabs *tabs = [browser featureOfClass:VeinTabs.class];
+    WKWebView *page = browser.webView;
+    [window beginSheet:sheet completionHandler:nil];
+    WAIT(window.attachedSheet == sheet);
+    for (NSString *key in @[@"t", @"w", @"l"]) {
+        [NSApp.mainMenu performKeyEquivalent:Key(window, key, NSEventModifierFlagCommand, 0)];
+        CHECK(tabs.webViews.count == 1 && browser.webView == page);
+    }
+    NSMenu *file = [NSApp.mainMenu itemWithTitle:@"File"].submenu;
+    [file update];
+    CHECK(![file itemWithTitle:@"Open Location…"].enabled && ![file itemWithTitle:@"Close Tab"].enabled);
+    [window endSheet:sheet];
+    WAIT(!window.attachedSheet);
+}
+
+static NSUInteger SeparatorCount(NSMenu *menu) {
+    NSUInteger count = 0;
+    for (NSMenuItem *item in menu.itemArray) if (item.separatorItem) count++;
+    return count;
+}
+
 static void CheckWindowRouting(VeinBrowser *browser) {
     NSMenu *original = NSApp.mainMenu;
     VeinBrowser *other = [VeinBrowser new];
     VeinTabs *tabs = [other featureOfClass:VeinTabs.class];
-    // Tests need not activate the app or take keyboard focus from the desktop.
-    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
-    [center postNotificationName:NSWindowDidBecomeMainNotification object:other.window];
-    CHECK(NSApp.mainMenu != original);
+    [other showWindow:nil];
+    // Background test launches have no key window. Deliver the same AppKit
+    // notification there without activating the app over the user's desktop.
+    void (^activate)(NSWindow *) = ^(NSWindow *window) {
+        [window makeKeyAndOrderFront:nil];
+        if (!window.mainWindow) {
+            [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidBecomeMainNotification
+                                                               object:window];
+        }
+    };
+    activate(browser.window);
+    NSUInteger separators = SeparatorCount(NSApp.windowsMenu);
+    for (int i = 0; i < 3; i++) {
+        activate(other.window);
+        CHECK(NSApp.mainMenu != original);
+        activate(browser.window);
+        CHECK(NSApp.mainMenu == original);
+        CHECK(SeparatorCount(NSApp.windowsMenu) == separators);
+    }
+    activate(other.window);
     Shortcut(other.window, @"t", NSEventModifierFlagCommand);
     CHECK(tabs.webViews.count == 2);
-    [center postNotificationName:NSWindowDidBecomeMainNotification object:browser.window];
-    CHECK(NSApp.mainMenu == original);
+    [browser.window miniaturize:nil];
+    WAIT(browser.window.miniaturized);
     [other.window close];
-    CHECK(NSApp.mainMenu == original);
+    CHECK(NSApp.mainMenu == original && NSApp.windowsMenu);
+    [browser.window deminiaturize:nil];
+    WAIT(!browser.window.miniaturized);
+    activate(browser.window);
 }
 
 void VeinTest(VeinBrowser *browser) {
@@ -142,6 +193,7 @@ void VeinTest(VeinBrowser *browser) {
     CHECK([edit itemWithTitle:@"Redo"].target == nil);
     CHECK([[edit itemWithTitle:@"Redo"].keyEquivalent isEqual:@"Z"]);
     CHECK([[NSApp.mainMenu itemWithTitle:@"File"].submenu itemWithTitle:@"Close Window"].action == @selector(performClose:));
+    CheckSheet(browser);
     CheckWindowRouting(browser);
     CHECK(tabs.webViews.count == 1);
     [window setContentSize:window.contentMinSize];
@@ -163,8 +215,13 @@ void VeinTest(VeinBrowser *browser) {
     WAIT(!form.loading && [form.title isEqual:@"First"]);
     WAIT([browser.addressField.stringValue isEqual:form.URL.absoluteString]);
     CheckFocus(browser);
+    [browser focusAddress];
+    browser.addressField.currentEditor.string = @"draft for the form";
+    dispatch_block_t lateRestore = VeinCaptureFocus(browser);
     [tabs closeWebViewWithoutConfirmation:form];
-    CHECK(browser.webView == first);
+    lateRestore();
+    CHECK(browser.webView == first && window.firstResponder == first);
+    WAIT([browser.addressField.stringValue isEqual:first.URL.absoluteString]);
 
     Load(first, @"/second");
     WAIT(!first.loading && [first.title isEqual:@"Second"]);

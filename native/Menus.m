@@ -61,8 +61,8 @@ static void FocusPage(VeinBrowser *browser) {
     if (!target || ![browser.window makeFirstResponder:target]) [browser focusAddress];
 }
 
-// Keep the hook available to dynamically loaded panels even when no
-// built-in feature uses it in this configuration.
+// The integration test links this hook dynamically, even when the build
+// has no panel features that reference it yet.
 __attribute__((used))
 dispatch_block_t VeinCaptureFocus(VeinBrowser *browser) {
     NSResponder *first = browser.window.firstResponder;
@@ -76,17 +76,23 @@ dispatch_block_t VeinCaptureFocus(VeinBrowser *browser) {
             selection = editor.selectedRange;
         }
     }
+    NSString *draft = view == browser.addressField ? [browser.addressField.currentEditor.string copy] : nil;
+    __weak WKWebView *page = browser.webView;
+    NSURL *url = page.URL;
     __weak NSView *opener = view;
     __weak VeinBrowser *owner = browser;
     return ^{
         VeinBrowser *browser = owner;
         NSView *view = opener;
         NSWindow *window = browser.window;
-        if (!view || view.window != window || view.hiddenOrHasHiddenAncestor ||
+        // Never put the previous page's draft over a new destination.
+        BOOL changed = draft && (page != browser.webView || !(page.URL == url || [page.URL isEqual:url]));
+        if (changed || !view || view.window != window || view.hiddenOrHasHiddenAncestor ||
             ![window makeFirstResponder:view]) {
             FocusPage(browser);
         } else if (selection.location != NSNotFound) {
             NSText *editor = [(NSControl *)view currentEditor];
+            if (draft) editor.string = draft;
             if (NSMaxRange(selection) <= editor.string.length) editor.selectedRange = selection;
         }
     };
@@ -163,6 +169,7 @@ static NSMenu *fallbackMenu;
 
 - (void)activate:(NSNotification *)notification {
     NSMenu *root = MainMenu(self.browser);
+    if (NSApp.mainMenu == root) return;
     NSMenu *app = VeinMenu(self.browser, @"Vein");
     // Append after feature registration, below Settings and other app items.
     if ([app indexOfItemWithTarget:NSApp andAction:@selector(terminate:)] == -1) {
@@ -179,13 +186,32 @@ static NSMenu *fallbackMenu;
     for (NSMenuItem *item in root.itemArray) item.hidden = !item.submenu.numberOfItems;
     NSApp.mainMenu = root;
     NSApp.servicesMenu = [app itemWithTitle:@"Services"].submenu;
-    NSApp.windowsMenu = VeinMenu(self.browser, @"Window");
+    NSMenu *windows = VeinMenu(self.browser, @"Window");
+    NSApp.windowsMenu = windows;
+    // AppKit inserts another separator before its window list each time
+    // an existing menu is registered again.
+    for (NSInteger i = windows.numberOfItems - 1; i > 0; i--) {
+        if ([windows itemAtIndex:i].separatorItem && [windows itemAtIndex:i - 1].separatorItem) {
+            [windows removeItemAtIndex:i];
+        }
+    }
 }
 
 - (void)windowWillClose {
     [NSNotificationCenter.defaultCenter removeObserver:self];
     [self.tabMenu removeAllItems];
     if (NSApp.mainMenu == MainMenu(self.browser)) {
+        // A minimized browser may never receive a became-main notification.
+        for (NSWindow *window in NSApp.windows) {
+            if (window == self.browser.window || !(window.visible || window.miniaturized)) continue;
+            if (![window.windowController isKindOfClass:VeinBrowser.class]) continue;
+            VeinBrowser *browser = (VeinBrowser *)window.windowController;
+            VeinMenus *menus = [browser featureOfClass:VeinMenus.class];
+            if (menus) {
+                [menus activate:nil];
+                return;
+            }
+        }
         NSApp.windowsMenu = nil;
         NSApp.servicesMenu = nil;
         NSApp.mainMenu = fallbackMenu;
@@ -197,7 +223,15 @@ static NSMenu *fallbackMenu;
 
 - (void)openLocation:(id)sender { [self.browser focusAddress]; }
 - (void)newTab:(id)sender { [self.tabs openRequest:nil background:NO]; }
-- (void)closeTab:(id)sender { [self.tabs closeWebView:self.browser.webView]; }
+- (void)closeTab:(id)sender {
+    NSWindow *key = NSApp.keyWindow;
+    if (self.browser.window.attachedSheet) return;
+    if (key && key != self.browser.window) {
+        if (![key.windowController isKindOfClass:VeinBrowser.class]) [key performClose:sender];
+        return;
+    }
+    [self.tabs closeWebView:self.browser.webView];
+}
 - (void)goBack:(id)sender { [self.navigation goBack:sender]; }
 - (void)goForward:(id)sender { [self.navigation goForward:sender]; }
 - (void)reload:(id)sender { [self.navigation reload:sender]; }
@@ -206,7 +240,7 @@ static NSMenu *fallbackMenu;
 - (void)switchFocus:(id)sender {
     NSWindow *window = self.browser.window;
     NSResponder *first = window.firstResponder;
-    if ([first isKindOfClass:NSView.class] &&
+    if ([first isKindOfClass:NSView.class] && ![(NSView *)first isHiddenOrHasHiddenAncestor] &&
         [(NSView *)first isDescendantOf:self.browser.webView.superview]) {
         [self.browser focusAddress];
     } else {
@@ -244,6 +278,17 @@ static NSMenu *fallbackMenu;
 }
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
+    NSWindow *key = NSApp.keyWindow;
+    BOOL otherWindow = key && key != self.browser.window;
+    if (item.action == @selector(closeTab:)) {
+        item.title = otherWindow && !self.browser.window.attachedSheet ? @"Close" : @"Close Tab";
+    }
+    if (self.browser.window.attachedSheet) return NO;
+    if (otherWindow) {
+        return item.action == @selector(closeTab:) &&
+               ![key.windowController isKindOfClass:VeinBrowser.class] &&
+               (key.styleMask & NSWindowStyleMaskClosable);
+    }
     if (item.action == @selector(goBack:)) return self.navigation.canGoBack;
     if (item.action == @selector(goForward:)) return self.navigation.canGoForward;
     if (item.action == @selector(reload:)) return self.navigation.canReload;

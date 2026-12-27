@@ -47,7 +47,9 @@ Check that the address, navigation and tab commands remain reachable.
 
 On macOS 27.3 arm64, the automated walkthrough exercised the shortcuts,
 editing inside a WebKit input, the address focus ring setting, a test panel
-with an Escape button, selection restoration, overflow and window routing.
+with an Escape button, draft and selection restoration, overflow and
+window routing. It also checked that an attached sheet blocks tab commands
+and that a minimized window retains its menu when the other window closes.
 It queried AppKit accessibility properties and checked a 26-point address
 field at minimum window width. The test used local pages and disposable data.
 
