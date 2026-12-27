@@ -257,8 +257,21 @@ static void CheckConcurrentEdits(VeinBrowser *browser) {
     Check([Bookmarks() isEqual:updated] && Shows(Sheet(browser), @"Bookmarks changed"));
     Click(browser, @"Cancel");
 
+    // Changes to different records should both survive.
+    Search(browser, @"Another page", 1);
+    Click(browser, @"Edit…");
+    SetTitle(browser, @"First window");
+    Search(other, @"Moved page", 1);
+    Click(other, @"Edit…");
+    SetTitle(other, @"Second window");
+    Click(other, @"Save");
+    Click(browser, @"Save");
+    Check([Bookmarks()[4][@"title"] isEqual:@"First window"]);
+    Check([Bookmarks()[1][@"title"] isEqual:@"Second window"]);
+
     // Even a replacement with identical fields must not inherit selection.
     Search(browser, @"New title", 1);
+    Search(other, @"New title", 1);
     NSTableView *table = Find(Sheet(browser), NSTableView.class, @"Bookmarks");
     Check(table.selectedRow == 0);
     Click(other, @"Remove");
@@ -386,8 +399,9 @@ static void CheckFolderRelaunch(VeinBrowser *browser, VeinBookmarks *feature, NS
     NSPopUpButton *location = Find(Sheet(browser), NSPopUpButton.class, @"Current folder");
     Check([location.selectedItem.representedObject isEqual:rows[3][@"id"]]);
     Search(browser, @"", 2);
-    [location selectItemAtIndex:0];
-    Check([location sendAction:location.action to:location.target]);
+    for (int i = 0; i < 2; i++) {
+        Shortcut(browser, @"\uf700", 126, NSEventModifierFlagCommand | NSEventModifierFlagOption);
+    }
     Check([location.selectedItem.representedObject isEqual:@""]);
     Search(browser, @"Moved page", 1);
     NSTableView *table = Find(Sheet(browser), NSTableView.class, @"Bookmarks");
@@ -398,9 +412,19 @@ static void CheckFolderRelaunch(VeinBrowser *browser, VeinBookmarks *feature, NS
     WaitUntil(!Sheet(browser) && !browser.webView.loading &&
               [browser.webView.URL.absoluteString isEqual:[page stringByAppendingString:@"#two"]]);
     Check(Find(browser.trailingControls, NSButton.class, @"Edit Bookmark…"));
+    // A transient failed read must not strand Command-D on the stale cache.
+    Class profile = NSClassFromString(@"VeinProfile");
+    Check([profile setObject:@[@"malformed"] forKey:Key error:NULL]);
+    [NSNotificationCenter.defaultCenter postNotificationName:@"VeinBookmarksChanged" object:nil];
+    [feature bookmarkPage:nil];
+    Click(browser, @"Save");
+    Check(Shows(Sheet(browser), @"Couldn’t read bookmarks"));
+    Check([profile setObject:rows forKey:Key error:NULL]);
+    Click(browser, @"Cancel");
+    WaitUntil(!Sheet(browser));
     [feature bookmarkPage:nil];
     Check([DestinationPicker(browser).selectedItem.representedObject isEqual:rows[3][@"id"]]);
-    Click(browser, @"Cancel");
+    Click(browser, @"Save");
     WaitUntil(!Sheet(browser));
     [feature showBookmarks:nil];
     Search(browser, @"Travel", 1);

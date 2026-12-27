@@ -107,18 +107,21 @@ static void FillFolders(NSPopUpButton *picker, NSArray<Bookmark> *rows, NSDictio
 
 // Native pop-ups may be skipped by Tab when Keyboard Navigation is off.
 @interface VeinBookmarkPanel : NSPanel
-@property (weak) NSPopUpButton *destination;
+@property (weak) NSPopUpButton *folderPicker;
 @end
 
 @implementation VeinBookmarkPanel
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
-    NSPopUpButton *picker = self.destination;
+    NSPopUpButton *picker = self.folderPicker;
     NSEventModifierFlags modifiers = event.modifierFlags & (NSEventModifierFlagCommand |
         NSEventModifierFlagOption | NSEventModifierFlagControl | NSEventModifierFlagShift);
     if (picker && modifiers == (NSEventModifierFlagCommand | NSEventModifierFlagOption) &&
         (event.keyCode == 125 || event.keyCode == 126)) {
         NSInteger next = picker.indexOfSelectedItem + (event.keyCode == 125 ? 1 : -1);
-        if (next >= 0 && next < picker.numberOfItems) [picker selectItemAtIndex:next];
+        if (next >= 0 && next < picker.numberOfItems) {
+            [picker selectItemAtIndex:next];
+            if (picker.action) [picker sendAction:picker.action to:picker.target];
+        }
         return YES;
     }
     return [super performKeyEquivalent:event];
@@ -231,6 +234,7 @@ VEIN_FEATURE(VeinBookmarks)
 - (void)bookmarkPage:(id)sender {
     NSURL *url = [self currentURL];
     if (!url || _browser.window.attachedSheet) return;
+    [self reload:nil];
     NSInteger index = IndexForURL(_rows, url, nil);
     [self editBookmark:index < 0 ? nil : _rows[index] page:url];
 }
@@ -275,12 +279,12 @@ VEIN_FEATURE(VeinBookmarks)
                                  (row ? @"Edit Bookmark" : @"Bookmark This Page");
     [self present:heading views:@[grid, [NSTextField labelWithString:@"Change folder with ⌥⌘↑ or ⌥⌘↓."]]
           buttons:@[cancel, save] focus:_title];
-    _sheet.destination = _destination;
+    _sheet.folderPicker = _destination;
 }
 
-- (BOOL)write:(NSArray<Bookmark> *)rows {
+- (BOOL)write:(NSArray<Bookmark> *)rows replacing:(NSArray<Bookmark> *)expected {
     NSError *error = nil;
-    if (!VeinWriteBookmarks(_snapshot ?: _rows, rows, &error)) {
+    if (!VeinWriteBookmarks(expected, rows, &error)) {
         _message.stringValue = error.localizedDescription;
         return NO;
     }
@@ -288,7 +292,7 @@ VEIN_FEATURE(VeinBookmarks)
 }
 
 - (void)save:(id)sender {
-    if (!_snapshot) {
+    if (!_snapshot || !_rows) {
         _message.stringValue = @"Couldn’t read bookmarks. Cancel and try again.";
         return;
     }
@@ -305,20 +309,32 @@ VEIN_FEATURE(VeinBookmarks)
         return;
     }
     NSString *parent = _destination.selectedItem.representedObject;
-    NSMutableArray<Bookmark> *rows = [_snapshot mutableCopy];
+    // Notifications refresh _rows even during editing. Apply the edit to
+    // the latest collection only if the original and destination still
+    // match. Removal, unlike an edit, must keep the exact confirmed count.
+    NSArray<Bookmark> *latest = _rows;
+    if (parent.length && latest != _snapshot) {
+        for (Bookmark folder in _snapshot) {
+            if ([folder[@"id"] isEqual:parent] && ![latest containsObject:folder]) {
+                _message.stringValue = @"Bookmarks changed. Cancel and try again.";
+                return;
+            }
+        }
+    }
+    NSMutableArray<Bookmark> *rows = [latest mutableCopy];
     NSUInteger original = _original ? [rows indexOfObject:_original] : NSNotFound;
     NSInteger index = vein_bookmark_write_index(rows.count, _original != nil,
         original == NSNotFound ? -1 : (NSInteger)original, IndexForURL(rows, url, parent));
     if (index < 0) {
         _message.stringValue = index == -1 ? @"This URL is already bookmarked in that folder."
-                                           : @"This bookmark changed. Cancel and reopen it.";
+                                           : @"Bookmarks changed. Cancel and try again.";
         return;
     }
     NSMutableDictionary *item = [@{@"id": _original[@"id"] ?: NSUUID.UUID.UUIDString,
                                    @"parent": parent, @"title": title.length ? title : url.absoluteString} mutableCopy];
     if (url) item[@"url"] = url.absoluteString;
     rows[index] = item;
-    if ([self write:rows]) {
+    if ([self write:rows replacing:latest]) {
         _folder = parent;
         [self finishEditingSelecting:item];
     }
@@ -330,7 +346,7 @@ VEIN_FEATURE(VeinBookmarks)
     if (row[@"url"]) {
         NSMutableArray *rows = [_rows mutableCopy];
         [rows removeObject:row];
-        [self write:rows];
+        [self write:rows replacing:_rows];
         return;
     }
     [self detachTable];
@@ -356,7 +372,7 @@ VEIN_FEATURE(VeinBookmarks)
         if (![_removing containsObject:row[@"id"]]) [rows addObject:row];
     }
     // Looking for the deleted row leaves the list deselected.
-    if ([self write:rows]) [self finishEditingSelecting:_original];
+    if ([self write:rows replacing:_snapshot]) [self finishEditingSelecting:_original];
 }
 
 - (void)showBookmarks:(id)sender {
@@ -409,6 +425,7 @@ VEIN_FEATURE(VeinBookmarks)
     done.keyEquivalent = @"\e";
     [self present:@"Bookmarks" views:@[folders, _search, scroll]
           buttons:@[_remove, _edit, done, _newTab, _open] focus:_search];
+    _sheet.folderPicker = _location;
     [self reloadSelecting:bookmark];
 }
 
@@ -554,7 +571,7 @@ VEIN_FEATURE(VeinBookmarks)
 
 - (void)finishEditingSelecting:(Bookmark)selection {
     _original = nil;
-    _sheet.destination = nil;
+    _sheet.folderPicker = nil;
     _destination = nil;
     _snapshot = nil;
     _removing = nil;
@@ -570,6 +587,7 @@ VEIN_FEATURE(VeinBookmarks)
     // AppKit may still lay out the old content during a sheet animation.
     _table.delegate = nil;
     _table.dataSource = nil;
+    _sheet.folderPicker = nil;
     _location = nil;
     _paths = nil;
     _table = nil;
