@@ -1,5 +1,6 @@
 #import "Contexts.h"
 #import "Editing.h"
+#import "Navigation.h"
 #import "Tabs.h"
 #import "Trust.h"
 
@@ -143,6 +144,7 @@ VEIN_FEATURE(VeinContexts)
     if ([message.body isEqual:@"interaction"]) {
         page.dialogSpent = NO;
         page.leaveSpent = NO;
+        [NSNotificationCenter.defaultCenter postNotificationName:VeinUserInteraction object:view];
     }
     if (!message.frameInfo.mainFrame) return;
     if ([message.body isEqual:@"edited"]) {
