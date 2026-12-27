@@ -139,8 +139,10 @@ static WKWebView *openEntry(VeinBrowser *browser) {
 
 static void searchForEntry(VeinBrowser *browser, VeinBrowser *other, WKWebView *form) {
     command(browser, @"Window", @"Search Tabs…");
+    waitFor(^BOOL{ return browser.window.attachedSheet != nil; });
     NSWindow *sheet = browser.window.attachedSheet;
     NSTextField *field = find(sheet.contentView, NSTextField.class, @"Search tabs");
+    waitFor(^BOOL{ return field.currentEditor != nil; });
     NSTableView *table = find(sheet.contentView, NSTableView.class, @"Open tabs");
     fill(field, @"Private stock");
     require(table && !table.numberOfRows, "private tab in regular search");
@@ -246,6 +248,9 @@ static void browse(VeinBrowser *browser) {
     require([evaluate(form, @"localStorage.stock") isEqual:@"regular"], "private storage leaked");
 
     begin(@"cancel Quit and finish the original transfer");
+    // A background launch can switch tabs without a main-window notification.
+    // Quit presents its download decision on the most recent browser.
+    if (!NSApp.mainWindow) activate(other);
     cancelQuit(other);
     require(VeinBrowser.openBrowsers.count == 3 && other.webView == form && browser.webView == map &&
             private.webView == view && [evaluate(form, value) isEqual:@"demo"], "cancelled Quit lost work");
@@ -268,6 +273,12 @@ static void restart(BOOL interrupted) {
     require(front.webView == strip[interrupted ? 1 : 0], "wrong front selection");
     loaded(front.webView, interrupted ? page(@"/review") : page(draft), interrupted ? @"Stock review" : @"Stock entry");
     require([evaluate(front.webView, @"localStorage.stock") isEqual:@"regular"], "wrong restored storage");
+    // Request counts alone miss a provisional load that has yet to reach
+    // the server, or one that WebKit satisfied without contacting it.
+    WKWebView *background = strip[interrupted ? 0 : 1];
+    WKWebView *city = tabs(back).webViews.firstObject;
+    require(!background.URL && !background.loading && !city.URL && !city.loading,
+            "background page loaded before selection");
 
     if (!interrupted) {
         begin(@"verify pin and select one deferred page");
