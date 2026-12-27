@@ -50,6 +50,10 @@ make test
 
 The [Makefile](../Makefile) builds and signs the app locally. It runs Blood
 tests without cached verdicts. Then it runs each `tests/*.sh` script.
+Packaging uses a separate checkout and runs alongside the first desktop
+suite. Both must pass before the next suite starts. All desktop checks run
+serially. The guest prints elapsed seconds for compilation, Blood and each
+script. See [local test timings](test-timings.md) for the measurement method.
 Use the source commit IDs and the tested tree ID from the host in the
 test report. Include any untested steps in the pull request.
 An interrupted run is incomplete. If the proposed tree changes, repeat
@@ -61,9 +65,8 @@ Use the same isolated desktop and revision. Use synthetic test data.
 Remove private details before you share any output.
 
 - For a named Blood failure, use the rerun command in the local output.
-- For a script failure, find the last `Running tests/…` line in the local
-  output. After `make build`, rerun that script with the app executable.
-  For example, run `bash tests/fixtures.sh build/Vein.app/Contents/MacOS/Vein`.
+- For a script failure, find the `Failed tests/…` line in the local
+  output. Rerun just that suite, for example with `make test/fixtures`.
 
 ## Controlled pages
 

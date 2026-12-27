@@ -1,5 +1,7 @@
 #import "Browser.h"
+#import "AddressMatches.h"
 #import "Editing.h"
+#import "Transfers.h"
 
 static NSMutableArray<Class<VeinFeature>> *featureClasses;
 static NSMutableArray<VeinBrowser *> *openWindows;
@@ -272,6 +274,14 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
     }
 }
 
+- (BOOL)allowsClose {
+    for (id<VeinFeature> feature in _features) {
+        if (![feature respondsToSelector:@selector(confirmQuit:)] &&
+            [feature respondsToSelector:@selector(windowShouldClose)] && ![feature windowShouldClose]) return NO;
+    }
+    return YES;
+}
+
 - (void)closeWebView:(WKWebView *)view {
     if (![_views containsObject:view]) return;
     [_views removeObject:view];
@@ -319,7 +329,10 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
     for (id<VeinFeature> feature in _features) {
         if ([feature respondsToSelector:@selector(windowShouldClose)] && ![feature windowShouldClose]) return NO;
     }
-    return YES;
+    return [VeinTransfers confirmClosing:@[self] quitting:NO reply:^(BOOL allow) {
+        // performClose: would ask about the same edits a second time.
+        if (allow && self.allowsClose) [sender close];
+    }] == NSTerminateNow;
 }
 
 - (void)windowWillClose:(NSNotification *)notification {
@@ -376,6 +389,9 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
 }
 
 - (BOOL)control:(NSControl *)control textView:(NSTextView *)editor doCommandBySelector:(SEL)command {
+    if (editor.hasMarkedText) return NO;
+    VeinAddressMatches *matches = [self featureOfClass:VeinAddressMatches.class];
+    if ([matches handleCommand:command]) return YES;
     if (command != @selector(insertNewline:)) return NO;
     [self prepareForNavigationCommand];
     NSString *address = editor.string;

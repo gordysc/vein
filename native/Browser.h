@@ -30,6 +30,8 @@ extern NSNotificationName const VeinOpenBrowsersDidChangeNotification;
 
 + (void)registerFeature:(Class<VeinFeature>)feature;
 - (void)focusAddress;
+// Recheck synchronous vetoes after a sheet, without repeating form prompts.
+- (BOOL)allowsClose;
 // Explicit browser commands only, never page requests or redirects.
 - (void)prepareForNavigationCommand;
 - (nullable id)featureOfClass:(Class)featureClass;

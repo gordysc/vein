@@ -70,6 +70,7 @@ static void DiscardStaging(NSURL *directory) {
 @property(nonatomic) NSTextField *title;
 @property(nonatomic) NSTextField *detail;
 @property(nonatomic) NSButton *button;
+@property(nonatomic, copy) dispatch_block_t deferredDestination;
 @property(nonatomic) NSTimer *timer;
 - (instancetype)initWithOwner:(VeinTransfers *)owner view:(WKWebView *)view download:(WKDownload *)download;
 - (void)cancel;
@@ -153,6 +154,7 @@ VEIN_FEATURE(VeinTransfers)
             self.uploadView = nil;
         }
         completion(confirmed);
+        [self resumeDeferredDestinations];
     }];
 }
 
@@ -206,6 +208,94 @@ VEIN_FEATURE(VeinTransfers)
 
 - (void)quit:(NSNotification *)notification {
     [self windowWillClose];
+}
+
+- (BOOL)canTransferWebView:(WKWebView *)view {
+    // Keep an edited tab from moving into this window between sheet
+    // dismissal and the close reply on the next run loop turn.
+    return !self.confirmingClose;
+}
+
+- (BOOL)windowShouldClose {
+    // Also veto Quit while a window-level decision is outstanding, even
+    // if the last download has finished since the sheet was presented.
+    return !self.confirmingClose;
+}
+
+- (void)setConfirmingClose:(BOOL)confirming {
+    _confirmingClose = confirming;
+    if (!confirming) [self resumeDeferredDestinations];
+}
+
+- (void)resumeDeferredDestinations {
+    // Let AppKit detach the sheet and let any follow-up close decision
+    // take over. A cancelled transfer resolves its callback in end:reason:.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self.confirmingClose) return;
+        for (VeinTransfer *item in self.items.copy) {
+            if (self.picker) break;
+            dispatch_block_t resume = item.deferredDestination;
+            item.deferredDestination = nil;
+            if (resume) resume();
+        }
+    });
+}
+
++ (NSSet *)pendingDownloads:(NSArray<VeinBrowser *> *)browsers acceptedOnly:(BOOL)accepted {
+    NSMutableSet *pending = [NSMutableSet set];
+    for (VeinBrowser *browser in browsers) {
+        VeinTransfers *transfers = [browser featureOfClass:self];
+        for (VeinTransfer *item in transfers.items) {
+            // A retry can be waiting for WebKit to provide its WKDownload.
+            // Received bytes awaiting Save As are still at risk, too.
+            if (item.state == VeinDownloading && (!accepted || item.destination || item.retryView)) {
+                [pending addObject:item.retryView ?: (id)item.download];
+            }
+        }
+    }
+    return pending;
+}
+
++ (NSApplicationTerminateReply)confirmClosing:(NSArray<VeinBrowser *> *)browsers
+                                    quitting:(BOOL)quitting reply:(void (^)(BOOL))reply {
+    NSSet *pending = [self pendingDownloads:browsers acceptedOnly:NO];
+    if (!pending.count) return NSTerminateNow;
+    VeinBrowser *owner = nil;
+    for (VeinBrowser *browser in browsers) {
+        if (!browser.window.attachedSheet) { owner = browser; break; }
+    }
+    if (!owner) return NSTerminateCancel;
+    VeinTransfers *transfers = [owner featureOfClass:self];
+    NSWindow *window = owner.window;
+    if (transfers.confirmingClose) return NSTerminateCancel;
+
+    // A single generic Quit warning covers every window without moving
+    // private names, paths or origins into another window.
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = @"Cancel unfinished downloads?";
+    alert.informativeText = quitting
+        ? @"Quitting Vein will cancel unfinished downloads in all windows."
+        : @"Closing this window will cancel its unfinished downloads.";
+    [alert addButtonWithTitle:@"Keep Downloading"];
+    [alert addButtonWithTitle:quitting ? @"Cancel Downloads and Quit" : @"Cancel Downloads and Close"];
+    transfers.confirmingClose = YES;
+    [window makeKeyAndOrderFront:nil];
+    [alert beginSheetModalForWindow:window completionHandler:^(NSModalResponse response) {
+        [NSRunLoop.mainRunLoop performInModes:@[NSRunLoopCommonModes] block:^{
+            transfers.confirmingClose = NO;
+            // Ask again for a new user-approved transfer, but don't let
+            // unsolicited, unaccepted responses repeatedly veto a close.
+            NSArray *current = quitting ? VeinBrowser.openBrowsers : @[owner];
+            BOOL approved = response == NSAlertSecondButtonReturn && owner.webView;
+            if (approved && ![[self pendingDownloads:current acceptedOnly:YES] isSubsetOfSet:pending]) {
+                NSApplicationTerminateReply next = [self confirmClosing:current quitting:quitting reply:reply];
+                if (next == NSTerminateLater) return;
+                approved = next == NSTerminateNow;
+            }
+            reply(approved);
+        }];
+    }];
+    return NSTerminateLater;
 }
 
 - (void)willHideWebView:(WKWebView *)view {
@@ -370,6 +460,9 @@ static int CopyProgress(__unused int what, int stage, __unused copyfile_state_t 
     [self.timer invalidate];
     self.download.delegate = nil;
     self.download = nil;
+    dispatch_block_t resume = self.deferredDestination;
+    self.deferredDestination = nil;
+    if (resume) resume();
     self.retryView = nil;
     DiscardStaging(self.stagingDirectory);
     DiscardStaging(self.incomingDirectory);
@@ -454,6 +547,14 @@ static int CopyProgress(__unused int what, int stage, __unused copyfile_state_t 
 
 - (void)selectDestination:(NSString *)name forDownload:(WKDownload *)download
                completion:(void (^)(BOOL))completion {
+    if (self.owner.confirmingClose) {
+        __weak VeinTransfer *item = self;
+        self.deferredDestination = ^{
+            if (download != item.download) completion(NO);
+            else [item selectDestination:name forDownload:download completion:completion];
+        };
+        return;
+    }
     if (!self.owner.browser || self.owner.picker || self.owner.browser.window.attachedSheet) {
         [self saveFailed:@"Failed — save dialog unavailable"];
         completion(NO);

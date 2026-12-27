@@ -143,6 +143,8 @@ static void CheckRolledBackRetry(VeinBrowser *browser, NSURL *base) {
     action.request = [NSURLRequest requestWithURL:retained];
     WithHistoryCursor(view.backForwardList, view.backForwardList.forwardItem, ^{
         [errors webView:view willAllowNavigationAction:(id)action];
+        id<VeinNavigationObserver> navigationObserver = [browser featureOfClass:VeinNavigation.class];
+        [navigationObserver webView:view willAllowNavigationAction:(id)action];
         Fail(view, navigation, retained, NSURLErrorTimedOut);
         // Even if URL and the cursor agree on a failed same-origin entry,
         // the address still belongs to the document that stayed visible.

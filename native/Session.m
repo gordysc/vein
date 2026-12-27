@@ -2,6 +2,7 @@
 #import "Editing.h"
 #import "Links.h"
 #import "Menus.h"
+#import "Navigation.h"
 #import "Profile.h"
 #import "Tabs.h"
 #import "Trust.h"
@@ -185,8 +186,10 @@ VEIN_FEATURE(VeinSession)
     // didStartProvisionalNavigation. During loading, only follow history
     // changes on a document that has committed and is fetching resources.
     if (view.loading && ![_committedLoads objectForKey:view]) return;
-    NSURL *url = view.backForwardList.currentItem.URL;
-    if (![url isEqual:view.URL] || [previous isEqual:url.absoluteString]) return;
+    // Even matching URL and currentItem can describe a failed traversal.
+    VeinNavigation *navigation = [_browser featureOfClass:VeinNavigation.class];
+    NSURL *url = [navigation documentItemForWebView:view].URL;
+    if (!url || [previous isEqual:url.absoluteString]) return;
     // Keep GET eligibility across a temporarily unsavable history item.
     NSString *text = Destination(url.absoluteString) ? url.absoluteString : @"";
     [_committed setObject:text forKey:view];
