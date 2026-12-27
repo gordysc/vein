@@ -160,7 +160,7 @@ invalid:
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     return self.browser.webView.configuration.websiteDataStore.isPersistent &&
-           !self.browser.window.attachedSheet;
+           !self.browser.window.isMiniaturized && !self.browser.window.attachedSheet;
 }
 
 - (void)showPermissions:(id)sender {
@@ -374,7 +374,9 @@ static char CaptureObserver;
 
 - (void)webView:(WKWebView *)view didCommitNavigation:(WKNavigation *)navigation {
     [self invalidateDocument:view];
-    NSString *origin = PageOrigin(view.URL);
+    // view.URL can already reflect a later, still provisional request.
+    VeinTrust *trust = [self.browser featureOfClass:VeinTrust.class];
+    NSString *origin = PageOrigin([trust committedURLForWebView:view]);
     if (!origin) return;
     VeinPermissionDocument *document = [VeinPermissionDocument new];
     document.origin = origin;

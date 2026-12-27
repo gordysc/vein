@@ -12,6 +12,7 @@
 // AppKit sheet and profile with simulated frame, origin and capture state.
 @interface PermissionView : NSView
 @property(nonatomic) NSURL *URL;
+@property(nonatomic) NSURL *committedURL;
 @property(nonatomic) WKWebViewConfiguration *configuration;
 @property(nonatomic) WKMediaCaptureState cameraCaptureState;
 @property(nonatomic) WKMediaCaptureState microphoneCaptureState;
@@ -42,9 +43,11 @@
 
 @interface PermissionWindow : NSWindow
 @property(nonatomic) NSError *presentedError;
+@property(nonatomic) BOOL simulateMinimized;
 @end
 @implementation PermissionWindow
 - (BOOL)isKeyWindow { return YES; }
+- (BOOL)isMiniaturized { return self.simulateMinimized; }
 - (BOOL)presentError:(NSError *)error {
     self.presentedError = error;
     return YES;
@@ -60,11 +63,13 @@
 @end
 @implementation PermissionBrowser
 - (id)featureOfClass:(Class)type {
+    if (type == NSClassFromString(@"VeinTrust")) return self;
     for (id feature in self.features) {
         if ([feature isKindOfClass:type]) return feature;
     }
     return nil;
 }
+- (NSURL *)committedURLForWebView:(PermissionView *)view { return view.committedURL; }
 - (void)focusAddress { [self.window makeFirstResponder:self.addressField]; }
 @end
 
@@ -114,6 +119,7 @@ static void Choose(NSAlert *prompt, NSModalResponse result, BOOL remember) {
 static PermissionView *Tab(NSString *address, BOOL persistent) {
     PermissionView *tab = [PermissionView new];
     tab.URL = [NSURL URLWithString:address];
+    tab.committedURL = tab.URL;
     tab.configuration = [WKWebViewConfiguration new];
     if (!persistent) tab.configuration.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
     [permissions configureWebView:(id)tab];
@@ -213,7 +219,12 @@ void VeinTest(VeinBrowser *browser) {
     Request(a, camera, YES); Expect(WKPermissionDecisionDeny);
     a.cameraCaptureState = WKMediaCaptureStateActive;
     CHECK(stop.hidden && a.cameraCaptureState == WKMediaCaptureStateNone);
+    // A commits while WebKit already reports the URL of a second request.
+    a.URL = b.URL;
     [permissions webView:(id)a didCommitNavigation:nil];
+    [permissions webView:(id)a didStartProvisionalNavigation:old];
+    a.URL = a.committedURL;
+    [permissions webView:(id)a didFailProvisionalNavigation:old withError:cancelled];
     Request(a, camera, YES); Expect(WKPermissionDecisionGrant);
     a.cameraCaptureState = WKMediaCaptureStateActive;
     a.delayCameraStop = YES;
@@ -264,6 +275,10 @@ void VeinTest(VeinBrowser *browser) {
     CHECK(![api decisionsWithError:NULL][first][@"microphone"].boolValue);
     [permissions willCloseWebView:(id)private];
     host.webView = a;
+    host.window.simulateMinimized = YES;
+    [permissions showPermissions:nil];
+    CHECK(!host.window.attachedSheet);
+    host.window.simulateMinimized = NO;
     [permissions showPermissions:nil];
     NSWindow *sheet = host.window.attachedSheet;
     NSPopUpButton *list = ControlIn(sheet.contentView, NSPopUpButton.class, nil);
