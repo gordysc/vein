@@ -13,9 +13,9 @@ uses the Mac's own WebKit and needs no developer tools or Blood installation.
 1. Once V1 ships, open [Vein releases](https://github.com/gordysc/vein/releases).
    Download the macOS arm64 ZIP and its matching `.zip.sha256` file to the
    same folder. Keep the original ZIP for verification. If your browser
-   expands it automatically, restore the ZIP from the Trash or download
-   it again with automatic opening turned off. Recompressing the app
-   changes the checksum.
+   expands it automatically, restore the ZIP from the Trash. You can also
+   turn off automatic opening and download the ZIP again. A new ZIP made
+   from the app will have a different checksum.
 2. In Finder, Control-click the folder and choose **New Terminal at Folder**
    under **Services**. Replace `1.2.3` in this example with the version you
    downloaded.
@@ -39,18 +39,18 @@ field accepts HTTP and HTTPS web addresses. A bare domain such as
 `example.org` uses HTTPS. Enter `http://` explicitly if the site requires
 an unencrypted connection.
 
-To make Vein your default browser, go to **System Settings → Desktop & Dock →
-Default web browser** and choose **Vein**. You can change it back there at
-any time. HTTP and HTTPS links from other apps open in a regular tab, even
-when you're using a private window. If Vein is already running, a new tab
-opens and the previous page stays open.
+To make Vein your default browser, open **System Settings → Desktop & Dock**.
+Under **Default web browser**, choose **Vein**. You can change it back there
+at any time. Web links from other apps open in a regular tab, even if you
+have a private window open. If Vein is already open, the link opens in
+a new tab and your previous page stays open.
 
 ## Browsing and shortcuts
 
 | Command | Shortcut |
 | --- | --- |
 | File → Open Location… | Command-L |
-| View → Move Focus Between Page and Address Bar | F6 |
+| View → Move Focus Between Page and Address Bar | F6 (Fn-F6 on some keyboards) |
 | History → Back / Forward | `Command-[` / `Command-]` |
 | View → Reload Page / Stop Loading | Command-R / Command-Period |
 | File → New Tab / Close Tab | Command-T / Command-W |
@@ -69,8 +69,12 @@ for **Copy Link** or **Open Link in New Tab**. Each tab has its own
 **Back** and **Forward** history.
 
 Drag a tab to reorder it, or Control-click it and choose **Move Tab Left**
-or **Move Tab Right**. Closing the last tab opens a fresh start page.
-Use **Close Window** to close the whole window.
+or **Move Tab Right**. **Close Tab** opens a fresh start page if you close
+the last tab. **Close Window** cancels that window's unfinished downloads.
+Vein quits when you close the last window.
+
+Use the speaker button on a tab to mute or unmute its audio or video.
+Press **Escape** to leave full screen.
 
 ### Find and zoom
 
@@ -90,7 +94,11 @@ the selected provider over HTTPS. Typing, pasting and cancelling an edit
 send no search request. Vein does not retry a failed page load as a search.
 
 A single word can be a search. For an internal site, enter its full URL,
-including `https://`. To disable address-field searches, choose **Search Off**
+including `https://`. A first word with a dot, colon or `@` can look like
+an address. Vein may try to open it or reject it without a search.
+For example, try `tutorial node.js` instead of `node.js tutorial`.
+
+To disable address-field searches, choose **Search Off**
 in the same menu or under **Vein → Settings… → Search provider**. Your choice
 applies to the next search in every window and survives a restart.
 
@@ -108,9 +116,11 @@ In **Bookmarks → Show Bookmarks** (**Command-Option-B**), search by title
 or URL. Select a result and choose **Open**, **Open in New Tab**, **Edit…**
 or **Remove**.
 
-Use **History → Show All History** (**Command-Y**) to search titles and
-URLs. Check **Visited** to distinguish repeated visits. **Delete Visit**
-removes only the selected record. Bookmarks stay in place.
+Vein keeps the **1,000 most recent visits** in history. Older visits
+drop off as you visit more pages. Use **History → Show All History**
+(**Command-Y**) to search titles and URLs. Check **Visited** to distinguish
+repeated visits. **Delete Visit** removes only the selected record.
+Bookmarks stay in place.
 
 ### Downloads and uploads
 
@@ -125,6 +135,9 @@ want to share. Cancel the picker to share none.
 
 ### Recover tabs
 
+Save unfinished work before you close a page. Recovery reloads addresses
+and skips private tabs and pages that require a form to be sent again.
+
 Choose **History → Reopen Closed Tab** (**Command-Shift-T**). Repeat to
 work backwards through up to 20 recently closed tabs in this window.
 
@@ -133,10 +146,6 @@ previous tabs at startup** to reopen regular tabs after quitting. Vein
 saves recovery information while you browse even with this setting off.
 After an unexpected exit, choose **Restore Tabs** or **Start Fresh** if
 prompted.
-
-Recovery can reload up to 128 regular web addresses. It skips private
-tabs and pages that require resubmitting a form. Save unfinished work
-before closing a page.
 
 ## What Vein stores
 
@@ -153,18 +162,18 @@ data separately. Removing the app leaves both kinds of data on the Mac.
 
 ### Private windows
 
+**Saved files and bookmarks remain on disk.** Private and regular windows
+share search and startup preferences. Sites can see your IP address, and
+your search provider still receives searches you submit. If you sign in,
+the site can associate your activity with your account.
+
 Choose **File → New Private Window** (**Command-Shift-N**). Check for
 **Private** in the toolbar. Select it for a reminder of what Vein keeps.
 Private tabs stay out of history, recently closed tabs and session recovery.
 
 Private windows share a temporary session separate from regular logins.
 Close **all** private windows to discard its cookies, site storage, cache
-and temporary permissions. **Files you save and bookmarks you create
-remain.** Search and startup preferences are shared with regular windows.
-
-Private browsing does not hide requests from the sites you visit. Your
-search provider still receives searches you submit. Signing in can
-associate your activity with an account.
+and temporary permissions.
 
 ### Site permissions
 
@@ -182,31 +191,56 @@ Choose **Cancel** to stay in Vein or **Open** to hand the link to macOS.
 
 ### Clear browsing data
 
-Close affected pages first so they can't immediately save new data. In a
-regular window, open **Vein → Settings… → Clear Browsing Data…**.
-Leave **All sites** selected to clear any of these categories for all time.
+**You can lose offline data and be signed out of sites.** Bookmarks and
+downloaded files stay in place. Close affected pages first so they can't
+immediately save new data. In a regular window, open **Vein → Settings… →
+Clear Browsing Data…**.
 
-- **Browsing history** includes recently closed tabs and session recovery.
-- **Cookies and site storage** can sign you out and remove offline data.
-- **Cached images and files** removes saved copies of web content.
-- **Site permissions** removes remembered decisions.
+To clear data for all time, leave **All sites** selected. Select one or
+more categories.
+
+| Category | What Vein removes |
+| --- | --- |
+| Browsing history | Visits, recently closed tabs and session recovery records |
+| Cookies and site storage | Sign-in cookies, site preferences and offline data |
+| Cached images and files | Saved copies of web content |
+| Site permissions | Remembered decisions |
 
 Choose **Clear Selected…**, review the list, then choose **Clear Data** or
-**Cancel**. Bookmarks and downloaded files stay in place.
+**Cancel**.
 
-For a single site, select its name instead of **All sites**. Choose
-**Reset Site…**, then **Reset Site** to remove its cookies, storage, cache
-and permissions. This can sign you out of subdomains that WebKit groups
-with the site. Your visits remain in history.
+A site reset can also sign you out of subdomains that WebKit groups with
+the site. Your visits remain in history. Select the site's name instead
+of **All sites**. Choose **Reset Site…**, then **Reset Site** to remove
+its cookies, storage, cache and permissions.
 
 **Restore Defaults** in Settings selects Google and a fresh start page.
 It keeps browsing records, site permissions and files.
 
+## Known limits
+
+- **Windows and recovery.** Use tabs for additional regular pages. The
+  only command to open another window is **New Private Window**. A session
+  can restore up to 128 regular web addresses. History keeps the newest
+  1,000 visits.
+- **Site access.** Only the main HTTPS page in the active tab can request
+  camera or microphone access. Embedded frames cannot. Vein does not
+  request location access from macOS.
+- **Links to other apps.** Vein can hand off `mailto:`, `tel:`, `sms:`,
+  `facetime:` and `facetime-audio:` links from web pages. Other app links
+  are blocked.
+- **Downloads.** **Retry** starts the download again from the beginning.
+- **Media.** Playback depends on system WebKit. Vein adds no codecs or
+  support for protected media. The tab speaker controls standard web audio
+  and video elements. Some custom players can still produce sound.
+- **Updates.** Vein has no automatic update check. [Check for upgrades](#upgrade-vein)
+  separately from macOS updates.
+
 ## Upgrade Vein
 
 Check [Vein releases](https://github.com/gordysc/vein/releases) for a newer
-version. [Download and verify it](#install-vein), quit Vein with **Command-Q**
-and replace the entire app in **Applications**. Leave your profile and
+version. [Download and verify it](#install-vein). Quit Vein with **Command-Q**.
+Replace the entire app in **Applications**. Leave your profile and
 WebKit data in place. Reopen Vein and check your bookmarks and settings.
 See [Install, upgrade and remove](packaging.md#install-upgrade-and-remove)
 for details on what stays behind if you uninstall.
@@ -228,18 +262,21 @@ Software Update** to keep the system WebKit up to date.
 - **Server not found.** Check the full address and your connection, then
   choose **Retry**. If Vein reports a certificate error, go back.
 - **The page stopped working.** Choose **Retry** to reload the page.
-- **Words stay in the address field.** Check your search setting or enter a
-  full web address.
-- **Vein is using a temporary profile.** Changes and sign-ins won't survive
-  a restart. Quit any other copies of Vein and reopen it. If the warning
-  persists, check the version and available disk space. Keep the original
-  profile intact.
+- **Words stay in the address field.** Check for **Search Off**. If search
+  is on, [start with a plain word](#search-the-web) or enter a full URL.
+- **Vein is using a temporary profile.** Vein cannot save bookmarks or
+  preferences. Search is off, and **Site Permissions…** and **Clear Browsing
+  Data…** are unavailable. Sign-ins expire when you quit. Close any other
+  copies of Vein and reopen it. If the warning persists, check the version
+  and available disk space. Keep the original profile intact.
 
-For a bug or feature request, [choose an issue form](https://github.com/gordysc/vein/issues/new/choose).
-Find the app version, build and WebKit version in **Vein → About Vein**.
-Include these, your macOS version and steps to reproduce the problem.
+**Issues are public.** Keep security details out of public reports.
 Remove private addresses, names, paths and secrets from text and screenshots.
 
 **Security problem?** Follow the [private contact instructions](../CONTRIBUTING.md#open-an-issue).
 Use a public **Task** only to ask for a private contact. Keep details,
 logs and reproduction steps private.
+
+For a bug or feature request, [choose an issue form](https://github.com/gordysc/vein/issues/new/choose).
+Find the app version, build and WebKit version in **Vein → About Vein**.
+Include these, your macOS version and steps to reproduce the problem.
