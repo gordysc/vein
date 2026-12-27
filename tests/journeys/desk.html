@@ -1,0 +1,23 @@
+<!doctype html>
+<title>Desk</title>
+<style>
+  #items { display: grid; grid-template-columns: 150px 50px; }
+  #report { margin-top: 150vh; }
+</style>
+<h1>Inventory</h1>
+<div id="items"></div>
+<audio controls preload="auto" src="data:audio/wav;base64,SILENCE"></audio>
+<a id="jump" href="#report">View report</a>
+<section id="report">
+  <a id="save" href="/desk/report">Save CSV</a>
+  <form action="/desk/logout" method="post"><button>Sign out</button></form>
+</section>
+<script>
+  fetch("/desk/items").then(response => response.json()).then(({ item, count }) => {
+    for (const value of [item, count]) {
+      const cell = document.createElement("span");
+      cell.textContent = value;
+      document.querySelector("#items").append(cell);
+    }
+  });
+</script>

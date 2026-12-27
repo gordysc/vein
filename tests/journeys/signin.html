@@ -1,0 +1,18 @@
+<!doctype html>
+<title>Sign in</title>
+<button id="login">Sign in with demo identity</button>
+<form action="/session" method="post"><input type="hidden" name="result"></form>
+<script>
+  localStorage.setItem("site", "desk");
+  let popup;
+  document.querySelector("#login").onclick = () => {
+    popup = window.open("IDENTITY/", "_blank");
+  };
+  window.onmessage = event => {
+    if (event.source === popup && event.origin === "IDENTITY" && event.data === "approved") {
+      const form = document.forms[0];
+      form.elements.result.value = event.data;
+      form.requestSubmit();
+    }
+  };
+</script>
