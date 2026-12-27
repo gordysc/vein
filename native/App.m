@@ -32,7 +32,6 @@ static NSMenu *addMenu(NSString *title) {
 
     self.browser = [VeinBrowser new];
     [self.browser showWindow:nil];
-    [self.browser focusAddress];
 }
 
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender {

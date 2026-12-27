@@ -4,11 +4,35 @@ set -eu
 exe=$1
 source_file=$2
 shift 2
-work=$(mktemp -d)
+work=$(mktemp -d "$PWD/build/test.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 
 clang -fobjc-arc -dynamiclib -undefined dynamic_lookup -framework AppKit -framework WebKit \
     -Inative -Itests/support tests/support/TestApp.m "$source_file" -o "$work/test.dylib"
+
+# cfprefsd can ignore home overrides. Give this copy its own preferences
+# domain, retaining the exact executable and resources from the build.
+app="$work/Vein.app"
+ditto "$(dirname "$exe")/../.." "$app"
+domain="org.gordysc.vein.test.$(uuidgen)"
+plist="$HOME/Library/Preferences/$domain.plist"
+if [[ -e "$plist" || -L "$plist" ]] || defaults read "$domain" >/dev/null 2>&1; then
+    echo 'Test preferences domain already exists' >&2
+    exit 1
+fi
+cleanup() {
+    rm -rf "$work"
+    if defaults read "$domain" >/dev/null 2>&1; then
+        defaults delete "$domain"
+        if [[ -f "$plist" && "$(plutil -convert json -o - "$plist")" == '{}' ]]; then
+            rm -f "$plist"
+        fi
+    fi
+}
+trap cleanup EXIT
+plutil -replace CFBundleIdentifier -string "$domain" "$app/Contents/Info.plist"
+codesign --force --sign - "$app" 2>/dev/null
+exe="$app/Contents/MacOS/Vein"
 
 # Set DYLD_INSERT_LIBRARIES only on the ad hoc signed test target. Wait for
 # this exact process, including normal shutdown, and reap it even on timeout.
