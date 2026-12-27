@@ -52,8 +52,8 @@ to focus the address bar. Close the last window to quit.
 `make test` builds the app, runs the Blood tests and checks the app bundle
 and browser features. A failed assertion or script stops the command with
 a nonzero exit status. Before merging, follow the
-[local test instructions](docs/ci.md#before-merging) for the exact commit
-under review.
+[local test instructions](docs/ci.md#before-merging) for the exact tree
+that would land on `main`.
 
 Build output stays in the ignored `build/` directory. Blood caches compiler
 data under `$XDG_CACHE_HOME/blood`, which defaults to `~/.cache/blood`.

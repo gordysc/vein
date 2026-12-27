@@ -5,22 +5,39 @@ Do not start or rerun hosted checks.
 
 ## Before merging
 
-The full `make test` suite must pass on the exact commit proposed for merge.
+The full `make test` suite must pass on the proposed merge tree.
 The suite opens windows and can enter full screen. Use a local, headless
 macOS VM with a disposable, logged-in desktop isolated from your own.
 Keep the VM offline except for loopback during tests.
 
-Prepare the [build prerequisites](../README.md#build-and-run) and Python 3
-in the VM. Check `blood --version` for 0.0.25 and `python3 --version`.
-Run the following in the VM from the root of the candidate checkout.
+### Verify the source
+
+Before taking a snapshot, start with a fresh checkout on the host.
+Use the reviewed branch tip if it already includes the current base.
+Otherwise, check out a local test merge of the base and the reviewed tip.
 
 ```sh
 git status --porcelain
-git rev-parse HEAD
+git show -s --format='%H%n%P%n%T' HEAD
 ```
 
-The first command must print nothing. Check that the second prints the
-full commit SHA you intend to merge. Then run the suite.
+Check that the status is empty. The second command prints the commit SHA,
+its parent SHAs and the tree ID on separate lines. Check the commit SHA
+against the reviewed tip. For a local test merge, compare its two parents
+with the base and tip instead.
+The tree ID identifies the exact files to test. GitHub can create a
+different merge commit with the same tree.
+
+### Run the suite
+
+Import only the verified tree into a fresh directory in the VM. A snapshot
+can have a Git index without commit history. Use the host's identifiers
+in that case. If the VM has a full checkout instead, you can run the same
+Git checks there and compare the tree ID with the proposed result.
+
+Prepare the [build prerequisites](../README.md#build-and-run) and Python 3
+in the VM. Check `blood --version` for 0.0.25 and `python3 --version`.
+Run the suite from the project root in the VM.
 
 ```sh
 make test
@@ -28,9 +45,10 @@ make test
 
 The [Makefile](../Makefile) builds and signs the app locally, runs Blood
 tests without cached verdicts and runs each `tests/*.sh` script.
-Report the exact SHA, result and any untested steps in the pull request.
-An interrupted run is incomplete. If the candidate changes, repeat the
-full suite on the new revision before merging.
+When reporting the result, use the source commit IDs and the tested tree
+ID from the host. Include any untested steps in the pull request.
+An interrupted run is incomplete. If the proposed tree changes, repeat
+the full suite on the new tree before merging.
 
 ## Reproduce a failure
 
