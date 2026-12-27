@@ -1,0 +1,74 @@
+// Body of callAsyncJavaScript, run only in Vein's isolated content world.
+// A highlight leaves the page's selection, text and event handlers intact.
+const cleanup = Symbol.for('vein.find.cleanup');
+globalThis[cleanup]?.();
+if (!query || !document.body) return 0;
+
+const literal = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// HTML commonly folds indentation and line breaks into a single space.
+const pattern = new RegExp(literal.replace(/\s+/g, '\\s+'), 'giu');
+let count = 0;
+let match;
+
+// Join inline runs so a passage can cross a link or emphasis boundary.
+// Keep UTF-16 offsets into the actual text nodes for the selected range.
+let text = '';
+let parts = [];
+function finishRun() {
+    for (const hit of text.matchAll(pattern)) {
+        if (++count !== position) continue;
+        const end = hit.index + hit[0].length;
+        const first = parts.find(p => p.end > hit.index);
+        const last = parts.find(p => p.end >= end);
+        match = new Range();
+        match.setStart(first.node, hit.index - first.start);
+        match.setEnd(last.node, end - last.start);
+    }
+    text = '';
+    parts = [];
+}
+
+const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+const probe = new Range();
+let block;
+for (let node; (node = walker.nextNode()); ) {
+    if (node.nodeType === Node.ELEMENT_NODE) {
+        if (node.localName === 'br') finishRun();
+        continue;
+    }
+    let parent = node.parentElement;
+    if (getComputedStyle(parent).visibility !== 'visible') continue;
+    probe.selectNodeContents(node);
+    if (!probe.getClientRects().length) continue;
+    while (parent.parentElement && ['inline', 'contents'].includes(getComputedStyle(parent).display))
+        parent = parent.parentElement;
+    if (parent !== block) finishRun();
+    block = parent;
+    parts.push({node, start: text.length, end: text.length + node.length});
+    text += node.data;
+}
+finishRun();
+
+if (match) {
+    // The CSS registry is shared with the document. Use a fresh name to
+    // avoid replacing any highlight the page itself may already have.
+    const name = 'vein-find-' + Math.random().toString(36).slice(2);
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync('::highlight(' + name + ') { color: black; background-color: #ffda44; }');
+    document.adoptedStyleSheets.push(sheet);
+    CSS.highlights.set(name, new Highlight(match));
+    globalThis[cleanup] = function clear() {
+        CSS.highlights.delete(name);
+        document.adoptedStyleSheets = document.adoptedStyleSheets.filter(s => s !== sheet);
+        removeEventListener('pagehide', clear);
+        delete globalThis[cleanup];
+    };
+    addEventListener('pagehide', globalThis[cleanup]);
+
+    const element = match.startContainer.parentElement;
+    element.scrollIntoView({block: 'nearest', inline: 'nearest', behavior: 'instant'});
+    const rect = match.getBoundingClientRect();
+    if (rect.top < 0 || rect.bottom > innerHeight)
+        scrollBy({top: rect.top - innerHeight / 2, behavior: 'instant'});
+}
+return count;
