@@ -8,6 +8,7 @@ extern uint64_t vein_tab_after_close(uint64_t count, uint64_t selected, uint64_t
 extern uint64_t vein_tab_destination(uint64_t count, int64_t proposed);
 
 NSNotificationName const VeinTabsDidChangeNotification = @"VeinTabsDidChange";
+NSNotificationName const VeinTabsDidEndDraggingNotification = @"VeinTabsDidEndDragging";
 static const CGFloat tabWidth = 208;
 static const CGFloat tabHeight = 30;
 
@@ -77,7 +78,7 @@ static const CGFloat tabHeight = 30;
 @end
 
 @interface VeinTabs () <VeinNavigationObserver>
-@property(nonatomic) BOOL dragging;
+@property(nonatomic, readwrite) BOOL dragging;
 - (void)layoutTabs;
 - (NSRange)groupForWebView:(WKWebView *)view;
 @end
@@ -387,6 +388,15 @@ VEIN_FEATURE(VeinTabs)
 
 - (NSArray<WKWebView *> *)webViews {
     return [_tabs valueForKey:@"view"];
+}
+
+- (void)setDragging:(BOOL)dragging {
+    if (_dragging == dragging) return;
+    _dragging = dragging;
+    if (!dragging) {
+        [NSNotificationCenter.defaultCenter postNotificationName:VeinTabsDidEndDraggingNotification
+                                                          object:self];
+    }
 }
 
 - (VeinTab *)tabForView:(WKWebView *)view {

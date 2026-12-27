@@ -480,7 +480,7 @@ void VeinTest(VeinBrowser *browser) {
         [NSApp terminate:nil];
         CHECK(!cancelQuit && [Snapshot()[@"clean"] isEqual:@NO]);
         [middle selectWebView:background];
-        CHECK([Snapshot()[@"windows"][1][@"selected"] isEqual:@1]);
+        WAIT([Snapshot()[@"windows"][1][@"selected"] isEqual:@1]);
         [middle selectWebView:middle.webViews[0]];
         CheckWindows(browser, NO);
         // Quit with a private window and a sheet in front.
@@ -527,7 +527,40 @@ void VeinTest(VeinBrowser *browser) {
         WAIT(!Snapshot() && [browser isStartPage:browser.webView.URL]);
     } else if ([phase isEqual:@"reopen"]) {
         Seed(browser, tabs);
+        // Rapid tab switches and interactive drags coalesce disk writes, then
+        // persist the final selection and strip order once idle.
+        NSString *home = NSProcessInfo.processInfo.environment[@"VEIN_TEST_HOME"];
+        NSString *profile = [home stringByAppendingPathComponent:@"Library/Application Support/Vein/profile.plist"];
         NSArray *views = tabs.webViews;
+        struct stat before, after;
+        CHECK(stat(profile.fileSystemRepresentation, &before) == 0);
+        for (int i = 0; i < 30; i++) [tabs selectWebView:views[i % 3]];
+        [tabs selectWebView:views[0]];
+        CHECK(stat(profile.fileSystemRepresentation, &after) == 0 && before.st_ino == after.st_ino);
+        WAIT([Snapshot()[@"windows"][0][@"selected"] isEqual:@0]);
+        CHECK(stat(profile.fileSystemRepresentation, &after) == 0 && before.st_ino != after.st_ino);
+
+        before = after;
+        [tabs setValue:@YES forKey:@"dragging"];
+        for (int i = 0; i < 6; i++) [tabs moveWebView:views[0] toIndex:(i % 2) + 1];
+        [tabs moveWebView:views[0] toIndex:2];
+        [tabs selectWebView:views[0]];
+        NSDate *hold = [NSDate dateWithTimeIntervalSinceNow:0.35];
+        while (hold.timeIntervalSinceNow > 0) {
+            [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+        }
+        CHECK(stat(profile.fileSystemRepresentation, &after) == 0 && before.st_ino == after.st_ino);
+        [tabs setValue:@NO forKey:@"dragging"];
+        CHECK(stat(profile.fileSystemRepresentation, &after) == 0 && before.st_ino == after.st_ino);
+        WAIT([[Snapshot()[@"windows"][0][@"tabs"] lastObject] isEqual:Request(@"/three").URL.absoluteString] &&
+             [Snapshot()[@"windows"][0][@"selected"] isEqual:@2]);
+        // Restore Seed's order and selection for the reopen checks below.
+        [tabs moveWebView:views[0] toIndex:0];
+        [tabs selectWebView:views[2]];
+        WAIT([[Snapshot()[@"windows"][0][@"tabs"] firstObject] isEqual:Request(@"/three").URL.absoluteString] &&
+             [Snapshot()[@"windows"][0][@"selected"] isEqual:@2]);
+
+        views = tabs.webViews;
         [tabs closeWebView:views[1]];
         WAIT(tabs.webViews.count == 2);
         [tabs closeWebView:views[2]];
@@ -564,9 +597,6 @@ void VeinTest(VeinBrowser *browser) {
         CHECK([session clearRecoveryData:NULL]);
         // Selecting a cleared tab must not replace the profile with another
         // identical empty snapshot. Atomic profile writes change the inode.
-        NSString *home = NSProcessInfo.processInfo.environment[@"VEIN_TEST_HOME"];
-        NSString *profile = [home stringByAppendingPathComponent:@"Library/Application Support/Vein/profile.plist"];
-        struct stat before, after;
         CHECK(stat(profile.fileSystemRepresentation, &before) == 0);
         [tabs selectWebView:tabs.webViews.firstObject];
         CHECK(stat(profile.fileSystemRepresentation, &after) == 0 && before.st_ino == after.st_ino);
