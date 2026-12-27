@@ -38,11 +38,18 @@ static void Select(NSPopUpButton *picker, NSString *identifier) {
     CHECK([picker sendAction:picker.action to:picker.target]);
 }
 
+static NSWindow *OpenSettings(VeinBrowser *browser) {
+    NSMenu *menu = VeinMenu(browser, @"Vein");
+    CHECK([menu itemWithTitle:@"Settings…"]);
+    CHECK([menu performKeyEquivalent:Key(browser.window, @",", 43, NSEventModifierFlagCommand)]);
+    NSWindow *panel = browser.window.attachedSheet;
+    CHECK([panel.title isEqual:@"Settings"]);
+    return panel;
+}
+
 static void CheckWindows(NSPopUpButton *normalPicker) {
     VeinBrowser *other = [VeinPrivate openWindow];
-    NSMenu *menu = VeinMenu(other, @"Vein");
-    CHECK([menu performKeyEquivalent:Key(other.window, @",", 43, NSEventModifierFlagCommand)]);
-    NSWindow *panel = other.window.attachedSheet;
+    NSWindow *panel = OpenSettings(other);
     CHECK(Shows(panel.contentView, @"Open a regular window"));
     Tab(panel);
     NSPopUpButton *picker = (NSPopUpButton *)panel.firstResponder;
@@ -56,6 +63,30 @@ static void CheckWindows(NSPopUpButton *normalPicker) {
     CHECK([[(NSButton *)panel.firstResponder title] isEqual:@"Restore Defaults"]);
     [panel sendEvent:Key(panel, @"\033", 53, 0)];
     [other.window close];
+}
+
+// Replacing the last regular window keeps shared preferences and restores
+// access to the regular data store while a private window remains open.
+static VeinBrowser *CheckReplacement(VeinBrowser *original) {
+    VeinBrowser *private = [VeinPrivate openWindow];
+    [original.window performClose:nil];
+    CHECK(!original.webView && !private.webView.configuration.websiteDataStore.isPersistent);
+    NSWindow *privatePanel = OpenSettings(private);
+    NSButton *startup = (NSButton *)privatePanel.firstResponder;
+    CHECK(startup.state == NSControlStateValueOff);
+    Space(privatePanel);
+    CHECK(startup.state == NSControlStateValueOn);
+
+    VeinBrowser *replacement = [VeinBrowser openWindowWithPrivateDataStore:nil];
+    CHECK(!replacement.privateBrowsing && replacement.webView.configuration.websiteDataStore.isPersistent);
+    NSWindow *panel = OpenSettings(replacement);
+    CHECK([(NSButton *)panel.firstResponder state] == NSControlStateValueOn);
+    Space(panel);
+    CHECK(startup.state == NSControlStateValueOff && ![VeinSession restoreOnStartup:NULL]);
+    [panel sendEvent:Key(panel, @"\033", 53, 0)];
+    [privatePanel sendEvent:Key(privatePanel, @"\033", 53, 0)];
+    [private.window performClose:nil];
+    return replacement;
 }
 
 static void CheckFailures(NSWindow *panel, NSButton *startup, NSPopUpButton *picker, NSString *home) {
@@ -148,11 +179,7 @@ void VeinTest(VeinBrowser *browser) {
     NSArray *visits = @[@{@"id": @"sample", @"title": @"Saved page", @"time": [NSDate dateWithTimeIntervalSince1970:1],
                           @"url": @"http://127.0.0.1/saved"}];
 
-    NSMenu *menu = VeinMenu(browser, @"Vein");
-    CHECK([menu itemWithTitle:@"Settings…"]);
-    CHECK([menu performKeyEquivalent:Key(browser.window, @",", 43, NSEventModifierFlagCommand)]);
-    NSWindow *panel = browser.window.attachedSheet;
-    CHECK([panel.title isEqual:@"Settings"]);
+    NSWindow *panel = OpenSettings(browser);
     NSButton *startup = (NSButton *)panel.firstResponder;
     CHECK([startup isKindOfClass:NSButton.class] && [startup.title containsString:@"startup"]);
 
@@ -202,9 +229,9 @@ void VeinTest(VeinBrowser *browser) {
     CHECK(!panel.preventsApplicationTerminationWhenModal);
     CHECK([[VeinPermissions decisionsWithError:NULL] isEqual:permissions]);
     if ([stage isEqual:@"verify"]) {
+        NSMenu *menu = VeinMenu(browser, @"Vein");
         CHECK([VeinProfile setObject:@"invalid" forKey:@"search.provider" error:NULL]);
-        CHECK([menu performKeyEquivalent:Key(browser.window, @",", 43, NSEventModifierFlagCommand)]);
-        panel = browser.window.attachedSheet;
+        panel = OpenSettings(browser);
         [menu update];
         CHECK(![menu itemWithTitle:@"Settings…"].enabled && ![menu itemWithTitle:@"About Vein"].enabled);
         CHECK(Shows(panel.contentView, @"Choose a provider or Search Off"));
@@ -217,9 +244,11 @@ void VeinTest(VeinBrowser *browser) {
         [menu update];
         CHECK([menu itemWithTitle:@"Settings…"].enabled && [menu itemWithTitle:@"About Vein"].enabled);
         CheckAbout(browser);
+        browser = CheckReplacement(browser);
         CheckPrivacy(browser, NO);
         CheckPrivacy(browser, YES);
         CHECK([[VeinProfile objectForKey:record error:NULL] isEqual:visits]);
+        CHECK([[VeinPermissions decisionsWithError:NULL] isEqual:permissions]);
     }
     VeinTestPass(browser);
 }
