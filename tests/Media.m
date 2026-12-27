@@ -50,6 +50,15 @@ static NSButton *exitButton(WKWebView *view) {
     return nil;
 }
 
+static NSButton *cancelButton(NSView *root) {
+    if ([root isKindOfClass:NSButton.class] && [((NSButton *)root).title isEqual:@"Cancel"]) return (NSButton *)root;
+    for (NSView *child in root.subviews) {
+        NSButton *button = cancelButton(child);
+        if (button) return button;
+    }
+    return nil;
+}
+
 static void showVideo(WKWebView *view) {
     // After a tab switch, AppKit can report the window visible before
     // WebKit renders the selected document again. Wait for its first frame
@@ -187,7 +196,8 @@ void VeinTest(VeinBrowser *browser) {
     restored(view, browser);
     NSWindow *sheet = browser.window.attachedSheet;
     check(sheet.visible && browser.window.visible, @"navigation sheet remains available");
-    [browser.window endSheet:sheet returnCode:NSAlertFirstButtonReturn];
+    until(@"cancel button", ^BOOL{ return cancelButton(sheet.contentView) != nil; });
+    [cancelButton(sheet.contentView) performClick:nil];
     until(@"cancel navigation", ^BOOL{ return !sheet.visible && !browser.window.attachedSheet && !view.loading; });
     check(evaluate(view, @"document.querySelector('input').value === 'x'"), @"cancel preserves edited page");
     evaluate(view, @"document.querySelector('input').remove(); true");
