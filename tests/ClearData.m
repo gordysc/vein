@@ -187,6 +187,7 @@ static void Clear(VeinBrowser *browser, NSArray *categories, NSString *site, BOO
 // Exercise WebKit's completion-without-deletion case deterministically.
 // The real chooser, confirmation and result are covered above.
 @interface VeinClearData (ResetTest)
++ (NSDictionary *)sitesForRecords:(NSArray<WKWebsiteDataRecord *> *)records origins:(NSSet *)origins;
 - (void)confirm:(NSString *)site store:(WKWebsiteDataStore *)store;
 @end
 
@@ -245,6 +246,79 @@ static void CheckCacheRetry(VeinBrowser *browser, BOOL retained) {
     }
     Click(window.attachedSheet, @"OK");
     WAIT(!window.attachedSheet);
+}
+
+static void CheckSiteGrouping(void) {
+    Class clearData = NSClassFromString(@"VeinClearData");
+    NSArray<NSString *> *names = @[@"Example.COM", @"trailing.net.", @"127.0.0.1",
+                                   @"[::1]", @"xn--bcher-kva.example", @"localhost"];
+    NSMutableArray *edgeRecords = [NSMutableArray arrayWithCapacity:names.count];
+    for (NSString *name in names) {
+        CacheRecord *record = [CacheRecord new];
+        record.displayName = name;
+        [edgeRecords addObject:record];
+    }
+    NSSet *edgeOrigins = [NSSet setWithArray:@[
+        @"https://EXAMPLE.COM",
+        @"https://a.b.example.com:8443",
+        @"https://evil-example.com",
+        @"https://notexample.com",
+        @"https://example.com.other.org",
+        @"https://sub.trailing.net.",
+        @"https://trailing.net",
+        @"https://127.0.0.1:8000",
+        @"https://192.168.1.1",
+        @"https://[::1]:8443",
+        @"https://[::2]",
+        @"https://sub.xn--bcher-kva.example",
+        @"https://evil-xn--bcher-kva.example",
+        @"https://meet.localhost:8443",
+        @"https://team.invalid",
+        @"https://chat.team.invalid",
+        @""
+    ]];
+    NSDictionary *expected = @{
+        @"example.com": @YES,
+        @"trailing.net.": @YES,
+        @"127.0.0.1": @YES,
+        @"::1": @YES,
+        @"xn--bcher-kva.example": @YES,
+        @"localhost": @YES,
+        @"evil-example.com": @NO,
+        @"notexample.com": @NO,
+        @"example.com.other.org": @NO,
+        @"trailing.net": @NO,
+        @"192.168.1.1": @NO,
+        @"::2": @NO,
+        @"evil-xn--bcher-kva.example": @NO,
+        @"team.invalid": @NO,
+        @"chat.team.invalid": @NO,
+    };
+    CHECK([[clearData sitesForRecords:edgeRecords origins:edgeOrigins] isEqual:expected]);
+
+    // Large site/origin sets must resolve in O(origins * labels), not O(origins * domains).
+    NSMutableArray *records = [NSMutableArray arrayWithCapacity:10000];
+    for (NSUInteger i = 0; i < 10000; i++) {
+        CacheRecord *record = [CacheRecord new];
+        record.displayName = [NSString stringWithFormat:@"site%lu.example", (unsigned long)i];
+        [records addObject:record];
+    }
+    NSMutableSet *origins = [NSMutableSet setWithCapacity:1000];
+    for (NSUInteger i = 0; i < 250; i++) {
+        [origins addObject:[NSString stringWithFormat:@"https://site%lu.example", (unsigned long)i]];
+        [origins addObject:[NSString stringWithFormat:@"https://a.b.site%lu.example:8443", (unsigned long)(i + 250)]];
+        [origins addObject:[NSString stringWithFormat:@"https://evil-site%lu.example", (unsigned long)(i + 500)]];
+        [origins addObject:[NSString stringWithFormat:@"https://ungrouped%lu.invalid", (unsigned long)i]];
+    }
+    NSTimeInterval start = NSProcessInfo.processInfo.systemUptime;
+    NSDictionary *large = [clearData sitesForRecords:records origins:origins];
+    NSTimeInterval elapsed = NSProcessInfo.processInfo.systemUptime - start;
+    CHECK(large.count == 10500);
+    CHECK([large[@"site0.example"] isEqual:@YES]);
+    CHECK(large[@"a.b.site250.example"] == nil);
+    CHECK([large[@"evil-site500.example"] isEqual:@NO]);
+    CHECK([large[@"ungrouped0.invalid"] isEqual:@NO]);
+    CHECK(elapsed < 0.5);
 }
 
 void VeinTest(VeinBrowser *browser) {
@@ -415,6 +489,7 @@ void VeinTest(VeinBrowser *browser) {
             Clear(browser, @[], @"localhost", NO, nil);
             CheckCacheRetry(browser, NO);
             CheckCacheRetry(browser, YES);
+            CheckSiteGrouping();
             CHECK(([Record(permissions) isEqual:@{@"https://chat.team.invalid": grant}]));
 
             // The window is still interactive while WebKit enumerates sites.
