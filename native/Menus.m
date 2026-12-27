@@ -228,7 +228,13 @@ static NSMenu *fallbackMenu;
 - (VeinTabs *)tabs { return [self.browser featureOfClass:VeinTabs.class]; }
 - (VeinNavigation *)navigation { return [self.browser featureOfClass:VeinNavigation.class]; }
 
-- (void)openLocation:(id)sender { [self.browser focusAddress]; }
+- (void)openLocation:(id)sender {
+    // Command-L selects the draft without ending the current edit.
+    NSText *editor = self.browser.addressField.currentEditor;
+    if (editor) [editor selectAll:nil];
+    else [self.browser focusAddress];
+}
+
 - (void)newTab:(id)sender { [self.tabs openRequest:nil background:NO]; }
 - (void)closeTab:(id)sender {
     NSWindow *key = NSApp.keyWindow;

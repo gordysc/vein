@@ -206,12 +206,6 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
 }
 
 - (void)focusAddress {
-    // Refocusing the field itself ends the shared editor's current edit.
-    NSText *editor = _addressField.currentEditor;
-    if (editor) {
-        [editor selectAll:nil];
-        return;
-    }
     [self.window makeFirstResponder:_addressField];
     [_addressField selectText:nil];
 }

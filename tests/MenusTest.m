@@ -260,6 +260,17 @@ void VeinTest(VeinBrowser *browser) {
     WKWebView *form = [tabs openRequest:[NSURLRequest requestWithURL:first.URL] background:NO];
     WAIT(!form.loading && [form.title isEqual:@"First"]);
     WAIT([browser.addressField.stringValue isEqual:form.URL.absoluteString]);
+    // Home intentionally discards a draft. Back must resume updating the
+    // focused field, even if no other control took focus in between.
+    Shortcut(window, @"l", cmd);
+    [browser.addressField.currentEditor insertText:@"discard on Home"];
+    CHECK([NSApp sendAction:@selector(home:) to:browser from:nil]);
+    WAIT(!form.loading && [browser isStartPage:form.URL]);
+    CHECK(browser.addressField.currentEditor && !browser.addressField.stringValue.length);
+    Shortcut(window, @"[", cmd);
+    WAIT(!form.loading && [form.title isEqual:@"First"]);
+    WAIT([browser.addressField.currentEditor.string isEqual:form.URL.absoluteString]);
+
     CheckFocus(browser);
     [browser focusAddress];
     [browser.addressField.currentEditor insertText:@"draft for the form"];
