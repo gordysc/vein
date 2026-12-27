@@ -44,11 +44,18 @@ if grep -q 'private' log; then exit 1; fi
 
 cat >Makefile <<'MAKE'
 test:
+	@echo 'Running tests/profile.sh'
+	@echo 'Profile failure signin second timeout' >&2
+	@echo 'Profile failure signin private timeout' >&2
+	@echo 'Profile failure signin second timeout /private/example' >&2
 	@echo 'Running tests/window.sh'
+	@echo 'Profile failure signin first timeout' >&2
 	@echo 'http://127.0.0.1:12345/?private' >&2
 	@exit 1
 MAKE
 
 if bash "$check" >log 2>&1; then exit 1; fi
+grep -Fxq 'Profile failure signin second timeout' log
+test "$(grep -c '^Profile failure' log)" -eq 1
 grep -Fxq 'Running tests/window.sh' log
 if grep -q 'private' log; then exit 1; fi
