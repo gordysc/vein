@@ -12,16 +12,13 @@ the attachment and logout revocation. It does not exercise Vein.
 
 ## App automation
 
-Integration is pending. The fixture checks above can run independently.
-The following commands require the window test launcher (#4), tab support
-(#9), error handling (#8), popup support (#12), transfers (#20) and media
-(#24) in the same checkout. No integrated result is recorded yet.
-
 Build from the checkout root and run the following commands. The runner starts
 two fresh sites and a separate copy of Vein with a temporary home for each
 test. Append `journey` or `tabs` to the last command to isolate a failure.
+Each wait allows ten seconds and the launcher allows two minutes per app.
 A failed assertion or timeout returns a nonzero exit code. The last
-`Journey` line names the step.
+`Journey` line names the step. The runner omits raw compiler and WebKit
+diagnostics because they can contain private paths.
 
 ```sh
 make build
@@ -42,6 +39,25 @@ python3 -B tests/journeys/run.py build/Vein.app/Contents/MacOS/Vein
   a one-second pause before cycling and after each pair of rounds. Memory
   excludes WebKit helper processes. Compare the later samples to distinguish
   startup costs from ongoing growth.
+
+## Reference run
+
+On 2026-12-27, three runs from a clean export of `2b23095` passed both
+drivers on a Mac15,9 with an Apple M3 Max, 128 GiB RAM, macOS 27.3
+(26C62), Xcode 27.3 and Blood 0.0.25. This local integration combined
+main `8be9046`, error recovery `3f65f94`, transfers and popup handling
+`5e50173` and media `d90fae2`. Each run used fresh profiles and ports.
+
+| Run | Launch (ms) | Initial RSS (MiB) | Round 2 | Round 4 | Round 6 | Round 8 | Round 10 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 934 | 99.6 | 107.5 | 111.9 | 112.1 | 108.5 | 108.3 |
+| 2 | 789 | 106.2 | 113.1 | 107.4 | 111.8 | 107.9 | 112.3 |
+| 3 | 840 | 104.2 | 111.2 | 109.6 | 105.8 | 106.2 | 106.4 |
+
+All 90 tab closures completed. No closed views remained at any sample.
+RSS finished 2.2 to 8.7 MiB above launch, with no sustained rise across
+the later rounds. No hangs or release blockers appeared in these journeys.
+The desktop checklist remains manual.
 
 ## Recording a run
 

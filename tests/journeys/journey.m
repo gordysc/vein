@@ -126,5 +126,6 @@ void VeinTest(VeinBrowser *browser) {
     loaded(desk, site(@"DESK_PORT", @"/signed-out"), @"Signed out");
     evaluate(desk, @"void fetch('/desk/items').then(r => window.probeStatus = r.status)");
     waitFor(^BOOL{ return [evaluate(desk, @"window.probeStatus === 403") boolValue]; });
+    begin(@"close the test window");
     VeinTestPass(browser);
 }

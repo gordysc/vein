@@ -68,5 +68,6 @@ void VeinTest(VeinBrowser *browser) {
             }
         }
     }
+    begin(@"close the test window");
     VeinTestPass(browser);
 }
