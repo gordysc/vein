@@ -47,14 +47,21 @@ static Devices Mask(Choices choices, BOOL allow) {
            ([choices[@"microphone"] isEqual:@(allow)] ? Microphone : 0);
 }
 
-static BOOL SystemAllows(AVMediaType type) {
-    AVAuthorizationStatus status = [AVCaptureDevice authorizationStatusForMediaType:type];
+static BOOL SystemAllows(AVAuthorizationStatus status) {
     return status == AVAuthorizationStatusAuthorized || status == AVAuthorizationStatusNotDetermined;
 }
 
+@interface VeinPermissionDocument : NSObject
+@property(nonatomic, copy) NSString *origin;
+@property(nonatomic) id provisional;
+@property(nonatomic) Devices stopped;
+@end
+@implementation VeinPermissionDocument
+@end
+
 @interface VeinPermissions ()
 @property(nonatomic, weak) VeinBrowser *browser;
-@property(nonatomic) NSMapTable<WKWebView *, NSString *> *committed;
+@property(nonatomic) NSMapTable<WKWebView *, VeinPermissionDocument *> *documents;
 @property(nonatomic) NSButton *stopButton;
 // Only the selected tab may request or retain access.
 @property(nonatomic, weak) WKWebView *owner;
@@ -69,12 +76,12 @@ VEIN_FEATURE(VeinPermissions)
 - (instancetype)initWithBrowser:(VeinBrowser *)browser {
     if ((self = [super init])) {
         _browser = browser;
-        _committed = [NSMapTable weakToStrongObjectsMapTable];
+        _documents = [NSMapTable weakToStrongObjectsMapTable];
         if (!windows) windows = [NSHashTable weakObjectsHashTable];
         [windows addObject:self];
         VeinAddMenuItem(VeinMenu(browser, @"Vein"), @"Site Permissions…", @"", 0,
                         self, @selector(showPermissions:));
-        _stopButton = [NSButton buttonWithTitle:@"Stop capture" target:self action:@selector(stop:)];
+        _stopButton = [NSButton buttonWithTitle:@"Stop capture" target:self action:@selector(stopCapture:)];
         _stopButton.hidden = YES;
         [browser.trailingControls addArrangedSubview:_stopButton];
     }
@@ -109,7 +116,7 @@ invalid:
 
 - (NSString *)normalOrigin {
     if (!self.owner.configuration.websiteDataStore.isPersistent) return nil;
-    return [self.committed objectForKey:self.owner];
+    return [self.documents objectForKey:self.owner].origin;
 }
 
 + (NSSet<NSString *> *)activeOrigins {
@@ -128,7 +135,7 @@ invalid:
 + (BOOL)resetOrigins:(NSSet<NSString *> *)origins device:(NSString *)device error:(NSError **)error {
     for (VeinPermissions *feature in windows.allObjects) {
         NSString *origin = feature.normalOrigin;
-        if (origin && (!origins || [origins containsObject:origin])) [feature stop:nil];
+        if (origin && (!origins || [origins containsObject:origin])) [feature endAccess];
     }
     if (!origins) return [VeinProfile setObject:nil forKey:ProfileKey error:error];
     NSMutableDictionary *records = [[self decisionsWithError:error] mutableCopy];
@@ -141,14 +148,14 @@ invalid:
     return [VeinProfile setObject:records.count ? records : nil forKey:ProfileKey error:error];
 }
 
-- (BOOL)remember:(BOOL)allow devices:(Devices)devices origin:(NSString *)origin {
-    NSMutableDictionary *records = [[VeinPermissions decisionsWithError:NULL] mutableCopy];
+- (BOOL)remember:(BOOL)allow devices:(Devices)devices origin:(NSString *)origin error:(NSError **)error {
+    NSMutableDictionary *records = [[VeinPermissions decisionsWithError:error] mutableCopy];
     if (!records) return NO;
     NSMutableDictionary *choices = [records[origin] mutableCopy] ?: [NSMutableDictionary dictionary];
     if (devices & Camera) choices[@"camera"] = @(allow);
     if (devices & Microphone) choices[@"microphone"] = @(allow);
     records[origin] = choices;
-    return [VeinProfile setObject:records forKey:ProfileKey error:NULL];
+    return [VeinProfile setObject:records forKey:ProfileKey error:error];
 }
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
@@ -177,8 +184,11 @@ invalid:
         alert.informativeText = @"Forgetting a choice stops capture for that site. Vein will ask again.";
         alert.accessoryView = list;
         [alert addButtonWithTitle:@"Forget Selected"];
+    } else if (error) {
+        alert.informativeText = @"Vein could not read site permissions. Forget all camera and microphone choices to reset them.";
+        [alert addButtonWithTitle:@"Forget All"];
     } else {
-        alert.informativeText = error.localizedDescription ?: @"No saved camera or microphone choices.";
+        alert.informativeText = @"No saved camera or microphone choices.";
     }
     dispatch_block_t restore = VeinCaptureFocus(self.browser);
     [alert beginSheetModalForWindow:self.browser.window completionHandler:^(NSModalResponse result) {
@@ -186,33 +196,31 @@ invalid:
         if (result != NSAlertSecondButtonReturn) return;
         NSArray *pair = list.selectedItem.representedObject;
         NSError *failure = nil;
-        if (![VeinPermissions resetOrigins:[NSSet setWithObject:pair[0]] device:pair[1] error:&failure]) {
-            [self.browser.window presentError:failure];
-        }
+        BOOL saved = error ? [VeinPermissions resetOrigins:nil error:&failure] :
+            [VeinPermissions resetOrigins:[NSSet setWithObject:pair[0]] device:pair[1] error:&failure];
+        if (!saved) [self.browser.window presentError:failure];
     }];
 }
 
-- (BOOL)systemAllowsDevices:(Devices)devices {
-    return (!(devices & Camera) || SystemAllows(AVMediaTypeVideo)) &&
-           (!(devices & Microphone) || SystemAllows(AVMediaTypeAudio));
-}
-
-- (BOOL)current:(WKWebView *)view origin:(NSString *)origin {
-    return view == self.browser.webView && self.browser.window.isVisible &&
-           !self.browser.window.isMiniaturized &&
-           [[self.committed objectForKey:view] isEqual:origin] && [PageOrigin(view.URL) isEqual:origin];
+- (AVAuthorizationStatus)authorizationForMediaType:(AVMediaType)type {
+    return [AVCaptureDevice authorizationStatusForMediaType:type];
 }
 
 - (uint8_t)decisionFor:(WKWebView *)view origin:(NSString *)origin devices:(Devices)devices {
-    BOOL current = [self current:view origin:origin];
+    VeinPermissionDocument *document = [self.documents objectForKey:view];
+    BOOL current = view == self.browser.webView && self.browser.window.isVisible &&
+        !self.browser.window.isMiniaturized && !document.provisional &&
+        [document.origin isEqual:origin] && [PageOrigin(view.URL) isEqual:origin];
     NSDictionary *records = @{};
     if (current && view.configuration.websiteDataStore.isPersistent) {
         records = [VeinPermissions decisionsWithError:NULL];
         if (!records) return Deny;
     }
     Choices saved = records[origin];
-    return vein_permission_decision(devices, current, [self systemAllowsDevices:devices],
-                                    Mask(saved, YES), Mask(saved, NO));
+    BOOL systemOK = (!(devices & Camera) || SystemAllows([self authorizationForMediaType:AVMediaTypeVideo])) &&
+                    (!(devices & Microphone) || SystemAllows([self authorizationForMediaType:AVMediaTypeAudio]));
+    return vein_permission_decision(devices, current, systemOK, Mask(saved, YES),
+                                    Mask(saved, NO) | document.stopped);
 }
 
 - (void)webView:(WKWebView *)view requestMediaCapturePermissionForOrigin:(WKSecurityOrigin *)origin
@@ -272,14 +280,24 @@ invalid:
         uint8_t choice = vein_permission_reply(decision, current, result == NSAlertSecondButtonReturn,
             result == NSAlertFirstButtonReturn, remember, view.configuration.websiteDataStore.isPersistent);
         BOOL allow = choice & 1;
-        if ((choice & 2) && ![self remember:allow devices:decision origin:key]) allow = NO;
+        NSError *error = nil;
+        if ((choice & 2) && ![self remember:allow devices:decision origin:key error:&error]) allow = NO;
         if (allow) self.granted |= devices;
         if (!self.granted) self.owner = nil;
         finish(allow ? WKPermissionDecisionGrant : WKPermissionDecisionDeny);
+        if (error) [self.browser.window presentError:error];
     }];
 }
 
-- (void)stop:(id)sender {
+- (void)stopCapture:(id)sender {
+    WKWebView *view = self.browser.webView;
+    VeinPermissionDocument *document = [self.documents objectForKey:view];
+    document.stopped |= self.granted | ActiveDevices(view);
+    if (self.owner) [self endAccess];
+    else [self refreshCapture:view];
+}
+
+- (void)endAccess {
     WKWebView *view = self.owner;
     Devices granted = self.granted;
     self.owner = nil;
@@ -296,6 +314,11 @@ invalid:
     if (granted & Microphone) [view setMicrophoneCaptureState:WKMediaCaptureStateNone completionHandler:nil];
 }
 
+static Devices ActiveDevices(WKWebView *view) {
+    return (view.cameraCaptureState != WKMediaCaptureStateNone ? Camera : 0) |
+           (view.microphoneCaptureState != WKMediaCaptureStateNone ? Microphone : 0);
+}
+
 static char CaptureObserver;
 - (void)configureWebView:(WKWebView *)view {
     [view addObserver:self forKeyPath:@"cameraCaptureState" options:0 context:&CaptureObserver];
@@ -308,9 +331,15 @@ static char CaptureObserver;
         [super observeValueForKeyPath:path ofObject:object change:change context:context];
         return;
     }
-    WKWebView *view = object;
-    Devices active = (view.cameraCaptureState != WKMediaCaptureStateNone ? Camera : 0) |
-                     (view.microphoneCaptureState != WKMediaCaptureStateNone ? Microphone : 0);
+    [self refreshCapture:object];
+}
+
+- (void)didShowWebView:(WKWebView *)view {
+    [self refreshCapture:view];
+}
+
+- (void)refreshCapture:(WKWebView *)view {
+    Devices active = ActiveDevices(view);
     // A delayed start after Stop, a switch or revocation must not restore capture.
     Devices allowed = view == self.owner ? self.granted : 0;
     if (view == self.browser.webView) {
@@ -322,23 +351,34 @@ static char CaptureObserver;
 }
 
 - (void)willHideWebView:(WKWebView *)view {
-    if (self.owner == view) [self stop:nil];
+    if (self.owner == view) [self endAccess];
     self.stopButton.hidden = YES;
 }
 
 - (void)invalidateDocument:(WKWebView *)view {
-    [self.committed removeObjectForKey:view];
-    if (self.owner == view) [self stop:nil];
+    [self.documents removeObjectForKey:view];
+    if (self.owner == view) [self endAccess];
 }
 
 - (void)webView:(WKWebView *)view didStartProvisionalNavigation:(WKNavigation *)navigation {
-    [self invalidateDocument:view];
+    [self.documents objectForKey:view].provisional = navigation ?: NSNull.null;
+    if (self.owner == view) [self endAccess];
+}
+
+- (void)webView:(WKWebView *)view didFailProvisionalNavigation:(WKNavigation *)navigation
+      withError:(NSError *)error {
+    // A superseded navigation can fail after its successor has started.
+    VeinPermissionDocument *document = [self.documents objectForKey:view];
+    if (document.provisional == (navigation ?: NSNull.null)) document.provisional = nil;
 }
 
 - (void)webView:(WKWebView *)view didCommitNavigation:(WKNavigation *)navigation {
     [self invalidateDocument:view];
     NSString *origin = PageOrigin(view.URL);
-    if (origin) [self.committed setObject:origin forKey:view];
+    if (!origin) return;
+    VeinPermissionDocument *document = [VeinPermissionDocument new];
+    document.origin = origin;
+    [self.documents setObject:document forKey:view];
 }
 
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)view {
@@ -352,7 +392,7 @@ static char CaptureObserver;
 }
 
 - (void)windowWillClose {
-    [self stop:nil];
+    [self endAccess];
     [windows removeObject:self];
 }
 @end

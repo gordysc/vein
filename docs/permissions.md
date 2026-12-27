@@ -22,7 +22,9 @@ uncommitted pages, origin mismatches and overlapping prompts.
   The next request for the forgotten device requires a new decision.
 - The toolbar shows **Stop camera**, **Stop microphone** or **Stop camera
   and microphone** for active or muted capture. Stopping ends capture in
-  this tab and keeps saved choices. macOS can still block access. Check
+  this tab and blocks those devices until the next document commits, even
+  if the site has a saved Allow. A failed navigation keeps the block in
+  effect. macOS can still block access. Check
   **System Settings → Privacy & Security** for system permissions.
 
 ## Public WebKit capabilities
@@ -33,6 +35,7 @@ uncommitted pages, origin mismatches and overlapping prompts.
 | Location | The public `requestGeolocationPermissionForOrigin` delegate callback starts on macOS 27. Vein returns deny. Earlier systems expose no equivalent public decision callback. Vein requests no location authorization. |
 | Notifications | WKUIDelegate exposes no public website notification permission callback on macOS. Vein provides no notification bridge or push registration. |
 | Clipboard | No public per-origin WKUIDelegate callback. Vein grants no persistent clipboard access. WebKit controls web clipboard APIs and paste interactions. User-initiated editing commands remain available. |
+| Display capture | No public WKUIDelegate permission callback for screen sharing. Vein offers no display capture bridge or controls. |
 | Motion and orientation | The public permission callback is unavailable on macOS. |
 
 A capability without a public callback cannot be vetoed by this delegate.

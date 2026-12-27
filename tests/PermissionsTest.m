@@ -1,6 +1,8 @@
 #import "TestApp.h"
 #import "Contexts.h"
 #import "Permissions.h"
+#import "Profile.h"
+#import <AVFoundation/AVFoundation.h>
 #import <objc/runtime.h>
 
 #define CHECK(ok) do { if (!(ok)) { fprintf(stderr, "Permission check failed at %d\n", __LINE__); exit(1); } } while (0)
@@ -50,8 +52,11 @@
 @implementation PermissionBrowser
 @end
 
-static BOOL systemOK = YES;
-static BOOL SimulateOS(id self, SEL selector, uint8_t devices) { return systemOK; }
+static AVAuthorizationStatus video = AVAuthorizationStatusAuthorized;
+static AVAuthorizationStatus audio = AVAuthorizationStatusNotDetermined;
+static AVAuthorizationStatus SimulateOS(id self, SEL selector, AVMediaType type) {
+    return [type isEqual:AVMediaTypeVideo] ? video : audio;
+}
 static VeinPermissions *permissions;
 static VeinContexts *contexts;
 static PermissionBrowser *host;
@@ -114,7 +119,7 @@ void VeinTest(VeinBrowser *browser) {
     CHECK([browser featureOfClass:api]);
     CHECK([browser.webView.UIDelegate isKindOfClass:NSClassFromString(@"VeinContexts")]);
     Class simulation = objc_allocateClassPair(api, "SimulatedPermissions", 0);
-    SEL status = NSSelectorFromString(@"systemAllowsDevices:");
+    SEL status = NSSelectorFromString(@"authorizationForMediaType:");
     CHECK(class_addMethod(simulation, status, (IMP)SimulateOS,
                           method_getTypeEncoding(class_getInstanceMethod(api, status))));
     objc_registerClassPair(simulation);
@@ -134,12 +139,39 @@ void VeinTest(VeinBrowser *browser) {
     host.webView = a;
     WKMediaCaptureType camera = WKMediaCaptureTypeCamera;
     WKMediaCaptureType mic = WKMediaCaptureTypeMicrophone;
+    PermissionFrame *foreign = [PermissionFrame new];
+    foreign.webView = b;
+    PermissionFrame *source = [PermissionFrame new];
+    source.webView = a;
+    source.isMainFrame = YES;
+    [contexts webView:(id)a requestMediaCapturePermissionForOrigin:(id)foreign
+        initiatedByFrame:(id)source type:camera decisionHandler:^(WKPermissionDecision decision) {
+            CHECK(decision == WKPermissionDecisionDeny);
+            replies++;
+        }];
+    CHECK(replies == 1);
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 270000
+    if (@available(macOS 27.0, *)) {
+        [contexts webView:(id)a requestGeolocationPermissionForOrigin:(id)source
+            initiatedByFrame:(id)source decisionHandler:^(WKPermissionDecision decision) {
+                CHECK(decision == WKPermissionDecisionDeny);
+                replies++;
+            }];
+        CHECK(replies == 2);
+    }
+#endif
     Request(b, camera, YES); Expect(WKPermissionDecisionDeny);
     Request(a, camera, NO); Expect(WKPermissionDecisionDeny);
     Request(a, (WKMediaCaptureType)99, YES); Expect(WKPermissionDecisionDeny);
     NSAlert *prompt = Request(a, camera, YES);
     CHECK([prompt.messageText containsString:@"camera"] && [prompt.informativeText containsString:first]);
     Choose(prompt, NSModalResponseCancel, NO);
+    prompt = Request(a, mic, YES);
+    CHECK(prompt);
+    audio = AVAuthorizationStatusRestricted;
+    [host.window endSheet:prompt.window returnCode:NSAlertSecondButtonReturn];
+    Expect(WKPermissionDecisionDeny);
+    audio = AVAuthorizationStatusAuthorized;
     Choose(Request(a, mic, YES), NSAlertFirstButtonReturn, YES);
     Request(a, mic, YES); Expect(WKPermissionDecisionDeny);
     Choose(Request(a, camera, YES), NSAlertSecondButtonReturn, NO);
@@ -147,27 +179,46 @@ void VeinTest(VeinBrowser *browser) {
     Choose(Request(a, camera, YES), NSAlertSecondButtonReturn, YES);
     Request(a, camera, YES); Expect(WKPermissionDecisionGrant);
     Request(a, WKMediaCaptureTypeCameraAndMicrophone, YES); Expect(WKPermissionDecisionDeny);
-    systemOK = NO;
+    video = AVAuthorizationStatusDenied;
     Request(a, camera, YES); Expect(WKPermissionDecisionDeny);
-    systemOK = YES;
+    video = AVAuthorizationStatusAuthorized;
     a.cameraCaptureState = WKMediaCaptureStateActive;
     NSButton *stop = host.trailingControls.arrangedSubviews.firstObject;
     CHECK(!stop.hidden && [stop.title containsString:@"camera"]);
     [stop performClick:nil];
     CHECK(stop.hidden && a.cameraCaptureState == WKMediaCaptureStateNone);
+    Request(a, camera, YES); Expect(WKPermissionDecisionDeny);
+    a.cameraCaptureState = WKMediaCaptureStateActive;
+    CHECK(stop.hidden && a.cameraCaptureState == WKMediaCaptureStateNone);
+    [permissions webView:(id)a didCommitNavigation:nil];
+    Request(a, camera, YES); Expect(WKPermissionDecisionGrant);
+    a.cameraCaptureState = WKMediaCaptureStateActive;
     [permissions willHideWebView:(id)a];
+    CHECK(stop.hidden && a.cameraCaptureState == WKMediaCaptureStateNone);
     host.webView = b;
     Request(a, camera, YES); Expect(WKPermissionDecisionDeny);
     prompt = Request(b, camera, YES);
     CHECK([prompt.informativeText containsString:second]);
-    [permissions webView:(id)b didStartProvisionalNavigation:nil];
+    WKNavigation *old = (id)[NSObject new];
+    WKNavigation *latest = (id)[NSObject new];
+    NSError *cancelled = [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorCancelled userInfo:nil];
+    [permissions webView:(id)b didStartProvisionalNavigation:old];
     Expect(WKPermissionDecisionDeny);
-    [permissions webView:(id)b didCommitNavigation:nil];
+    [permissions webView:(id)b didStartProvisionalNavigation:latest];
+    [permissions webView:(id)b didFailProvisionalNavigation:old withError:cancelled];
+    Request(b, camera, YES); Expect(WKPermissionDecisionDeny);
+    [permissions webView:(id)b didFailProvisionalNavigation:latest withError:cancelled];
     Choose(Request(b, camera, YES), NSAlertSecondButtonReturn, YES);
+    prompt = Request(b, WKMediaCaptureTypeCameraAndMicrophone, YES);
+    CHECK([prompt.messageText containsString:@"microphone"] && [prompt.informativeText containsString:@"camera"]);
+    Choose(prompt, NSAlertSecondButtonReturn, NO);
+    b.microphoneCaptureState = WKMediaCaptureStateActive;
     b.cameraCaptureState = WKMediaCaptureStateMuted;
     CHECK(!stop.hidden && [[api activeOrigins] containsObject:second]);
+    CHECK([stop.title containsString:@"camera and microphone"]);
     CHECK([api resetOrigins:[NSSet setWithObject:second] error:NULL]);
     CHECK(stop.hidden && b.cameraCaptureState == WKMediaCaptureStateNone);
+    CHECK(b.microphoneCaptureState == WKMediaCaptureStateNone);
     CHECK(![api decisionsWithError:NULL][second] && [api decisionsWithError:NULL][first].count == 2);
     CHECK(Request(b, camera, YES));
     [permissions willCloseWebView:(id)b];
@@ -201,8 +252,18 @@ void VeinTest(VeinBrowser *browser) {
     CHECK(Request(a, camera, YES));
     [permissions willHideWebView:(id)a];
     Expect(WKPermissionDecisionDeny);
-    [permissions willCloseWebView:(id)a];
+    Class profile = NSClassFromString(@"VeinProfile");
+    CHECK([profile setObject:@"invalid" forKey:@"permissions.media" error:NULL]);
+    Request(a, camera, YES); Expect(WKPermissionDecisionDeny);
+    CHECK([api resetOrigins:nil error:NULL]);
+    CHECK(Request(a, mic, YES));
+    [permissions webViewWebContentProcessDidTerminate:(id)a];
+    Expect(WKPermissionDecisionDeny);
+    [permissions webView:(id)a didCommitNavigation:nil];
+    CHECK(Request(a, mic, YES));
     [permissions windowWillClose];
+    Expect(WKPermissionDecisionDeny);
+    [permissions willCloseWebView:(id)a];
     [host.window close];
     VeinTestPass(browser);
 }
