@@ -41,9 +41,11 @@ void VeinTest(VeinBrowser *browser) {
     WKWebView *view = browser.webView;
     VeinNavigation *controls = [browser featureOfClass:NSClassFromString(@"VeinNavigation")];
     NSURL *base = [NSURL URLWithString:NSProcessInfo.processInfo.environment[@"VEIN_ERRORS_URL"]];
+    Check(controls && [base.host isEqualToString:@"127.0.0.1"]);
     NSURL *target = [NSURL URLWithString:@"recover?q=%3Cscript%3E&b=2" relativeToURL:base].absoluteURL;
     __block WKNavigation *first;
     __block WKBackForwardListItem *original;
+    __block NSView *firstDrop;
     __block int step = 0;
     [NSTimer scheduledTimerWithTimeInterval:0.05 repeats:YES block:^(NSTimer *timer) {
         if (view.loading && step != 5) return;
@@ -55,6 +57,10 @@ void VeinTest(VeinBrowser *browser) {
             if (![view.title isEqualToString:@"First page"]) return;
             original = view.backForwardList.currentItem;
             Check(original);
+            Fail(view, first, target, NSURLErrorCancelled);
+            Check(!Panel(view) && !view.hidden);
+            Fail(view, first, target, NSURLErrorServerCertificateUntrusted);
+            Check(!Panel(view) && !view.hidden);
             Fail(view, first, target, NSURLErrorCannotFindHost);
             Check(Find(Panel(view), @"Server not found"));
             Click(view, @"Back");
@@ -66,6 +72,8 @@ void VeinTest(VeinBrowser *browser) {
             Check(view.hidden && Find(Panel(view), @"You’re offline"));
             NSTextField *destination = (NSTextField *)Find(Panel(view), @"VeinFailureDestination");
             Check([destination.stringValue isEqualToString:target.absoluteString]);
+            [browser.window.contentView layoutSubtreeIfNeeded];
+            Check(Panel(view).frame.size.height > 0 && NSContainsRect(view.frame, Panel(view).frame));
             Check(!Find(Panel(view), @"<b>untrusted page text</b>"));
             Click(view, @"Retry");
             break;
@@ -92,10 +100,16 @@ void VeinTest(VeinBrowser *browser) {
             Check(!Panel(view) && [view.URL isEqual:base]);
             [view loadRequest:[NSURLRequest requestWithURL:[base URLByAppendingPathComponent:@"stall"]]];
             break;
-        case 5:
+        case 5: {
             if (!controls.canStop) return;
+            // A late failure for an older request cannot replace the pending page.
+            NSError *late = [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorTimedOut
+                                            userInfo:@{NSURLErrorFailingURLErrorKey:base}];
+            [view.navigationDelegate webView:view didFailProvisionalNavigation:first withError:late];
+            Check(!Panel(view) && !view.hidden);
             [controls stop:nil];
             break;
+        }
         case 6:
             Check(!Panel(view) && !view.hidden);
             [view loadRequest:[NSURLRequest requestWithURL:[base URLByAppendingPathComponent:@"unavailable"]]];
@@ -103,10 +117,23 @@ void VeinTest(VeinBrowser *browser) {
         case 7:
             if (![view.title isEqualToString:@"Server supplied this body"]) return;
             Check(!Panel(view) && !view.hidden);
+            [view loadRequest:[NSURLRequest requestWithURL:[base URLByAppendingPathComponent:@"drop"]]];
+            break;
+        case 8:
+            if (!Panel(view)) return;
+            Check(Find(Panel(view), [base URLByAppendingPathComponent:@"drop"].absoluteString));
+            firstDrop = Panel(view);
+            Click(view, @"Retry");
+            break;
+        case 9:
+            if (!Panel(view) || Panel(view) == firstDrop) return;
+            Click(view, @"Back");
+            Check(!Panel(view) && !view.hidden && [view.title isEqualToString:@"Server supplied this body"]);
             [timer invalidate];
             VeinTestPass(browser);
             return;
         }
+        fprintf(stderr, "Recovery step %d passed\n", step);
         step++;
     }];
 }

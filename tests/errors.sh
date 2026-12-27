@@ -20,6 +20,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/stall":
             done.wait(30)
             return
+        if path == "/drop":
+            self.close_connection = True
+            return
         status = 200
         title = "First page"
         if path == "/recover":
