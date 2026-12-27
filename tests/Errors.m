@@ -1,5 +1,6 @@
 #import "TestApp.h"
 #import "Navigation.h"
+#import "Tabs.h"
 
 #define Check(condition) do { \
     if (!(condition)) { fprintf(stderr, "Recovery check failed at line %d: %s\n", __LINE__, #condition); exit(1); } \
@@ -72,6 +73,24 @@ static WKBackForwardListItem *EvictedTarget(VeinBrowser *browser, NSURL *base, N
         Wait(^BOOL{ return !view.loading && [view.URL isEqual:url]; });
     }
     return target;
+}
+
+static void CheckBackgroundCrash(VeinBrowser *browser, NSURL *base) {
+    VeinTabs *tabs = [browser featureOfClass:VeinTabs.class];
+    WKWebView *first = browser.webView;
+    Wait(^BOOL{ return !first.loading; });
+    WKWebView *second = [tabs openRequest:[NSURLRequest requestWithURL:base] background:YES];
+    Wait(^BOOL{ return !second.loading && [second.title isEqual:@"First page"]; });
+    [second.navigationDelegate webViewWebContentProcessDidTerminate:second];
+    Check(browser.webView == first && !first.hidden && !Panel(first));
+    [tabs selectWebView:second];
+    NSView *retry = Find(Panel(second), @"Retry");
+    Check(retry && browser.window.firstResponder == retry);
+    Click(second, @"Retry");
+    Wait(^BOOL{ return !second.hidden && !second.loading && !Panel(second); });
+    [tabs closeWebView:second];
+    Wait(^BOOL{ return browser.webView == first; });
+    Check(!first.hidden && !Panel(first));
 }
 
 static void CheckHistory(VeinBrowser *browser, NSURL *base) {
@@ -210,6 +229,7 @@ void VeinTest(VeinBrowser *browser) {
     NSURL *base = [NSURL URLWithString:NSProcessInfo.processInfo.environment[@"VEIN_ERRORS_URL"]];
     NSURL *other = [NSURL URLWithString:NSProcessInfo.processInfo.environment[@"VEIN_ERRORS_OTHER"]];
     Check(controls && [base.host isEqual:@"127.0.0.1"] && [other.host isEqual:@"127.0.0.1"]);
+    CheckBackgroundCrash(browser, base);
     CheckHistory(browser, base);
     CheckInterruptedHistory(browser, base, other, NO);
     CheckInterruptedHistory(browser, base, other, YES);
