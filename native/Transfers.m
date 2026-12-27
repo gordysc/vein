@@ -64,27 +64,36 @@ static void DiscardStaging(NSURL *directory) {
 @property(nonatomic) NSURL *incomingDirectory;
 @property(nonatomic) BOOL received;
 @property(atomic) BOOL copyCancelled;
-@property(nonatomic) NSButton *saveAs;
 @property(nonatomic) VeinTransferState state;
-@property(nonatomic) NSStackView *row;
-@property(nonatomic) NSTextField *title;
-@property(nonatomic) NSTextField *detail;
-@property(nonatomic) NSButton *button;
+@property(nonatomic, readonly) NSStackView *row;
+@property(nonatomic, readonly) NSTextField *title;
+@property(nonatomic, readonly) NSTextField *detail;
+@property(nonatomic, readonly) NSButton *button;
+@property(nonatomic, readonly) NSButton *saveAs;
 @property(nonatomic, copy) dispatch_block_t deferredDestination;
-@property(nonatomic) NSTimer *timer;
 - (instancetype)initWithOwner:(VeinTransfers *)owner view:(WKWebView *)view download:(WKDownload *)download;
+- (NSView *)ensureRowView;
+- (void)detachRowView;
+- (void)updateProgress;
 - (void)cancel;
 @end
 
-@interface VeinTransfers ()
+@interface VeinTransfers () <NSTableViewDataSource, NSTableViewDelegate>
 @property(nonatomic, weak) VeinBrowser *browser;
 @property(nonatomic, weak) WKWebView *uploadView;
 @property(nonatomic) NSSavePanel *picker;
 @property(nonatomic) NSMutableArray<VeinTransfer *> *items;
+@property(nonatomic) NSMutableSet<VeinTransfer *> *activeTransfers;
 @property(nonatomic) NSHashTable<WKWebView *> *prompted;
 @property(nonatomic) NSStackView *shelf;
-@property(nonatomic) NSStackView *rows;
+@property(nonatomic) NSScrollView *scrollView;
+@property(nonatomic) NSTableView *tableView;
+@property(nonatomic) NSTextField *emptyLabel;
+@property(nonatomic) NSTimer *progressTimer;
+@property(nonatomic) NSByteCountFormatter *byteFormatter;
 @property(nonatomic, copy) dispatch_block_t restoreFocus;
+- (void)transferDidStartProgress:(VeinTransfer *)item;
+- (void)transferDidStopProgress:(VeinTransfer *)item;
 @end
 
 @implementation VeinTransfers
@@ -94,7 +103,10 @@ VEIN_FEATURE(VeinTransfers)
     if ((self = [super init])) {
         _browser = browser;
         _items = [NSMutableArray array];
+        _activeTransfers = [NSMutableSet set];
         _prompted = NSHashTable.weakObjectsHashTable;
+        _byteFormatter = [NSByteCountFormatter new];
+        _byteFormatter.countStyle = NSByteCountFormatterCountStyleFile;
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(quit:)
             name:NSApplicationWillTerminateNotification object:NSApp];
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(rearm:)
@@ -106,40 +118,135 @@ VEIN_FEATURE(VeinTransfers)
     return self;
 }
 
+- (void)updateProgressTimer {
+    BOOL shouldRun = self.browser != nil && self.shelf != nil && !self.shelf.hidden && self.activeTransfers.count > 0;
+    if (shouldRun && !self.progressTimer) {
+        __weak VeinTransfers *weakSelf = self;
+        self.progressTimer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(__unused NSTimer *timer) {
+            [weakSelf syncVisibleProgress];
+        }];
+    } else if (!shouldRun && self.progressTimer) {
+        [self.progressTimer invalidate];
+        self.progressTimer = nil;
+    }
+}
+
+- (void)transferDidStartProgress:(VeinTransfer *)item {
+    if (!item) return;
+    [self.activeTransfers addObject:item];
+    [self updateProgressTimer];
+}
+
+- (void)transferDidStopProgress:(VeinTransfer *)item {
+    if (!item) return;
+    [self.activeTransfers removeObject:item];
+    [self updateProgressTimer];
+}
+
+- (void)syncVisibleProgress {
+    if (!self.shelf || self.shelf.hidden || !self.activeTransfers.count || !self.items.count) return;
+    NSUInteger count = self.items.count;
+    NSRect visibleRect = self.scrollView.documentVisibleRect;
+    if (NSIsEmptyRect(visibleRect)) {
+        NSUInteger limit = count < 4 ? count : 4;
+        for (NSUInteger row = 0; row < limit; row++) {
+            VeinTransfer *item = self.items[count - 1 - row];
+            if ([self.activeTransfers containsObject:item]) [item updateProgress];
+        }
+        return;
+    }
+    NSRange visibleRows = [self.tableView rowsInRect:visibleRect];
+    for (NSUInteger row = visibleRows.location; row < NSMaxRange(visibleRows) && row < count; row++) {
+        VeinTransfer *item = self.items[count - 1 - row];
+        if ([self.activeTransfers containsObject:item]) [item updateProgress];
+    }
+}
+
+- (void)scrollViewBoundsDidChange:(NSNotification *)notification {
+    [self syncVisibleProgress];
+}
+
+- (NSInteger)numberOfRowsInTableView:(NSTableView *)tableView {
+    return (NSInteger)self.items.count;
+}
+
+- (BOOL)tableView:(NSTableView *)tableView shouldSelectRow:(NSInteger)row {
+    return NO;
+}
+
+- (NSView *)tableView:(NSTableView *)tableView viewForTableColumn:(NSTableColumn *)tableColumn row:(NSInteger)row {
+    NSUInteger count = self.items.count;
+    if (row < 0 || (NSUInteger)row >= count) return nil;
+    VeinTransfer *item = self.items[count - 1 - (NSUInteger)row];
+    if ([self.activeTransfers containsObject:item]) [item updateProgress];
+    return [item ensureRowView];
+}
+
 - (void)showDownloads:(id)sender {
     if (!self.shelf) {
         NSButton *close = [NSButton buttonWithTitle:@"Hide Downloads" target:self action:@selector(hideDownloads:)];
         NSScrollView *scroll = [NSScrollView new];
         scroll.hasVerticalScroller = YES;
         scroll.autohidesScrollers = YES;
-        self.rows = [NSStackView new];
-        self.rows.orientation = NSUserInterfaceLayoutOrientationVertical;
-        self.rows.alignment = NSLayoutAttributeWidth;
-        self.rows.translatesAutoresizingMaskIntoConstraints = NO;
-        scroll.documentView = self.rows;
+        scroll.drawsBackground = NO;
+        scroll.contentView.postsBoundsChangedNotifications = YES;
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(scrollViewBoundsDidChange:)
+                                                   name:NSViewBoundsDidChangeNotification
+                                                 object:scroll.contentView];
+        NSTableView *table = [NSTableView new];
+        table.headerView = nil;
+        table.backgroundColor = NSColor.clearColor;
+        table.selectionHighlightStyle = NSTableViewSelectionHighlightStyleNone;
+        table.allowsEmptySelection = YES;
+        table.allowsColumnSelection = NO;
+        table.allowsMultipleSelection = NO;
+        table.focusRingType = NSFocusRingTypeNone;
+        table.refusesFirstResponder = YES;
+        table.style = NSTableViewStylePlain;
+        table.rowHeight = 38;
+        table.intercellSpacing = NSMakeSize(0, 4);
+        table.columnAutoresizingStyle = NSTableViewUniformColumnAutoresizingStyle;
+        NSTableColumn *column = [[NSTableColumn alloc] initWithIdentifier:@"transfer"];
+        column.resizingMask = NSTableColumnAutoresizingMask;
+        [table addTableColumn:column];
+        table.dataSource = self;
+        table.delegate = self;
+        scroll.documentView = table;
+        self.scrollView = scroll;
+        self.tableView = table;
+        self.emptyLabel = [NSTextField labelWithString:@"No downloads in this window"];
+        self.emptyLabel.translatesAutoresizingMaskIntoConstraints = NO;
+        [scroll addSubview:self.emptyLabel];
         self.shelf = [NSStackView stackViewWithViews:@[scroll, close]];
         self.shelf.edgeInsets = NSEdgeInsetsMake(6, 10, 6, 10);
         [self.browser.bottomRows addArrangedSubview:self.shelf];
         [NSLayoutConstraint activateConstraints:@[
             [self.shelf.widthAnchor constraintEqualToAnchor:self.browser.bottomRows.widthAnchor],
             [scroll.heightAnchor constraintEqualToConstant:90],
-            [self.rows.topAnchor constraintEqualToAnchor:scroll.contentView.topAnchor],
-            [self.rows.leadingAnchor constraintEqualToAnchor:scroll.contentView.leadingAnchor],
-            [self.rows.widthAnchor constraintEqualToAnchor:scroll.contentView.widthAnchor],
+            [self.emptyLabel.topAnchor constraintEqualToAnchor:scroll.topAnchor constant:4],
+            [self.emptyLabel.leadingAnchor constraintEqualToAnchor:scroll.leadingAnchor constant:4],
         ]];
-        [self.rows addArrangedSubview:[NSTextField labelWithString:@"No downloads in this window"]];
     }
+    self.emptyLabel.hidden = self.items.count > 0;
     self.shelf.hidden = NO;
+    [self syncVisibleProgress];
+    [self updateProgressTimer];
     if (sender) {
         if (!self.restoreFocus) self.restoreFocus = VeinCaptureFocus(self.browser);
-        NSButton *button = self.items.lastObject.button;
-        if (!button || button.hidden) button = self.shelf.arrangedSubviews.lastObject;
+        NSButton *button = nil;
+        if (self.items.count) {
+            [self.tableView scrollRowToVisible:0];
+            [self.tableView layoutSubtreeIfNeeded];
+            button = self.items.lastObject.button;
+        }
+        if (!button || button.hidden || !button.window) button = self.shelf.arrangedSubviews.lastObject;
         [self.browser.window makeFirstResponder:button];
     }
 }
 
 - (void)hideDownloads:(id)sender {
     self.shelf.hidden = YES;
+    [self updateProgressTimer];
     if (self.restoreFocus) self.restoreFocus();
     else if (!self.browser.webView.hidden) [self.browser.window makeFirstResponder:self.browser.webView];
     self.restoreFocus = nil;
@@ -323,14 +430,21 @@ VEIN_FEATURE(VeinTransfers)
 }
 
 - (void)windowWillClose {
+    [self.progressTimer invalidate];
+    self.progressTimer = nil;
     [NSNotificationCenter.defaultCenter removeObserver:self];
     self.browser = nil;
     [self.picker cancel:nil];
     for (VeinTransfer *item in self.items) [item cancel];
     [self.items removeAllObjects];
+    [self.activeTransfers removeAllObjects];
+    self.tableView.dataSource = nil;
+    self.tableView.delegate = nil;
     [self.shelf removeFromSuperview];
     self.shelf = nil;
-    self.rows = nil;
+    self.scrollView = nil;
+    self.tableView = nil;
+    self.emptyLabel = nil;
     self.restoreFocus = nil;
 }
 
@@ -356,24 +470,25 @@ VEIN_FEATURE(VeinTransfers)
     }
     // Bound window history even when a page repeatedly requests files.
     if (self.items.count >= 100) {
-        VeinTransfer *oldest = nil;
-        for (VeinTransfer *item in self.items) {
-            if (item.state != VeinDownloading) { oldest = item; break; }
+        NSUInteger evictIndex = NSNotFound;
+        for (NSUInteger i = 0; i < self.items.count; i++) {
+            if (self.items[i].state != VeinDownloading) { evictIndex = i; break; }
         }
-        if (!oldest) {
+        if (evictIndex == NSNotFound) {
             [download cancel:nil];
             return;
         }
-        [oldest.row removeFromSuperview];
-        [self.items removeObject:oldest];
+        VeinTransfer *oldest = self.items[evictIndex];
+        [self.activeTransfers removeObject:oldest];
+        [oldest detachRowView];
+        [self.items removeObjectAtIndex:evictIndex];
     }
     [self showDownloads:nil];
-    if (!self.items.count) [self.rows.arrangedSubviews.firstObject removeFromSuperview];
     VeinTransfer *item = [[VeinTransfer alloc] initWithOwner:self view:view download:download];
     [self.items addObject:item];
-    [self.rows insertArrangedSubview:item.row atIndex:0];
-    [self.rows layoutSubtreeIfNeeded];
-    [item.row scrollRectToVisible:item.row.bounds];
+    self.emptyLabel.hidden = YES;
+    [self.tableView reloadData];
+    [self.tableView scrollPoint:NSZeroPoint];
 }
 
 - (void)webView:(WKWebView *)view navigationAction:(WKNavigationAction *)action didBecomeDownload:(WKDownload *)download {
@@ -392,6 +507,28 @@ static int CopyProgress(__unused int what, int stage, __unused copyfile_state_t 
     return stage == COPYFILE_ERR || item.copyCancelled ? COPYFILE_QUIT : COPYFILE_CONTINUE;
 }
 
+@interface VeinTransfer ()
+@property(nonatomic) NSStackView *row;
+@property(nonatomic) NSTextField *title;
+@property(nonatomic) NSTextField *detail;
+@property(nonatomic) NSButton *button;
+@property(nonatomic) NSButton *saveAs;
+@property(nonatomic) NSString *titleText;
+@property(nonatomic) NSString *titleToolTip;
+@property(nonatomic) NSString *detailText;
+@property(nonatomic) NSString *detailToolTip;
+@property(nonatomic) NSString *buttonTitle;
+@property(nonatomic) NSString *buttonAccessibilityLabel;
+@property(nonatomic) BOOL buttonHidden;
+@property(nonatomic) NSString *saveAsAccessibilityLabel;
+@property(nonatomic) BOOL saveAsHidden;
+@property(nonatomic) BOOL hasProgress;
+@property(nonatomic) int64_t lastCompleted;
+@property(nonatomic) int64_t lastTotal;
+@property(nonatomic) NSString *lastTotalText;
+@property(nonatomic) NSString *lastProgressName;
+@end
+
 @implementation VeinTransfer
 
 - (instancetype)initWithOwner:(VeinTransfers *)owner view:(WKWebView *)view download:(WKDownload *)download {
@@ -408,56 +545,173 @@ static int CopyProgress(__unused int what, int stage, __unused copyfile_state_t 
                                 request.URL.user || request.URL.password)) {
             _retryURL = request.URL;
         }
-        _title = [NSTextField labelWithString:@""];
-        _detail = [NSTextField labelWithString:_source];
-        _detail.textColor = NSColor.secondaryLabelColor;
-        for (NSTextField *label in @[_title, _detail]) {
-            label.lineBreakMode = NSLineBreakByTruncatingMiddle;
-            [label setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
-                                           forOrientation:NSLayoutConstraintOrientationHorizontal];
-        }
-        NSStackView *labels = [NSStackView stackViewWithViews:@[_title, _detail]];
-        labels.orientation = NSUserInterfaceLayoutOrientationVertical;
-        labels.alignment = NSLayoutAttributeLeading;
-        labels.spacing = 2;
-        _button = [NSButton buttonWithTitle:@"Cancel" target:self action:@selector(performAction:)];
-        _button.accessibilityLabel = [@"Cancel download from " stringByAppendingString:_source];
-        _saveAs = [NSButton buttonWithTitle:@"Save As…" target:self action:@selector(saveAgain:)];
-        _saveAs.hidden = YES;
-        _row = [NSStackView stackViewWithViews:@[labels, _saveAs, _button]];
+        _titleText = @"";
+        _detailText = _source;
+        _buttonTitle = @"Cancel";
+        _buttonAccessibilityLabel = [@"Cancel download from " stringByAppendingString:_source];
+        _buttonHidden = NO;
+        _saveAsHidden = YES;
         _state = VeinDownloading;
         [self attachDownload:download];
     }
     return self;
 }
 
-- (void)updateProgress {
-    NSProgress *progress = self.download.progress;
-    NSString *amount = [NSByteCountFormatter stringFromByteCount:progress.completedUnitCount
-                                                      countStyle:NSByteCountFormatterCountStyleFile];
-    if (progress.totalUnitCount > 0) {
-        amount = [amount stringByAppendingFormat:@" of %@",
-                  [NSByteCountFormatter stringFromByteCount:progress.totalUnitCount
-                                                 countStyle:NSByteCountFormatterCountStyleFile]];
+- (NSView *)ensureRowView {
+    if (_row) return _row;
+    _title = [NSTextField labelWithString:_titleText ?: @""];
+    _title.toolTip = _titleToolTip;
+    _detail = [NSTextField labelWithString:_detailText ?: @""];
+    _detail.textColor = NSColor.secondaryLabelColor;
+    _detail.toolTip = _detailToolTip;
+    for (NSTextField *label in @[_title, _detail]) {
+        label.lineBreakMode = NSLineBreakByTruncatingMiddle;
+        [label setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
+                                       forOrientation:NSLayoutConstraintOrientationHorizontal];
     }
-    self.title.stringValue = [NSString stringWithFormat:@"%@ — Downloading %@",
-                              self.destination.lastPathComponent ?: self.suggestion ?: @"File", amount];
+    NSStackView *labels = [NSStackView stackViewWithViews:@[_title, _detail]];
+    labels.orientation = NSUserInterfaceLayoutOrientationVertical;
+    labels.alignment = NSLayoutAttributeLeading;
+    labels.spacing = 2;
+    _button = [NSButton buttonWithTitle:_buttonTitle ?: @"Cancel" target:self action:@selector(performAction:)];
+    _button.accessibilityLabel = _buttonAccessibilityLabel;
+    _button.hidden = _buttonHidden;
+    _saveAs = [NSButton buttonWithTitle:@"Save As…" target:self action:@selector(saveAgain:)];
+    _saveAs.accessibilityLabel = _saveAsAccessibilityLabel;
+    _saveAs.hidden = _saveAsHidden;
+    _row = [NSStackView stackViewWithViews:@[labels, _saveAs, _button]];
+    _row.translatesAutoresizingMaskIntoConstraints = YES;
+    _row.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    return _row;
+}
+
+- (void)detachRowView {
+    if (_row) [_row removeFromSuperview];
+}
+
+- (NSStackView *)row {
+    [self ensureRowView];
+    return _row;
+}
+
+- (NSTextField *)title {
+    [self ensureRowView];
+    return _title;
+}
+
+- (NSTextField *)detail {
+    [self ensureRowView];
+    return _detail;
+}
+
+- (NSButton *)button {
+    [self ensureRowView];
+    return _button;
+}
+
+- (NSButton *)saveAs {
+    [self ensureRowView];
+    return _saveAs;
+}
+
+- (void)setTitleText:(NSString *)text {
+    if (_titleText != text && ![_titleText isEqualToString:text]) {
+        _titleText = text;
+        if (_title) _title.stringValue = text ?: @"";
+    }
+}
+
+- (void)setTitleToolTip:(NSString *)toolTip {
+    _titleToolTip = toolTip;
+    if (_title) _title.toolTip = toolTip;
+}
+
+- (void)setDetailText:(NSString *)text {
+    if (_detailText != text && ![_detailText isEqualToString:text]) {
+        _detailText = text;
+        if (_detail) _detail.stringValue = text ?: @"";
+    }
+}
+
+- (void)setDetailToolTip:(NSString *)toolTip {
+    _detailToolTip = toolTip;
+    if (_detail) _detail.toolTip = toolTip;
+}
+
+- (void)setButtonTitle:(NSString *)title {
+    _buttonTitle = title;
+    if (_button) _button.title = title ?: @"";
+}
+
+- (void)setButtonAccessibilityLabel:(NSString *)label {
+    _buttonAccessibilityLabel = label;
+    if (_button) _button.accessibilityLabel = label;
+}
+
+- (void)setButtonHidden:(BOOL)hidden {
+    _buttonHidden = hidden;
+    if (_button) _button.hidden = hidden;
+}
+
+- (void)setSaveAsAccessibilityLabel:(NSString *)label {
+    _saveAsAccessibilityLabel = label;
+    if (_saveAs) _saveAs.accessibilityLabel = label;
+}
+
+- (void)setSaveAsHidden:(BOOL)hidden {
+    _saveAsHidden = hidden;
+    if (_saveAs) _saveAs.hidden = hidden;
+}
+
+- (void)updateProgress {
+    if (self.state != VeinDownloading || !self.download || self.received) return;
+    NSProgress *progress = self.download.progress;
+    int64_t completed = progress.completedUnitCount;
+    int64_t total = progress.totalUnitCount;
+    NSString *name = self.destination.lastPathComponent ?: self.suggestion ?: @"File";
+    if (self.hasProgress && completed == self.lastCompleted && total == self.lastTotal &&
+        (name == self.lastProgressName || [name isEqualToString:self.lastProgressName])) {
+        return;
+    }
+    NSByteCountFormatter *formatter = self.owner.byteFormatter;
+    NSString *completedText = formatter
+        ? [formatter stringFromByteCount:completed]
+        : [NSByteCountFormatter stringFromByteCount:completed countStyle:NSByteCountFormatterCountStyleFile];
+    NSString *amount = completedText;
+    if (total > 0) {
+        if (!self.hasProgress || total != self.lastTotal || !self.lastTotalText) {
+            self.lastTotalText = formatter
+                ? [formatter stringFromByteCount:total]
+                : [NSByteCountFormatter stringFromByteCount:total countStyle:NSByteCountFormatterCountStyleFile];
+        }
+        amount = [completedText stringByAppendingFormat:@" of %@", self.lastTotalText];
+    } else {
+        self.lastTotalText = nil;
+    }
+    self.hasProgress = YES;
+    self.lastCompleted = completed;
+    self.lastTotal = total;
+    self.lastProgressName = name;
+    self.titleText = [NSString stringWithFormat:@"%@ — Downloading %@", name, amount];
 }
 
 - (void)attachDownload:(WKDownload *)download {
     self.download = download;
+    self.received = NO;
+    self.hasProgress = NO;
+    self.lastCompleted = 0;
+    self.lastTotal = 0;
+    self.lastTotalText = nil;
+    self.lastProgressName = nil;
     download.delegate = self;
     [self updateProgress];
-    __weak VeinTransfer *weakSelf = self;
-    self.timer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(__unused NSTimer *timer) {
-        [weakSelf updateProgress];
-    }];
+    [self.owner transferDidStartProgress:self];
 }
 
 - (void)end:(VeinTransferState)state reason:(NSString *)reason {
     if (vein_transfer_state(self.state, state) != state || self.state == state) return;
     self.state = state;
-    [self.timer invalidate];
+    [self.owner transferDidStopProgress:self];
     self.download.delegate = nil;
     self.download = nil;
     dispatch_block_t resume = self.deferredDestination;
@@ -468,13 +722,14 @@ static int CopyProgress(__unused int what, int stage, __unused copyfile_state_t 
     DiscardStaging(self.incomingDirectory);
     self.stagingDirectory = nil;
     self.incomingDirectory = nil;
-    self.saveAs.hidden = YES;
+    self.saveAsHidden = YES;
     NSString *name = self.destination.lastPathComponent ?: self.suggestion ?: @"File";
-    self.title.stringValue = [NSString stringWithFormat:@"%@ — %@", name, reason];
-    self.title.toolTip = self.title.stringValue;
-    self.button.hidden = state == VeinCancelled || (state == VeinFailed && !self.retryURL);
-    self.button.title = state == VeinCompleted ? @"Show in Finder" : @"Retry";
-    self.button.accessibilityLabel = [NSString stringWithFormat:@"%@ %@", self.button.title, name];
+    NSString *title = [NSString stringWithFormat:@"%@ — %@", name, reason];
+    self.titleText = title;
+    self.titleToolTip = title;
+    self.buttonHidden = state == VeinCancelled || (state == VeinFailed && !self.retryURL);
+    self.buttonTitle = state == VeinCompleted ? @"Show in Finder" : @"Retry";
+    self.buttonAccessibilityLabel = [NSString stringWithFormat:@"%@ %@", self.buttonTitle, name];
     if (state != VeinFailed || !self.retryURL) {
         self.store = nil;
         self.retryURL = nil;
@@ -501,13 +756,13 @@ static int CopyProgress(__unused int what, int stage, __unused copyfile_state_t 
         config.websiteDataStore = self.store;
         self.retryView = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:config];
         self.state = vein_transfer_state(self.state, VeinDownloading);
-        self.button.title = @"Cancel";
-        self.button.accessibilityLabel = [@"Cancel " stringByAppendingString:self.suggestion ?: self.source];
-        self.title.stringValue = @"Retrying…";
-        self.title.toolTip = nil;
+        self.buttonTitle = @"Cancel";
+        self.buttonAccessibilityLabel = [@"Cancel " stringByAppendingString:self.suggestion ?: self.source];
+        self.titleText = @"Retrying…";
+        self.titleToolTip = nil;
         self.destination = nil;
-        self.detail.stringValue = Source(self.retryURL);
-        self.detail.toolTip = nil;
+        self.detailText = Source(self.retryURL);
+        self.detailToolTip = nil;
         [self.retryView startDownloadUsingRequest:[NSURLRequest requestWithURL:self.retryURL]
                       completionHandler:^(WKDownload *download) {
             if (self.state == VeinDownloading) [self attachDownload:download];
@@ -539,10 +794,11 @@ static int CopyProgress(__unused int what, int stage, __unused copyfile_state_t 
         return;
     }
     NSString *name = self.destination.lastPathComponent;
-    self.title.stringValue = [NSString stringWithFormat:@"%@ — %@", name, reason];
-    self.title.toolTip = self.title.stringValue;
-    self.saveAs.accessibilityLabel = [NSString stringWithFormat:@"Save %@ as…", name];
-    self.saveAs.hidden = NO;
+    NSString *title = [NSString stringWithFormat:@"%@ — %@", name, reason];
+    self.titleText = title;
+    self.titleToolTip = title;
+    self.saveAsAccessibilityLabel = [NSString stringWithFormat:@"Save %@ as…", name];
+    self.saveAsHidden = NO;
 }
 
 - (void)selectDestination:(NSString *)name forDownload:(WKDownload *)download
@@ -573,9 +829,10 @@ static int CopyProgress(__unused int what, int stage, __unused copyfile_state_t 
         }
         self.destination = url;
         self.approvedVersion = FileVersion(url);
-        self.button.accessibilityLabel = [@"Cancel " stringByAppendingString:url.lastPathComponent];
-        self.detail.stringValue = [NSString stringWithFormat:@"%@ → %@", self.source, url.path];
-        self.detail.toolTip = self.detail.stringValue;
+        self.buttonAccessibilityLabel = [@"Cancel " stringByAppendingString:url.lastPathComponent];
+        NSString *detail = [NSString stringWithFormat:@"%@ → %@", self.source, url.path];
+        self.detailText = detail;
+        self.detailToolTip = detail;
         struct stat st;
         if (!url.isFileURL || ![self supportsExclusiveRename:url.URLByDeletingLastPathComponent] ||
             (!self.approvedVersion && lstat(url.fileSystemRepresentation, &st) == 0)) {
@@ -601,7 +858,7 @@ static int CopyProgress(__unused int what, int stage, __unused copyfile_state_t 
         return;
     }
     self.source = Source(response.URL);
-    self.detail.stringValue = self.source;
+    self.detailText = self.source;
     if (!vein_safe_download_name(name.UTF8String, [name lengthOfBytesUsingEncoding:NSUTF8StringEncoding])) {
         name = @"Download";
     }
@@ -635,13 +892,13 @@ static int CopyProgress(__unused int what, int stage, __unused copyfile_state_t 
 
 - (void)downloadDidFinish:(WKDownload *)download {
     if (download != self.download) return;
-    [self.timer invalidate];
     self.received = YES;
+    [self.owner transferDidStopProgress:self];
     [self publish];
 }
 
 - (void)saveAgain:(id)sender {
-    self.saveAs.hidden = YES;
+    self.saveAsHidden = YES;
     [self selectDestination:self.destination.lastPathComponent forDownload:self.download completion:^(BOOL accepted) {
         if (accepted) [self publish];
     }];
@@ -668,7 +925,7 @@ static int CopyProgress(__unused int what, int stage, __unused copyfile_state_t 
         return;
     }
     self.incomingDirectory = directory;
-    self.title.stringValue = @"Saving…";
+    self.titleText = @"Saving…";
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         copyfile_state_t state = copyfile_state_alloc();
         BOOL copied = state && !self.copyCancelled &&
@@ -703,7 +960,7 @@ static int CopyProgress(__unused int what, int stage, __unused copyfile_state_t 
     if (error == EEXIST) {
         if (![self.approvedVersion isEqual:FileVersion(self.destination)]) {
             // A new or changed file needs fresh consent.
-            self.title.stringValue = @"Destination changed — choose where to save";
+            self.titleText = @"Destination changed — choose where to save";
             [self saveAgain:nil];
             return;
         }
