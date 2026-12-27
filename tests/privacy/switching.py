@@ -79,6 +79,7 @@ if __name__ == "__main__":
     if len(sys.argv) != 2:
         sys.exit("Supply a fresh disposable directory.")
     directory = Path(sys.argv[1])
+    failed = False
     try:
         with switching(directory) as (origin, snapshot):
             print(f"Fixture root {origin}")
@@ -87,8 +88,15 @@ if __name__ == "__main__":
                 if line.strip() == "stop":
                     break
                 if line.strip() == "verify":
-                    check_export(directory / "export.html", origin)
-                    print("Only the expected bookmark was exported.")
+                    try:
+                        check_export(directory / "export.html", origin)
+                    except SystemExit as error:
+                        failed = True
+                        print(error, file=sys.stderr)
+                    else:
+                        print("Only the expected bookmark was exported.")
                 print(" ".join(f"{label}={count}" for label, count in snapshot().items()), flush=True)
     except OSError:
         sys.exit("Cannot prepare the disposable fixture.")
+    if failed:
+        sys.exit(1)

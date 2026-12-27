@@ -359,6 +359,7 @@ void VeinTest(VeinBrowser *browser) {
         [(NSTextView *)lookup.addressField.currentEditor doCommandBySelector:@selector(moveDown:)];
         CHECK(old.state == NSControlStateValueOn);
         [browser.window makeKeyAndOrderFront:nil];
+        CHECK(MatchRows(lookup).firstObject == old);
         Clear(browser, @[@"Browsing history"], nil, NO, nil);
         CHECK(!Record(@"history.visits") && !Record(@"session.snapshot") && !session.canReopenClosedTab);
         CHECK(!MatchRows(lookup).count);

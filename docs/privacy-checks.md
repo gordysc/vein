@@ -276,14 +276,18 @@ unobserved traffic pending even when the counters are unchanged.
    as `export.html` in the fixture directory. Enter `verify` in the fixture
    terminal. Require an exact match, including no history, cookie,
    permission, profile or recovery metadata. Inspect as data only.
+   A failed check keeps the fixture running on the same port and makes
+   it exit with a failure status at the end of the run.
 5. Quit with Command-Q while the private windows are open. Inspect disk
    and diagnostics before relaunch. On restart only the selected regular
    pages should load. Find the deferred tab without activating it. Verify
-   its count stays fixed until selection, then increases by one. Verify no
-   private windows, pins, history, matches, recent tabs or download entries
-   return. Check that the bookmark, export and file containing `saved file`
+   its count stays fixed until selection, then increases by one. Verify
+   that regular history and matches remain. Check that no private window
+   returns and that pins, history, matches, recent tabs and download lists
+   contain no private activity. Check the bookmark, export and file containing `saved file`
    remain. Repeat with the regular page selected, the deferred tab in the
-   background and fresh private activity. Save a second download under a
+   background and fresh private activity. Keep the single bookmark from
+   step 3 without bookmarking the page again. Save a second download under a
    different name. Interrupt only the test instance.
    Expect no restored request before **Restore Tabs**. Repeat all checks.
 6. Open a start tab in the second window before closing the marked page
@@ -318,7 +322,12 @@ python3 -B tests/privacy/check_artifacts.py --marker VeinPrivate85 \
 
 For diagnostics scan for **all six** markers from the first launch,
 including regular, deferred and exported data. Inspect decoded records
-for unexpected fields and private download metadata. Check the deliberate
+for unexpected fields. The scanner skips extended attributes and system
+quarantine records. In the disposable guest inspect each saved download
+with `xattr -l "$file"`, setting `file` to its path. Check decoded origin
+metadata and only the quarantine event for that file and run for private
+markers. Keep the output private. If either source cannot be checked,
+leave download metadata pending. Check the deliberate
 bookmark and files separately from transient records. Do not mix the
 fixture inputs or older evidence into an absence scan. Enter `stop` in the
 fixture terminal and discard the guest after recording sanitized results.

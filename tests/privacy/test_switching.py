@@ -10,6 +10,14 @@ from switching import switching
 
 
 class SwitchingTest(unittest.TestCase):
+    def test_failed_export_check_keeps_the_fixture_alive_and_fails_on_stop(self):
+        with tempfile.TemporaryDirectory() as root:
+            result = subprocess.run([sys.executable, "-B", "tests/privacy/switching.py", root],
+                                    input=b"verify\n\nstop\n", capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 1)
+        self.assertTrue(result.stderr == b"Cannot read the bookmark export.\n")
+        self.assertEqual(result.stdout.count(b"other=0"), 2)
+
     def test_launcher_filters_both_streams_and_rejects_marker_on_success(self):
         for command, expected in (
                 ("print('VeinClear27')", b"Synthetic browsing data found in process output.\n"),
