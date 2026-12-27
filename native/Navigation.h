@@ -19,6 +19,8 @@ NS_ASSUME_NONNULL_BEGIN
 // Observable HTTP(S) URL of the selected document, without credentials.
 // Excludes pending requests, failed destinations and address field edits.
 @property(nonatomic, readonly, nullable) NSURL *visibleDocumentURL;
+// True only after an address edit. Focus alone still follows navigation.
+@property(nonatomic, readonly) BOOL editing;
 @property(nonatomic, readonly) BOOL canGoBack;
 @property(nonatomic, readonly) BOOL canGoForward;
 @property(nonatomic, readonly) BOOL canReload;
