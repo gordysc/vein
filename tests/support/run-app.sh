@@ -1,6 +1,12 @@
 #!/bin/bash
 # Compile a test against the actual app. No test entry point ships in Vein.
 set -eu
+# Direct callers (including benchmarks) bypass the Makefile's VM routing.
+if ! guest=$(/usr/sbin/sysctl -n kern.hv_vmm_present 2>/dev/null) || [[ "$guest" != 1 ]]; then
+    echo 'Refusing to launch a desktop test outside a VM. Use make test/<suite> or ~/.local/bin/vein-vm.' >&2
+    exit 1
+fi
+
 exe=$1
 source_file=$2
 shift 2
