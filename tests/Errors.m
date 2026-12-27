@@ -1,6 +1,7 @@
 #import "TestApp.h"
 #import "Navigation.h"
 #import "Tabs.h"
+#import "Transfers.h"
 
 #define Check(condition) do { \
     if (!(condition)) { fprintf(stderr, "Recovery check failed at line %d: %s\n", __LINE__, #condition); exit(1); } \
@@ -91,6 +92,13 @@ static void CheckBackgroundCrash(VeinBrowser *browser, NSURL *base) {
     [tabs selectWebView:second];
     retry = Find(Panel(second), @"Retry");
     Check(retry && browser.window.firstResponder == retry);
+    // A download opens the shelf without capturing the user's focus.
+    VeinTransfers *transfers = [browser featureOfClass:VeinTransfers.class];
+    [transfers showDownloads:nil];
+    NSButton *hide = (NSButton *)Find(browser.bottomRows, @"Hide Downloads");
+    Check(hide.enabled);
+    [hide performClick:nil];
+    Check(browser.window.firstResponder == retry);
     Click(second, @"Retry");
     Wait(^BOOL{ return !second.hidden && !second.loading && !Panel(second); });
     [tabs closeWebView:second];
