@@ -67,6 +67,33 @@ if grep -q 'private' log; then exit 1; fi
 
 cat >Makefile <<'MAKE'
 test:
+	@echo 'Menu timeout at line 43' >&2
+	@echo 'Running tests/menus.sh'
+	@echo 'Menu check failed at line 248' >&2
+	@echo 'Menu timeout at line 7' >&2
+	@echo 'Menu check failed at line 24 from line 314' >&2
+	@echo 'Menu timeout at line 35 from line 149' >&2
+	@echo 'Menu check failed at line 19: /private/example' >&2
+	@echo 'Menu timeout at line 35 from line 149 /private/example' >&2
+	@echo 'Menu timeout at line 1234' >&2
+	@echo 'Menu timeout at line 35 from line 1234' >&2
+	@echo 'Menu timeout at line 0' >&2
+	@echo 'Menu check failed at line 24 from line private' >&2
+	@echo 'Running tests/navigation.sh'
+	@echo 'Menu check failed at line 23' >&2
+	@exit 1
+MAKE
+
+if bash "$check" >log 2>&1; then exit 1; fi
+grep -Fxq 'Menu check failed at line 248' log
+grep -Fxq 'Menu timeout at line 7' log
+grep -Fxq 'Menu check failed at line 24 from line 314' log
+grep -Fxq 'Menu timeout at line 35 from line 149' log
+test "$(grep -c '^Menu ' log)" -eq 4
+if grep -q 'private' log; then exit 1; fi
+
+cat >Makefile <<'MAKE'
+test:
 	@echo 'Running tests/profile.sh'
 	@echo 'Profile failure signin second timeout' >&2
 	@echo 'Profile failure signin private timeout' >&2
