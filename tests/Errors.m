@@ -277,6 +277,19 @@ void VeinTest(VeinBrowser *browser) {
             Fail(view, first, target, NSURLErrorTimedOut);
             Check(Find(Panel(view), @"The request timed out"));
             Click(view, @"Back");
+            // A failure must close Find without focusing the hidden page.
+            [view.navigationDelegate webView:view didStartProvisionalNavigation:first];
+            NSMenu *edit = [NSApp.mainMenu itemWithTitle:@"Edit"].submenu;
+            [edit performActionForItemAtIndex:[edit indexOfItemWithTitle:@"Find…"]];
+            NSButton *done = (NSButton *)Find(browser.topRows, @"Done");
+            Check(done);
+            NSError *timeout = [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorTimedOut userInfo:nil];
+            [view.navigationDelegate webView:view didFailProvisionalNavigation:first withError:timeout];
+            Check(!done.window);
+            Check(browser.window.firstResponder == Find(Panel(view), @"Retry"));
+            [edit update];
+            Check(![edit itemWithTitle:@"Find…"].enabled);
+            Click(view, @"Back");
             Fail(view, first, target, NSURLErrorNotConnectedToInternet);
             Check(view.hidden && Find(Panel(view), @"You’re offline"));
             NSTextField *destination = (NSTextField *)Find(Panel(view), @"VeinFailureDestination");
