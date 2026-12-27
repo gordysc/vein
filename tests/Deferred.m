@@ -1,4 +1,5 @@
 #import "TestApp.h"
+#import "Profile.h"
 #import "Session.h"
 #import "Tabs.h"
 #import "Trust.h"
@@ -177,6 +178,17 @@ void VeinTest(VeinBrowser *browser) {
         [tabs closeWebView:first];
         WAIT(![tabs.webViews containsObject:first]);
         CHECK(!session.canReopenClosedTab);
+        CHECK(![VeinProfile objectForKey:@"session.snapshot" error:NULL]);
+
+        // A selection after clearing is a new navigation. Only this tab
+        // can enter recovery, even with other windows and tabs still open.
+        WKWebView *next = tabs.webViews.firstObject;
+        NSString *fresh = [tabs deferredURLForWebView:next].absoluteString;
+        [tabs selectWebView:next];
+        WAIT(Loaded(next, fresh));
+        NSDictionary *record = [VeinProfile objectForKey:@"session.snapshot" error:NULL];
+        CHECK([record[@"windows"] count] == 1 && [record[@"windows"][0][@"tabs"] isEqual:@[fresh]]);
+        CHECK([session clearRecoveryData:NULL]);
     } else {
         CHECK([phase isEqual:@"limit"]);
     }

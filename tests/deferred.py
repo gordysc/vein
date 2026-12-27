@@ -74,7 +74,7 @@ def exercise(home, origin):
     saved = launch("recover", windows, ["results?q=deferred%20sample", "replacement", "9"])
     changed = [window([*range(10, 20), 9], 10), window([8, 0, "replacement", *range(3, 8)], 1), windows[2]]
     assert saved == {"version": 2, "clean": True, "windows": changed}
-    assert launch("clear", changed, ["19", "10"]) is None
+    assert launch("clear", changed, ["19", "10", "12"]) is None
     assert launch("fresh", []) is None
 
     limit = [window(range(1, 129), 127)]

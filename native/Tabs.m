@@ -351,7 +351,7 @@ VEIN_FEATURE(VeinTabs)
 }
 
 - (NSString *)titleForWebView:(WKWebView *)view {
-    return [self tabForView:view].displayTitle;
+    return [self tabForView:view].displayTitle ?: @"New Tab";
 }
 
 - (NSURL *)deferredURLForWebView:(WKWebView *)view {
