@@ -45,16 +45,24 @@ static NSButton *Button(NSView *root, NSString *label) {
     return nil;
 }
 
-static void CommandClick(WKWebView *view) {
+static void ClickLink(WKWebView *view, BOOL middle) {
     NSPoint local = NSMakePoint(40, view.flipped ? 30 : NSHeight(view.bounds) - 30);
     NSView *hit = [view hitTest:[view convertPoint:local toView:view.superview]];
     CHECK(hit);
     NSPoint point = [view convertPoint:local toView:nil];
-    for (NSNumber *type in @[@(NSEventTypeLeftMouseDown), @(NSEventTypeLeftMouseUp)]) {
+    NSArray *types = middle ? @[@(NSEventTypeOtherMouseDown), @(NSEventTypeOtherMouseUp)] :
+                              @[@(NSEventTypeLeftMouseDown), @(NSEventTypeLeftMouseUp)];
+    for (NSNumber *type in types) {
         NSEvent *event = [NSEvent mouseEventWithType:type.integerValue location:point
-            modifierFlags:NSEventModifierFlagCommand timestamp:NSProcessInfo.processInfo.systemUptime
+            modifierFlags:middle ? 0 : NSEventModifierFlagCommand timestamp:NSProcessInfo.processInfo.systemUptime
             windowNumber:view.window.windowNumber context:nil eventNumber:1 clickCount:1 pressure:1];
-        if (event.type == NSEventTypeLeftMouseDown) [hit mouseDown:event];
+        if (middle) {
+            CGEventRef mouse = event.CGEvent;
+            CGEventSetIntegerValueField(mouse, kCGMouseEventButtonNumber, kCGMouseButtonCenter);
+            event = [NSEvent eventWithCGEvent:mouse];
+            if (event.type == NSEventTypeOtherMouseDown) [hit otherMouseDown:event];
+            else [hit otherMouseUp:event];
+        } else if (event.type == NSEventTypeLeftMouseDown) [hit mouseDown:event];
         else [hit mouseUp:event];
     }
 }
@@ -64,12 +72,13 @@ void VeinTest(VeinBrowser *browser) {
     VeinNavigation *navigation = [browser featureOfClass:NSClassFromString(@"VeinNavigation")];
     WKWebView *first = browser.webView;
     CHECK(tabs.webViews.count == 1 && tabs.webViews.firstObject == first);
+    WAIT(!first.loading && [browser isStartPage:first.URL]);
     [browser.window makeFirstResponder:first];
     [first loadRequest:Request(@"/first")];
     WAIT(!first.loading && [first.title isEqual:@"First"]);
     WAIT([browser.addressField.stringValue isEqual:first.URL.absoluteString]);
     Evaluate(first, @"entry.value = 'keep me'");
-    CommandClick(first);
+    ClickLink(first, NO);
     WAIT(tabs.webViews.count == 2);
     WKWebView *second = tabs.webViews.lastObject;
     WAIT(!second.loading && [second.title isEqual:@"Second"]);
@@ -78,6 +87,13 @@ void VeinTest(VeinBrowser *browser) {
     CHECK([browser.window.title containsString:@"First"]);
     CHECK(Button(browser.topRows, @"First").accessibilitySelected);
     CHECK(!Button(browser.topRows, @"Second").accessibilitySelected);
+    ClickLink(first, YES);
+    WAIT(tabs.webViews.count == 3);
+    WKWebView *middle = tabs.webViews.lastObject;
+    WAIT(!middle.loading && [middle.title isEqual:@"Second"]);
+    CHECK(browser.webView == first && [first.URL.path isEqual:@"/first"]);
+    [tabs closeWebView:middle];
+    WAIT(tabs.webViews.count == 2);
     Evaluate(first, @"window.scrollTo(0, 850)");
     WAIT([Evaluate(first, @"scrollY") intValue] == 850);
     [Button(browser.topRows, @"Second") performClick:nil];

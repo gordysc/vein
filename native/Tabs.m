@@ -248,8 +248,11 @@ VEIN_FEATURE(VeinTabs)
 }
 
 - (BOOL)webView:(WKWebView *)view handleModifiedClick:(WKNavigationAction *)action {
+    // WebKit reports a button mask (left 1, right 2, middle 4). A new-window
+    // action can replay in its destination view and must not open another tab.
     if (action.navigationType != WKNavigationTypeLinkActivated ||
-        (!(action.modifierFlags & NSEventModifierFlagCommand) && action.buttonNumber != 2) ||
+        action.sourceFrame.webView != view ||
+        (!(action.modifierFlags & NSEventModifierFlagCommand) && action.buttonNumber != 4) ||
         ![VeinTrust isWebURL:action.request.URL]) return NO;
     if ([self tabForView:view]) [self openRequest:action.request background:YES];
     return YES;
