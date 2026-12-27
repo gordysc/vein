@@ -121,6 +121,15 @@ void VeinTest(VeinBrowser *browser) {
     download(desk);
     require(browser.webView == desk && desk.window && !desk.hidden, "download obscured the desk");
 
+    begin(@"reveal sign-out after the download shelf resizes the page");
+    // AppKit can shrink the view before WebKit reflows the report section.
+    [desk.window.contentView layoutSubtreeIfNeeded];
+    waitFor(^BOOL{
+        NSNumber *height = evaluate(desk,
+            @"document.querySelector('form button').scrollIntoView({block:'nearest'}); innerHeight");
+        return fabs(height.doubleValue - NSHeight(desk.bounds)) <= 1;
+    });
+
     begin(@"sign out and check access is revoked");
     click(desk, @"form button");
     loaded(desk, site(@"DESK_PORT", @"/signed-out"), @"Signed out");
