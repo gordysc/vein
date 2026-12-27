@@ -5,6 +5,9 @@ in the tab test fixture. Run `make test` there to repeat the automated
 checks. The menu test sends AppKit key events within Vein. It does not
 send keystrokes to other apps.
 
+The first walkthrough applies to V1. For the additional commands in
+development, see [V2 keyboard and VoiceOver](#v2-keyboard-and-voiceover).
+
 | Action | Keys |
 | --- | --- |
 | Open Settings | Command-comma |
@@ -99,3 +102,201 @@ Manual keyboard traversal, Command-W in a separate key panel, spoken
 VoiceOver output including failure announcements, and system-wide text
 scaling still need a desktop pass.
 VoiceOver was off and no assistive settings were changed.
+
+## V2 keyboard and VoiceOver
+
+Use the [V2 switching guide](switching.md) alongside the V1 walkthrough.
+These commands require the corresponding V2 features.
+
+| Action | Keys |
+| --- | --- |
+| File → New Window (regular) | Command-N |
+| Move the selected regular tab to a new window | Command-Option-N |
+| Search open tabs | Command-Shift-A |
+| Pin or unpin the selected tab | Command-Shift-P |
+| Close the selected tab, including a pin | Command-W |
+| Edit a selected bookmark or folder in Show Bookmarks | Command-I |
+| Change the current folder in Show Bookmarks or the destination while editing | Command-Option-Up Arrow or Command-Option-Down Arrow |
+| Save or cancel the edit | Return or Escape |
+| Highlight a local address match or a tab search result | Up Arrow or Down Arrow |
+| Choose the highlighted item or dismiss the list | Return or Escape |
+
+### Prepare the walkthrough
+
+Use the [identified installed candidate](release-candidate.md#identify-the-installed-copy)
+on a disposable, isolated local desktop with only loopback access. Use
+synthetic bookmarks, an editable page and a slow download. Give two
+regular windows and two private windows distinct test addresses. Include
+two pages with the same title. Choose **Search Off**. Use a desktop
+with keyboard navigation available and repeat with VoiceOver running.
+
+For the browsing checks on a guest with Python 3, use the sign-in form
+from the [journey pages](journeys.md#desktop-checklist) for unsaved
+edits. In another terminal in the guest, start this fixture from the
+same revision. Keep both servers running across restarts.
+
+```sh
+python3 -B tests/transfers.py /bin/bash -c 'echo "$VEIN_TRANSFER_URL"; echo "$VEIN_PRIVATE_URL"; read -r'
+```
+
+Use the first address in regular windows and the second in private
+windows. Both show **Files**. Add a different fragment such as `#one`
+or `#two` to each address to distinguish tabs. Choose **Save** to start
+a transfer that stalls for 30 seconds. Retry if it times out. Press
+Return in the fixture terminal to stop the servers when finished.
+
+Use Control-F2 (or Fn-Control-F2) and arrows to reach commands without
+shortcuts. Use Tab and Shift-Tab in both directions, Space to press the
+focused button and Escape to back out of menus. For each dialog, try
+the safe exit first, then repeat and complete the action. Check the
+default before pressing Return. Some prompts discard data.
+
+At each step check the focus ring, spoken name, role, value, selection
+and availability. Shortcuts must leave the tab behind a sheet intact.
+Command-N can still open a separate regular window.
+Start with a partial selection in an address draft. On cancellation,
+check the original field, text and selection or the originating list
+and row. If the opener closed, use F6 and Command-L to check that a
+surviving page and its address field are usable.
+
+### Bookmarks
+
+Save the following as a UTF-8 HTML file in the guest. Replace `ORIGIN`
+with the first download fixture address including its trailing slash. On an
+empty collection expect two additions (one folder and one bookmark),
+one duplicate and one skipped link.
+
+```html
+<!DOCTYPE NETSCAPE-Bookmark-file-1>
+<DL><p>
+  <DT><H3>Test folder</H3>
+  <DL><p>
+    <DT><A HREF="ORIGIN">First title</A>
+    <DT><A HREF="ORIGIN">Second title</A>
+    <DT><A HREF="about:blank">Unsupported</A>
+  </DL><p>
+</DL><p>
+```
+
+1. Choose **Bookmarks → Import Bookmarks…**. Cancel the file chooser.
+   Reopen it with a nested HTML collection containing a duplicate and
+   an unsupported link. Check the spoken destination and all three
+   counts. Cancel the preview, verify no additions, then import. Repeat
+   the import and dismiss the no-new-items message.
+2. Press Command-Option-B. Check **Search bookmarks**, **Current folder**
+   and the **Bookmarks** table. With **New Folder…**, cancel and then
+   create a folder. Search across folders. Check the selected row's
+   title, URL or folder type and containing path. Use Command-Option-Up
+   Arrow and Command-Option-Down Arrow to change folders in menu order.
+   Check that the search clears and listen for the new folder name.
+   Select a bookmark and press Command-I. Use the same keys to change
+   its destination. Check the spoken destination, cancel and repeat with
+   **Save**. Move a folder the same way. Try Command-D on a page too.
+3. Choose **Remove** on a folder containing test items. Check the
+   warning includes the folder and its contents. Cancel and verify
+   the same selection. Repeat with **Remove Folder** on disposable data.
+   Check that focus cannot remove a different row by mistake. Use
+   **Done** to return to the browser.
+4. Choose **Bookmarks → Export Bookmarks…**. Check the warning about
+   personal information. Cancel the save panel, then save a copy.
+   Try the same filename, cancel replacement and verify the original
+   file remains. Repeat and confirm replacement of the test copy.
+
+### Windows, tabs and addresses
+
+1. Open regular and private windows with Command-N and Command-Shift-N.
+   Verify the window titles and **Private browsing information** button.
+   Dismiss its explanation. Use the **Window** menu to switch. Check
+   that Command-L and Control-Tab affect only the active window.
+2. In a regular tab, enter an unsaved form value. Open **Window → Move
+   Tab to Window**, cancel, then choose the other regular window. Check
+   the destination excludes private windows. Verify page focus and the
+   edit. Move again with Command-Option-N. Moving the last tab should
+   leave a usable start page behind.
+3. Pin two tabs. Check their title, site, pinned and selected states,
+   mute control when present and order in **Window → Tabs**. Overflow
+   the strip and reach both pins with the keyboard. Move a pin across
+   regular windows. Unpin it and verify the page survives. Try
+   **Close Pinned Tab** on an edited pin, cancel the leave prompt,
+   then close the test tab and verify the next selection.
+4. Press Command-Shift-A. Check **Search tabs** and the **Open tabs**
+   table. Filter by title and by address. Arrow through matches and
+   listen for position, source window, tab number, title and address.
+   Check no-match feedback. Escape must restore the draft selection.
+   Repeat with Return to focus the chosen page. Each private search
+   must include only its own window. Check results and announcements
+   for leaks in both directions, including after switching windows.
+5. In regular Settings enable **Show local address matches**. With
+   Command-L type part of a saved title. Arrow through bookmark and
+   history matches. Listen for source, title and address. Escape must
+   leave the draft and focus in the field. Repeat with Return to open a
+   highlighted match. Check that unselected text still obeys Search Off.
+   Switch to a private window while a regular match is highlighted.
+   Check for stray announcements and confirm the private field has no
+   matches. Turn the setting off and check the regular list disappears.
+
+### Downloads, recovery and clearing
+
+1. Start slow downloads in regular and private windows. Cancel a save
+   panel and retry. Move the regular source tab with Command-Option-N,
+   then close that tab. Use Command-Option-L in both regular windows.
+   Check that only the original window reports the transfer. In that
+   window, try Command-Shift-W and Command-Q separately. Cancel an
+   unsaved-edit prompt first. On retry, continue to the download warning.
+   Check the spoken scope, safe default and absence of private filenames,
+   sites and paths in the regular window. **Keep Downloading** must keep
+   windows, edits and transfers intact. Repeat with **Cancel Downloads
+   and Close** for one window and **Cancel Downloads and Quit** for all.
+   Verify focus in the surviving window after a close.
+2. Reopen Vein. Prepare two regular windows with several tabs, including
+   a background pin, and a private window. Enable **Reopen previous tabs
+   at startup**. Quit with Command-Q and
+   relaunch. Check the front regular window, selected pages, pin order
+   and absence of private tabs. Without activating a background pin,
+   check **Window → Tabs** for its number, **Pinned**, host and
+   **(Not loaded)**. The tab button should announce **Pinned**, **Not
+   loaded** and the full saved address. Include a saved loopback test
+   host long enough to clip the trailing **(Not loaded)** in the strip.
+   Before selecting it, check that VoiceOver still reads **Not loaded**
+   before the full address, both pinned and unpinned. Record any
+   clipping and whether the tooltip reveals the state. Open **Search Tabs…** and
+   highlight the same result. Check that **Not loaded** appears and
+   is announced. Press Escape and verify the tab stays unloaded. Repeat
+   with Return and check that loading feedback replaces the deferred
+   state, followed by the title and site.
+3. Repeat the [interruption check](release-candidate.md#exercise-the-integrated-package)
+   with disposable state. Listen for the consequence of **Start Fresh**.
+   Choose **Restore Tabs** and verify focus. Repeat the interruption and
+   choose **Start Fresh** to discard the layout. These are separate
+   decisions. Neither button pauses recovery for later.
+4. With new test visits and pins, open **Clear Browsing Data…** in
+   Settings. Cancel the chooser. Repeat with **Browsing history** for
+   all sites. Cancel the confirmation and check the records remain.
+   Then clear the data. Without navigating again, quit and confirm that
+   cleared tabs and pins do not return.
+
+### V2 verification record
+
+**Pending. No V2 candidate has been checked here.** Keep a separate
+private record for each ZIP, desktop and run. Include the date, version,
+commit, tree, ZIP digest, macOS and WebKit builds, keyboard layout,
+window width, text size and display scale. Repeat at normal and larger
+text sizes, at minimum and normal window width, at 1× and 2×. Record
+clipping, hidden focus, shortcut collisions and any spoken data from
+the wrong context. Keep the actual text and addresses private.
+
+| Check on the same candidate | Status |
+| --- | --- |
+| Physical keyboard completion, cancellation and focus in every workflow | Pending |
+| Spoken VoiceOver feedback, selected rows, states and privacy boundaries | Pending |
+| Larger text, narrow windows and both display scales | Pending |
+| Clean install and V1 upgrade walkthroughs on macOS 15 and the current supported release | Pending |
+| Guide links, command names, shortcuts and limitations against installed V2 | Pending |
+
+For each guide run, use a separate clean account or a disposable upgrade
+from the published V1 package. Follow the [switching guide](switching.md)
+through a second launch. Compare the saved records, folder order and
+destinations. Check the export in a fresh profile. Use the verified ZIP
+and local fixtures in place of public downloads and sites. Keep any
+skipped steps pending. Record automated AppKit checks separately from
+physical input, spoken output and display checks.

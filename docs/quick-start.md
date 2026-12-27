@@ -5,6 +5,11 @@ describes the planned release. The installation and upgrade steps apply
 once a signed, notarized build is available. To try the current code, see
 [Build and run](../README.md#build-and-run).
 
+For the next version, see the [V2 upgrade and switching guide](switching.md).
+It covers [bookmark transfers](switching.md#bring-your-bookmarks) and
+[changes to windows and tabs](switching.md#work-with-windows-and-tabs).
+The instructions below describe V1.
+
 ## Install Vein
 
 You need an Apple silicon Mac (arm64) with macOS 15 or later. Check the
@@ -250,10 +255,13 @@ It keeps browsing records, site permissions and files.
 
 ## Known limits
 
-- **Windows and recovery.** Use tabs for additional regular pages. The
-  only command to open another window is **New Private Window**. A session
-  can restore up to 128 regular web addresses. History keeps the newest
-  1,000 visits.
+- **Windows and recovery.** V1 has one regular window. Open more regular
+  pages in tabs or use **New Private Window** for private browsing.
+  V1 can restore up to 128 regular web addresses and keeps the newest
+  1,000 visits in history.
+  In V2, **File → New Window** (**Command-N**) opens another regular
+  window. The 128-address limit applies across all windows. See
+  [Recover regular windows in V2](recovery.md).
 - **Find.** Vein searches visible text in the main HTML page. It skips
   embedded frames, shadow DOM, form values and PDFs.
 - **Site access.** Only the main HTTPS page in the active tab can request
@@ -271,6 +279,9 @@ It keeps browsing records, site permissions and files.
   separately from macOS updates.
 
 ## Upgrade Vein
+
+Before moving from V1 to V2, [protect your V1 profile](switching.md#upgrade-from-v1).
+The steps below also apply to updates within V1.
 
 Check [Vein releases](https://github.com/gordysc/vein/releases) for a newer
 version. Follow the [download and checksum steps](#install-vein).

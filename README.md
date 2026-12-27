@@ -21,6 +21,10 @@ page and set your default browser.
   [troubleshooting](docs/quick-start.md#troubleshooting)
 - [Packaging, installation and removal](docs/packaging.md)
 
+**Planning a move to V2?** The [V2 switching guide](docs/switching.md)
+covers backing up V1, bringing bookmarks from another browser and
+restoring windows. V2 is still in development.
+
 Developers can [build and run from source](#build-and-run).
 See the [contribution guide](CONTRIBUTING.md) for project rules.
 
