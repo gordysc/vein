@@ -22,6 +22,7 @@ make test 2>&1 | LC_ALL=C awk '
         blood = 0
         profile = ($0 == "Running tests/profile.sh")
         window = ($0 == "Running tests/window.sh")
+        media = ($0 == "Running tests/media.sh")
         print
         fflush()
     }
@@ -30,6 +31,10 @@ make test 2>&1 | LC_ALL=C awk '
         fflush()
     }
     window && /^Window (case (Aqua|DarkAqua|fixture)|failure (launch|layout|load|url|focus|title|resources|location|close|quit))$/ {
+        print
+        fflush()
+    }
+    media && /^Media failure (playback|escape|button|switch|sheet|navigation|blocked|second|recovery|close)$/ {
         print
         fflush()
     }

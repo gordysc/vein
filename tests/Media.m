@@ -1,8 +1,11 @@
 #import "TestApp.h"
 #import "Tabs.h"
 
+static const char *stage = "playback";
+
 static void check(BOOL ok, NSString *message) {
     if (!ok) {
+        fprintf(stderr, "Media failure %s\n", stage);
         fprintf(stderr, "Media: %s\n", message.UTF8String);
         exit(1);
     }
@@ -54,8 +57,12 @@ static void showVideo(WKWebView *view) {
     [view.window orderFrontRegardless];
     evaluate(view, @"window.frameReady = false; requestAnimationFrame(() => window.frameReady = true); true");
     until(@"visible video document", ^BOOL{
-        if (!(view.window.occlusionState & NSWindowOcclusionStateVisible)) [view.window orderFrontRegardless];
-        return evaluate(view, @"window.frameReady && !document.hidden && !document.fullscreenElement");
+        if (!(view.window.occlusionState & NSWindowOcclusionStateVisible)) {
+            [view.window orderFrontRegardless];
+            return NO;
+        }
+        return evaluate(view, @"window.frameReady && !document.hidden && !document.fullscreenElement") &&
+               (view.window.occlusionState & NSWindowOcclusionStateVisible);
     });
 }
 
@@ -142,6 +149,7 @@ void VeinTest(VeinBrowser *browser) {
         return evaluate(view, @"movie.paused && !movie.seeking && movie.currentTime >= 1.9");
     });
 
+    stage = "escape";
     enter(view);
     until(@"same-document history update", ^BOOL{ return [view.URL.fragment isEqual:@"watch"]; });
     check(view.fullscreenState == WKFullscreenStateInFullscreen, @"keep full screen on replaceState");
@@ -150,9 +158,11 @@ void VeinTest(VeinBrowser *browser) {
         characters:@"\e" charactersIgnoringModifiers:@"\e" isARepeat:NO keyCode:53]];
     restored(view, browser);
     until(@"exit gives no activation to reenter", ^BOOL{ return [view.title isEqual:@"Reentry denied"]; });
+    stage = "button";
     enter(view);
     [exitButton(view) performClick:nil];
     restored(view, browser);
+    stage = "switch";
     enter(view);
     [tabs selectWebView:other];
     restored(view, browser);
@@ -161,6 +171,7 @@ void VeinTest(VeinBrowser *browser) {
     [tabs selectWebView:view];
 
     // An edited form requires a decision before provisional navigation.
+    stage = "sheet";
     showVideo(view);
     evaluate(view, @"document.querySelector('input').style.cssText="
                     "'position:fixed;z-index:1;left:0;top:0;width:140px;height:40px'; true");
@@ -177,10 +188,11 @@ void VeinTest(VeinBrowser *browser) {
     NSWindow *sheet = browser.window.attachedSheet;
     check(sheet.visible && browser.window.visible, @"navigation sheet remains available");
     [browser.window endSheet:sheet returnCode:NSAlertFirstButtonReturn];
-    until(@"cancel navigation", ^BOOL{ return !browser.window.attachedSheet && !view.loading; });
+    until(@"cancel navigation", ^BOOL{ return !sheet.visible && !browser.window.attachedSheet && !view.loading; });
     check(evaluate(view, @"document.querySelector('input').value === 'x'"), @"cancel preserves edited page");
     evaluate(view, @"document.querySelector('input').remove(); true");
 
+    stage = "navigation";
     enter(view);
     [view loadRequest:[NSURLRequest requestWithURL:[url URLByAppendingPathComponent:@"next"]]];
     restored(view, browser);
@@ -199,6 +211,7 @@ void VeinTest(VeinBrowser *browser) {
     until(@"second media page", ^BOOL{ return !other.loading && [other.title isEqual:@"Media test"]; });
     click(view, 24);
     until(@"playing before close", ^BOOL{ return !speaker.hidden && evaluate(view, @"!sound.paused"); });
+    stage = "blocked";
     enter(view);
     // Block the content thread longer than the native exit deadline.
     __block BOOL responsive = NO;
@@ -213,14 +226,23 @@ void VeinTest(VeinBrowser *browser) {
         return !presentation.visible && browser.window.visible && browser.addressField.window == browser.window;
     });
     check(!responsive && !exitButton(view), @"remove the blocked tab's exit control");
+    stage = "second";
     [tabs selectWebView:other];
     enter(other);
     check(!responsive, @"second tab has its own exit before the first recovers");
     [exitButton(other) performClick:nil];
     restored(other, browser);
+    stage = "recovery";
     until(@"page responsive", ^{ return responsive; });
     restored(view, browser);
     [tabs selectWebView:view];
+    // The reloaded page retries on its first fullscreenchange after exit.
+    // Wait natively. Even a read-only evaluation can activate that retry.
+    until(@"blocked page cannot reenter on exit", ^BOOL{
+        check(view.fullscreenState == WKFullscreenStateNotInFullscreen, @"automatic reentry");
+        return [view.title isEqual:@"Reentry denied"];
+    });
+    stage = "close";
     enter(view);
     presentation = view.window;
     responsive = NO;

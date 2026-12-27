@@ -54,7 +54,8 @@ with AppKit events and the system WebKit engine.
   not reenter automatically after Escape. A bounded busy script held up
   the page, but the browser controls returned before the script finished.
   Another tab entered full screen with its own exit button while the first
-  was busy. Closing a busy tab hid its presentation immediately.
+  was busy. When the first page recovered, WebKit denied its automatic
+  attempt to reenter. Closing a busy tab hid its presentation immediately.
 
 The checks exercise a synthetic Escape key event and silent samples.
 They do not verify speaker output, a physical keyboard or third-party sites.
