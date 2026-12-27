@@ -221,6 +221,15 @@ void VeinTest(VeinBrowser *browser) {
         WAIT(!view.loading && [browser isStartPage:view.URL]);
     }
     if ([phase isEqual:@"seed"]) {
+        VeinClearData *feature = [browser featureOfClass:NSClassFromString(@"VeinClearData")];
+        NSMenuItem *item = [NSMenuItem new];
+        CHECK([feature validateMenuItem:item]);
+        [browser.window miniaturize:nil];
+        WAIT(browser.window.miniaturized);
+        CHECK(![feature validateMenuItem:item]);
+        [browser.window deminiaturize:nil];
+        WAIT(!browser.window.miniaturized && browser.window.visible);
+        CHECK([feature validateMenuItem:item]);
         Class profile = NSClassFromString(@"VeinProfile");
         CHECK([NSClassFromString(@"VeinSession") setRestoreOnStartup:YES error:NULL]);
         CHECK([profile setObject:both forKey:permissions error:NULL]);

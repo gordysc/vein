@@ -148,9 +148,14 @@ VEIN_FEATURE(VeinClearData)
     return self;
 }
 
-- (BOOL)validateMenuItem:(NSMenuItem *)item {
-    return !self.restoreFocus && !self.browser.window.attachedSheet &&
+- (BOOL)canPresentChooser {
+    NSWindow *window = self.browser.window;
+    return window && !window.miniaturized && !window.attachedSheet &&
            self.browser.webView.configuration.websiteDataStore.isPersistent;
+}
+
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    return !self.restoreFocus && [self canPresentChooser];
 }
 
 - (void)finish {
@@ -354,7 +359,7 @@ VEIN_FEATURE(VeinClearData)
     if (![self validateMenuItem:sender]) return;
     self.restoreFocus = VeinCaptureFocus(self.browser);
     [store fetchDataRecordsOfTypes:DataTypes(Storage | Cache) completionHandler:^(NSArray *records) {
-        if (!self.browser || self.browser.window.attachedSheet) {
+        if (![self canPresentChooser]) {
             [self finish];
             return;
         }
