@@ -164,13 +164,15 @@ void VeinTest(VeinBrowser *browser) {
     });
     [speaker performClick:nil];
     until(@"unmute after reload", ^BOOL{ return evaluate(view, @"!sound.muted && silent.muted"); });
+    [other loadRequest:[NSURLRequest requestWithURL:url]];
+    until(@"second media page", ^BOOL{ return !other.loading && [other.title isEqual:@"Media test"]; });
     click(view, 24);
     until(@"playing before close", ^BOOL{ return !speaker.hidden && evaluate(view, @"!sound.paused"); });
     enter(view);
     // Block the content thread longer than the native exit deadline.
     __block BOOL responsive = NO;
-    [view evaluateJavaScript:@"const until = performance.now() + 3500; while (performance.now() < until) {}"
-           completionHandler:^(id result, NSError *error) {
+    [view evaluateJavaScript:@"const until = performance.now() + 5000; while (performance.now() < until) {}"
+           completionHandler:^(__unused id result, NSError *error) {
         check(!error, @"bounded script finished");
         responsive = YES;
     }];
@@ -179,11 +181,26 @@ void VeinTest(VeinBrowser *browser) {
     until(@"browser accessible during blocked script", ^BOOL{
         return !presentation.visible && browser.window.visible && browser.addressField.window == browser.window;
     });
-    check(!responsive, @"exit without waiting for the page");
+    check(!responsive && !exitButton(view), @"remove the blocked tab's exit control");
+    [tabs selectWebView:other];
+    enter(other);
+    check(!responsive, @"second tab has its own exit before the first recovers");
+    [exitButton(other) performClick:nil];
+    restored(other, browser);
     until(@"page responsive", ^{ return responsive; });
     restored(view, browser);
+    [tabs selectWebView:view];
     enter(view);
+    presentation = view.window;
+    responsive = NO;
+    [view evaluateJavaScript:@"const end = performance.now() + 1500; while (performance.now() < end) {}"
+           completionHandler:^(__unused id result, NSError *error) {
+        check(!error, @"closed tab script finished");
+        responsive = YES;
+    }];
     [tabs closeWebView:view];
+    check(!presentation.visible && !responsive, @"closing immediately hides a blocked presentation");
+    until(@"closed tab responsive", ^{ return responsive; });
     restored(view, browser);
     check(browser.webView == other && !view.window, @"restore surviving tab");
     until(@"stop audio on close", ^BOOL{ return evaluate(view, @"sound.paused"); });

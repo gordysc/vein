@@ -2,6 +2,7 @@
 
 import base64
 import io
+import json
 import os
 import subprocess
 import sys
@@ -21,13 +22,22 @@ with wave.open(pcm, "wb") as stream:
     stream.writeframes(bytes(8000 * 2 * 8))
 
 audio = f"data:audio/wav;base64,{encoded(pcm.getvalue())}"
-frame = f"""<!doctype html><button onclick="player.play()">Play frame</button>
+player_page = f"""<!doctype html><button onclick="player.play()">Play frame</button>
 <div id="host"></div>
 <script>
 const player = new Audio("{audio}");
 player.loop = true;
 host.attachShadow({{mode:"open"}}).append(player);
 player.onvolumechange = () => parent.postMessage(player.muted ? "muted" : "unmuted", "*");
+</script>"""
+# document.open clears window listeners, including the original pagehide hook.
+markup = json.dumps(player_page).replace("</", r"<\/")
+frame = f"""<!doctype html><script>
+window.onload = () => {{
+    document.open();
+    document.write({markup});
+    document.close();
+}};
 </script>""".encode()
 
 page = f"""<!doctype html><title>Media test</title>
@@ -36,7 +46,7 @@ page = f"""<!doctype html><title>Media test</title>
 <button style="position:absolute;left:0;top:50px;width:150px;height:48px"
         onclick="movie.requestFullscreen()">Full screen</button>
 <iframe id="child" style="position:absolute;left:0;top:100px" src="FRAME_URL"></iframe>
-<form name="exitFullscreen"></form>
+<form name="exitFullscreen"><input name="querySelectorAll"><input name="shadowRoot"></form>
 <audio id="sound" loop src="{audio}"></audio>
 <video id="movie" src="data:video/mp4;base64,{encoded(Path(sys.argv[1]).read_bytes())}"></video>
 <audio id="silent" muted></audio>

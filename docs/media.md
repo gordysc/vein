@@ -41,14 +41,17 @@ with AppKit events and the system WebKit engine.
 - Both samples advanced, paused and sought to two seconds. Muting the
   background tab left playback running. Unmuting preserved a page-muted
   element. A video without an audio track showed no speaker.
-- A second loopback origin played audio inside an open shadow tree.
-  Muting and unmuting worked, and removing the frame cleared the speaker.
+- An embedded frame on another loopback origin rewrote its document and
+  played audio inside an open shadow tree. Muting and unmuting worked,
+  and removing the frame cleared the speaker.
 - The native exit button identified the site and passed AppKit hit testing.
   Escape, clicking the button, switching tabs, navigation and closing the
   playing tab restored the browser. The closed tab's audio paused.
 - Replacing the current history entry preserved full screen. A page could
   not reenter automatically after Escape. A bounded busy script held up
   the page, but the browser controls returned before the script finished.
+  Another tab entered full screen with its own exit button while the first
+  was busy. Closing a busy tab hid its presentation immediately.
 
 The checks exercise a synthetic Escape key event and silent samples.
 They do not verify speaker output, a physical keyboard or third-party sites.

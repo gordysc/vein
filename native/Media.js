@@ -42,6 +42,8 @@
         });
     }
 
+    // Named form fields can shadow even built-in DOM properties.
+    const shadowRoot = Object.getOwnPropertyDescriptor(Element.prototype, "shadowRoot").get;
     function discover(element) {
         if (element instanceof HTMLMediaElement && !players.has(element)) {
             players.add(element);
@@ -50,12 +52,14 @@
             for (const name of ["change", "addtrack", "removetrack"])
                 element.audioTracks.addEventListener(name, update);
         }
-        if (element.shadowRoot) watch(element.shadowRoot);
+        const shadow = shadowRoot.call(element);
+        if (shadow) watch(shadow);
     }
 
     function scan(root) {
         if (root instanceof Element) discover(root);
-        for (const element of root.querySelectorAll("*")) discover(element);
+        const walker = Document.prototype.createTreeWalker.call(document, root, NodeFilter.SHOW_ELEMENT);
+        for (let element = walker.nextNode(); element; element = walker.nextNode()) discover(element);
     }
 
     const observer = new MutationObserver(records => {

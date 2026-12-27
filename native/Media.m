@@ -15,6 +15,7 @@ typedef void (^MediaReply)(id, NSString *);
 
 @interface VeinMediaTab : NSObject
 @property(nonatomic, weak) NSView *container;
+@property(nonatomic, weak) NSWindow *presentation;
 @property(nonatomic) NSTimer *exitTimer;
 @property(nonatomic) NSButton *speaker;
 @property(nonatomic) NSMutableDictionary<NSString *, MediaReply> *replies;
@@ -149,11 +150,13 @@ VEIN_FEATURE(VeinMedia)
 }
 
 - (void)exitFullScreen:(id)sender {
-    [self updatePresentation:_browser.webView dismiss:YES];
+    if (_presenter) [self updatePresentation:_presenter dismiss:YES];
 }
 
 - (void)updatePresentation:(WKWebView *)view dismiss:(BOOL)dismiss {
     VeinMediaTab *tab = [_tabs objectForKey:view];
+    if (!tab) return;
+    if (view.window && view.window != _browser.window) tab.presentation = view.window;
     VeinTrust *trust = [_browser featureOfClass:VeinTrust.class];
     NSURL *site = [trust committedURLForWebView:view];
     BOOL presenting = view.fullscreenState == WKFullscreenStateEnteringFullscreen ||
@@ -165,6 +168,7 @@ VEIN_FEATURE(VeinMedia)
         if (view.fullscreenState == WKFullscreenStateNotInFullscreen) {
             [tab.exitTimer invalidate];
             tab.exitTimer = nil;
+            tab.presentation = nil;
         }
         return;
     }
@@ -174,16 +178,19 @@ VEIN_FEATURE(VeinMedia)
         if (!tab.exitTimer) {
             // A blocked content process may never respond to the normal exit.
             __weak WKWebView *weakView = view;
-            __weak NSWindow *browserWindow = _browser.window;
-            __weak NSWindow *originalWindow = view.window;
-            tab.exitTimer = [NSTimer scheduledTimerWithTimeInterval:2 repeats:NO block:^(NSTimer *timer) {
-                NSWindow *presentation = weakView.window ?: originalWindow;
-                [weakView closeAllMediaPresentationsWithCompletionHandler:nil];
-                // WebKit may wait for the web process even after a forced
-                // close. Return access to the browser controls immediately.
-                if (presentation && presentation != browserWindow && presentation.visible) {
+            __weak typeof(self) weakSelf = self;
+            tab.exitTimer = [NSTimer scheduledTimerWithTimeInterval:2 repeats:NO block:^(__unused NSTimer *timer) {
+                WKWebView *blocked = weakView;
+                VeinMedia *media = weakSelf;
+                if (!blocked || !media) return;
+                // The tab may already be detached or reselected. Use the
+                // presentation window captured before switching views.
+                NSWindow *presentation = [media.tabs objectForKey:blocked].presentation;
+                if (media.presenter == blocked) [media removeExitButton];
+                [blocked closeAllMediaPresentationsWithCompletionHandler:nil];
+                if (presentation.visible) {
                     [presentation orderOut:nil];
-                    [browserWindow orderFront:nil];
+                    if (media.browser.webView == blocked) [media.browser.window orderFront:nil];
                 }
             }];
         }
@@ -192,7 +199,8 @@ VEIN_FEATURE(VeinMedia)
         }
         return;
     }
-    if (action != ShowExit || _exitButton || view.fullscreenState != WKFullscreenStateInFullscreen) return;
+    if (action != ShowExit || _presenter == view || view.fullscreenState != WKFullscreenStateInFullscreen) return;
+    if (_exitButton) [self removeExitButton];
     _presenter = view;
 
     // WebKit moves the view to a separate window. Put the exit control
@@ -221,15 +229,24 @@ VEIN_FEATURE(VeinMedia)
 
 - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(WKWebView *)view
                         change:(NSDictionary *)change context:(void *)context {
-    [self updatePresentation:view dismiss:NO];
+    if ([_tabs objectForKey:view]) {
+        [self updatePresentation:view dismiss:NO];
+    } else {
+        // A closing tab can finish entering or exiting after teardown.
+        if (view.fullscreenState != WKFullscreenStateNotInFullscreen) {
+            if (view.window != _browser.window) [view.window orderOut:nil];
+            return;
+        }
+        [view removeObserver:self forKeyPath:@"fullscreenState"];
+    }
     if (view.fullscreenState != WKFullscreenStateNotInFullscreen) return;
     // WebKit can complete a forced exit without restoring its placeholder,
     // or restore an old view after the user has already switched tabs.
     dispatch_async(dispatch_get_main_queue(), ^{
+        if (view.fullscreenState != WKFullscreenStateNotInFullscreen) return;
         NSView *container = [self.tabs objectForKey:view].container;
-        if (!container || view.fullscreenState != WKFullscreenStateNotInFullscreen) return;
-        if (view != self.browser.webView) {
-            if (view.superview == container) [view removeFromSuperview];
+        if (!container || view != self.browser.webView) {
+            [view removeFromSuperview];
         } else if (view.superview != container) {
             view.frame = container.bounds;
             [container addSubview:view positioned:NSWindowBelow relativeTo:nil];
@@ -258,10 +275,15 @@ VEIN_FEATURE(VeinMedia)
     VeinMediaTab *tab = [_tabs objectForKey:view];
     [tab.exitTimer invalidate];
     [tab clearFrames];
-    [view removeObserver:self forKeyPath:@"fullscreenState"];
     if (_presenter == view) [self removeExitButton];
+    [_tabs removeObjectForKey:view];
+    // Keep observing an outstanding transition to remove any restored view.
+    if (view.fullscreenState == WKFullscreenStateNotInFullscreen) {
+        [view removeObserver:self forKeyPath:@"fullscreenState"];
+    } else {
+        [tab.presentation orderOut:nil];
+    }
     [view setAllMediaPlaybackSuspended:YES completionHandler:nil];
     [view closeAllMediaPresentationsWithCompletionHandler:nil];
-    [_tabs removeObjectForKey:view];
 }
 @end
