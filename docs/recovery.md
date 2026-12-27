@@ -30,6 +30,11 @@ background.
 Clearing recovery keeps open tabs available in this session. Only new
 navigations, including selecting an unloaded tab, can save them again.
 
+Pins return with their tabs, in the same order and window. A pin doesn't
+reserve a place in recovery. Closing a pinned tab removes it from the
+layout. Reopening it from History opens an ordinary tab. Private pins
+last only for the current window.
+
 The session holds up to **128 addresses across all windows**. Vein skips
 windows with no eligible tabs and considers the rest in order of most
 recent use.

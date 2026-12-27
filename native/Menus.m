@@ -158,6 +158,7 @@ static NSMenu *fallbackMenu;
     VeinAddMenuItem(window, @"Show Next Tab", @"\t", NSEventModifierFlagControl,
                     self, @selector(cycleTab:));
     VeinAddMenuItem(window, @"Show Last Tab", @"9", Command, self, @selector(lastTab:));
+    VeinAddMenuItem(window, @"Pin Tab", @"P", Command | Shift, self, @selector(togglePin:));
     _tabMenu = AddSubmenu(window, @"Tabs");
     [window addItem:NSMenuItem.separatorItem];
     VeinAddMenuItem(window, @"Bring All to Front", @"", 0, nil, @selector(arrangeInFront:));
@@ -235,6 +236,10 @@ static NSMenu *fallbackMenu;
 
 - (void)newWindow:(id)sender { [VeinBrowser openRegularWindow]; }
 - (void)newTab:(id)sender { [self.tabs openRequest:nil background:NO]; }
+- (void)togglePin:(id)sender {
+    WKWebView *view = self.browser.webView;
+    [self.tabs setPinned:![self.tabs isPinnedWebView:view] forWebView:view];
+}
 - (void)closeTab:(id)sender {
     NSWindow *key = NSApp.keyWindow;
     if (self.browser.window.attachedSheet) return;
@@ -293,13 +298,18 @@ static NSMenu *fallbackMenu;
     if (item.action == @selector(newWindow:)) return YES;
     if (item.menu == self.tabMenu) {
         WKWebView *view = item.representedObject;
-        item.title = [NSString stringWithFormat:@"%ld. %@", item.tag, [self.tabs titleForWebView:view]];
+        NSString *prefix = [self.tabs isPinnedWebView:view] ? @"Pinned, " : @"";
+        item.title = [NSString stringWithFormat:@"%ld. %@%@", item.tag, prefix, [self.tabs titleForWebView:view]];
         item.state = view == self.browser.webView ? NSControlStateValueOn : NSControlStateValueOff;
     }
     NSWindow *key = NSApp.keyWindow;
     BOOL otherWindow = key && key != self.browser.window;
+    if (item.action == @selector(togglePin:)) {
+        item.title = [self.tabs isPinnedWebView:self.browser.webView] ? @"Unpin Tab" : @"Pin Tab";
+    }
     if (item.action == @selector(closeTab:)) {
-        item.title = otherWindow && !self.browser.window.attachedSheet ? @"Close" : @"Close Tab";
+        NSString *title = [self.tabs isPinnedWebView:self.browser.webView] ? @"Close Pinned Tab" : @"Close Tab";
+        item.title = otherWindow && !self.browser.window.attachedSheet ? @"Close" : title;
     }
     if (self.browser.window.attachedSheet) return NO;
     if (otherWindow) {

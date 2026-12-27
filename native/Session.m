@@ -63,11 +63,17 @@ static NSDictionary *ReadSnapshot(void) {
     if (![snapshot[@"version"] isEqual:@2] || snapshot.count != 3 ||
         ![windows isKindOfClass:NSArray.class] || windows.count > remaining) return nil;
     for (NSDictionary *window in windows) {
-        if (![window isKindOfClass:NSDictionary.class] || window.count != 2 ||
+        if (![window isKindOfClass:NSDictionary.class] || window.count != (window[@"pinned"] ? 3 : 2) ||
             !IsInteger(window[@"selected"])) return nil;
         NSArray *tabs = window[@"tabs"];
         if (![tabs isKindOfClass:NSArray.class] || tabs.count > remaining ||
             [window[@"selected"] unsignedIntegerValue] >= tabs.count) return nil;
+        // Pinned indexes must describe a leading group in the saved order.
+        NSArray *pins = window[@"pinned"];
+        if (pins && (![pins isKindOfClass:NSArray.class] || pins.count > tabs.count)) return nil;
+        for (NSUInteger i = 0; i < pins.count; ++i) {
+            if (!IsInteger(pins[i]) || ![pins[i] isEqual:@(i)]) return nil;
+        }
         remaining -= tabs.count;
         for (NSString *text in tabs) {
             if (!Destination(text)) return nil;
@@ -338,13 +344,18 @@ VEIN_FEATURE(VeinSession)
 - (NSDictionary *)windowRecord {
     NSMutableArray *tabs = [NSMutableArray array];
     NSUInteger selected = 0;
-    for (WKWebView *view in self.tabs.webViews) {
+    NSUInteger pins = self.tabs.pinnedCount;
+    NSUInteger pinnedCount = 0;
+    NSArray *views = self.tabs.webViews;
+    for (NSUInteger i = 0; i < views.count; ++i) {
+        WKWebView *view = views[i];
         NSString *text = [_committed objectForKey:view];
         if (!text.length || !view.configuration.websiteDataStore.isPersistent) continue;
+        if (i < pins) ++pinnedCount;
         if (view == _browser.webView) selected = tabs.count;
         [tabs addObject:text];
     }
-    return tabs.count ? @{@"selected": @(selected), @"tabs": tabs} : nil;
+    return tabs.count ? @{@"selected": @(selected), @"tabs": tabs, @"pinnedCount": @(pinnedCount)} : nil;
 }
 
 // Reserve a selection in each eligible window first. Spend the remaining
@@ -360,8 +371,17 @@ VEIN_FEATURE(VeinSession)
         NSUInteger reserved = count - i - 1;
         NSUInteger length = MIN(tabs.count, remaining - reserved);
         NSUInteger offset = vein_session_offset(selected, length);
-        [result addObject:@{@"selected": @(selected - offset),
-                            @"tabs": [tabs subarrayWithRange:NSMakeRange(offset, length)]}];
+        NSRange range = NSMakeRange(offset, length);
+        NSRange pins = NSMakeRange(0, [window[@"pinnedCount"] unsignedIntegerValue]);
+        NSUInteger countPinned = NSIntersectionRange(range, pins).length;
+        NSMutableDictionary *record = [@{@"selected": @(selected - offset),
+                                          @"tabs": [tabs subarrayWithRange:range]} mutableCopy];
+        if (countPinned) {
+            NSMutableArray *indexes = [NSMutableArray array];
+            for (NSUInteger j = 0; j < countPinned; ++j) [indexes addObject:@(j)];
+            record[@"pinned"] = indexes;
+        }
+        [result addObject:record];
         remaining -= length;
     }
     return result;
@@ -511,7 +531,7 @@ VEIN_FEATURE(VeinSession)
     NSUInteger selected = [window[@"selected"] unsignedIntegerValue];
     NSMutableArray *urls = [NSMutableArray arrayWithCapacity:tabs.count];
     for (NSString *text in tabs) [urls addObject:Destination(text)];
-    NSArray *views = [self.tabs restoreURLs:urls reusing:initial];
+    NSArray *views = [self.tabs restoreURLs:urls pinnedCount:[window[@"pinned"] count] reusing:initial];
     // Keep recovery eligibility separate from the live strip. Clearing
     // recovery forgets these records without closing open, unloaded tabs.
     for (NSUInteger i = 0; i < tabs.count; ++i) {

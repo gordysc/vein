@@ -319,12 +319,14 @@ static void CheckBudget(void) {
     for (int i = 0; i < 130; i++) {
         [addresses addObject:Request([NSString stringWithFormat:@"/budget-%d", i]).URL.absoluteString];
     }
-    NSArray *windows = [VeinSession boundedWindows:@[@{@"tabs": addresses, @"selected": @128},
-                                                     @{@"tabs": addresses, @"selected": @7},
-                                                     @{@"tabs": addresses, @"selected": @0}]];
+    NSArray *windows = [VeinSession boundedWindows:@[@{@"tabs": addresses, @"selected": @128, @"pinnedCount": @5},
+                                                     @{@"tabs": addresses, @"selected": @7, @"pinnedCount": @7},
+                                                     @{@"tabs": addresses, @"selected": @0, @"pinnedCount": @2}]];
     CHECK(windows.count == 3);
     CHECK([windows[0][@"tabs"] isEqual:[addresses subarrayWithRange:NSMakeRange(3, 126)]]);
     CHECK([windows[0][@"selected"] isEqual:@125]);
+    CHECK(([windows[0][@"pinned"] isEqual:@[@0, @1]]));
+    CHECK(!windows[1][@"pinned"] && [windows[2][@"pinned"] isEqual:@[@0]]);
     CHECK([windows[1][@"tabs"] isEqual:@[addresses[7]]] && [windows[1][@"selected"] isEqual:@0]);
     CHECK([windows[2][@"tabs"] isEqual:@[addresses[0]]] && [windows[2][@"selected"] isEqual:@0]);
 }
