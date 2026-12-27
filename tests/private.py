@@ -69,7 +69,7 @@ with serve(Site) as url:
     profile = home / "Library/Application Support/Vein/profile.plist"
     records = plistlib.loads(profile.read_bytes())["records"]
     assert [item["url"] for item in records["history.visits"]] == [url + "normal"]
-    assert records["session.snapshot"]["tabs"] == [url + "normal"]
+    assert records["session.snapshot"]["windows"] == [{"selected": 0, "tabs": [url + "normal"]}]
     assert "vein-private-22" not in str(records)
     assert [item["url"] for item in records["bookmarks.items.v1"]] == [url + "saved"]
     assert (home / "saved.txt").read_bytes() == b"saved file"

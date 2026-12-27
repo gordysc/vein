@@ -54,9 +54,10 @@ static void CheckPages(VeinBrowser *browser, VeinTabs *tabs, NSArray<NSString *>
     // Check the live session both before and after an external URL opens
     // a replacement normal window while a private one remains open.
     NSDictionary *snapshot = [VeinProfile objectForKey:@"session.snapshot" error:NULL];
-    CHECK([snapshot[@"tabs"] count] == paths.count);
-    CHECK([snapshot[@"selected"] isEqual:@(paths.count - 1)]);
-    CHECK([[snapshot[@"tabs"] lastObject] isEqual:Link(paths.lastObject).absoluteString]);
+    NSDictionary *window = [snapshot[@"windows"] firstObject];
+    CHECK([window[@"tabs"] count] == paths.count);
+    CHECK([window[@"selected"] isEqual:@(paths.count - 1)]);
+    CHECK([[window[@"tabs"] lastObject] isEqual:Link(paths.lastObject).absoluteString]);
     CHECK([snapshot[@"clean"] isEqual:@NO]);
 }
 

@@ -1,6 +1,7 @@
 #import "TestApp.h"
 #import "HistoryCursor.h"
 #import "Profile.h"
+#import "Private.h"
 #import "Session.h"
 #import "Tabs.h"
 #import "Trust.h"
@@ -48,9 +49,8 @@ static NSButton *Button(NSView *view, NSString *title) {
 
 static BOOL failedLoad;
 static BOOL closeDuringPolicy;
+static BOOL cancelQuit;
 
-// Emulate #23 without requiring it in this branch. The test feature can
-// claim the initial page before or after VeinSession in registration order.
 @interface SessionFixture : NSObject <VeinNavigationObserver>
 @end
 @implementation SessionFixture {
@@ -61,20 +61,17 @@ VEIN_FEATURE(SessionFixture)
     if ((self = [super init])) _browser = browser;
     return self;
 }
+- (BOOL)windowShouldClose {
+    if (!cancelQuit) return YES;
+    cancelQuit = NO;
+    return NO;
+}
 // Intercept a history action while Trust still owns its policy decision.
 - (BOOL)webView:(WKWebView *)view handleModifiedClick:(WKNavigationAction *)action {
     if (!closeDuringPolicy || action.navigationType != WKNavigationTypeBackForward) return NO;
     closeDuringPolicy = NO;
     VeinTabs *tabs = [_browser featureOfClass:NSClassFromString(@"VeinTabs")];
     [tabs closeWebViewWithoutConfirmation:view];
-    return YES;
-}
-- (BOOL)hasPendingExternalURLs {
-    return [NSProcessInfo.processInfo.environment[@"SESSION_PHASE"] hasPrefix:@"cold"];
-}
-- (BOOL)openInitialPage {
-    if (!self.hasPendingExternalURLs) return NO;
-    [_browser.webView loadRequest:Request(@"/external")];
     return YES;
 }
 - (void)webView:(WKWebView *)view didFailProvisionalNavigation:(WKNavigation *)navigation
@@ -90,7 +87,10 @@ VEIN_FEATURE(SessionFixture)
 @end
 
 static BOOL Saved(NSString *path) {
-    return [Snapshot()[@"tabs"] containsObject:Request(path).URL.absoluteString];
+    for (NSDictionary *window in Snapshot()[@"windows"]) {
+        if ([window[@"tabs"] containsObject:Request(path).URL.absoluteString]) return YES;
+    }
+    return NO;
 }
 
 static void CheckReload(VeinBrowser *browser, VeinTabs *tabs, VeinSession *session) {
@@ -251,6 +251,23 @@ static void CheckNavigations(VeinBrowser *browser, VeinTabs *tabs, VeinSession *
     CHECK(session.canReopenClosedTab);
 }
 
+static void CheckWindows(VeinBrowser *front) {
+    WAIT(VeinBrowser.openBrowsers.count == 3 && VeinBrowser.regularWindows.firstObject == front);
+    CHECK(!NSApp.mainWindow || NSApp.mainWindow == front.window);
+    NSArray *windows = VeinBrowser.regularWindows;
+    CHECK(windows.count == 3);
+    for (VeinBrowser *browser in windows) {
+        CHECK(browser.window.visible && browser.window.screen);
+    }
+    VeinBrowser *middle = windows[1], *back = windows[2];
+    VeinTabs *tabs = [middle featureOfClass:VeinTabs.class];
+    CHECK(tabs.webViews.count == 2 && middle.webView == tabs.webViews[0]);
+    WAIT(Loaded(middle.webView, @"/middle") && Loaded(tabs.webViews[1], @"/background"));
+    VeinTabs *backTabs = [back featureOfClass:VeinTabs.class];
+    CHECK(backTabs.webViews.count == 1);
+    WAIT(Loaded(back.webView, @"/back"));
+}
+
 static void CheckPending(VeinBrowser *browser, VeinTabs *tabs, NSString *phase) {
     BOOL cold = [phase hasPrefix:@"cold"];
     BOOL discard = [phase hasSuffix:@"discard"];
@@ -272,6 +289,37 @@ static void CheckPending(VeinBrowser *browser, VeinTabs *tabs, NSString *phase) 
              Loaded(tabs.webViews[2], @"/one") && Loaded(tabs.webViews[3], @"/two"));
     }
     CHECK(browser.webView == external && Loaded(external, @"/external"));
+    if (discard) {
+        CHECK(VeinBrowser.openBrowsers.count == 1);
+        return;
+    }
+    CheckWindows(browser);
+    VeinSession *session = [browser featureOfClass:VeinSession.class];
+    CHECK([session clearRecoveryData:NULL]);
+    // Changing focus and closing other windows cannot repopulate cleared data.
+    for (VeinBrowser *other in VeinBrowser.regularWindows) {
+        if (other != browser) [other.window performClose:nil];
+    }
+    CHECK(!Snapshot() && VeinBrowser.openBrowsers.count == 1);
+}
+
+@interface VeinSession (RecoveryTest)
++ (NSArray *)boundedWindows:(NSArray *)windows;
+@end
+
+static void CheckBudget(void) {
+    NSMutableArray *addresses = [NSMutableArray array];
+    for (int i = 0; i < 130; i++) {
+        [addresses addObject:Request([NSString stringWithFormat:@"/budget-%d", i]).URL.absoluteString];
+    }
+    NSArray *windows = [VeinSession boundedWindows:@[@{@"tabs": addresses, @"selected": @128},
+                                                     @{@"tabs": addresses, @"selected": @7},
+                                                     @{@"tabs": addresses, @"selected": @0}]];
+    CHECK(windows.count == 3);
+    CHECK([windows[0][@"tabs"] isEqual:[addresses subarrayWithRange:NSMakeRange(3, 126)]]);
+    CHECK([windows[0][@"selected"] isEqual:@125]);
+    CHECK([windows[1][@"tabs"] isEqual:@[addresses[7]]] && [windows[1][@"selected"] isEqual:@0]);
+    CHECK([windows[2][@"tabs"] isEqual:@[addresses[0]]] && [windows[2][@"selected"] isEqual:@0]);
 }
 
 static void CheckLimit(VeinBrowser *browser, VeinTabs *tabs, VeinSession *session) {
@@ -315,9 +363,26 @@ static void Seed(VeinBrowser *browser, VeinTabs *tabs) {
     CHECK(!temporary.configuration.websiteDataStore.isPersistent);
     NSArray *expected = @[Request(@"/three").URL.absoluteString, Request(@"/one").URL.absoluteString,
                           Request(@"/two").URL.absoluteString];
-    CHECK([Snapshot()[@"tabs"] isEqual:expected]);
-    CHECK([Snapshot()[@"selected"] isEqual:@2] && [Snapshot()[@"clean"] isEqual:@NO]);
+    NSDictionary *window = [Snapshot()[@"windows"] firstObject];
+    CHECK([window[@"tabs"] isEqual:expected]);
+    CHECK([window[@"selected"] isEqual:@2] && [Snapshot()[@"clean"] isEqual:@NO]);
     for (WKWebView *view in @[start, form, temporary]) [tabs closeWebViewWithoutConfirmation:view];
+}
+
+static VeinBrowser *NewWindow(VeinBrowser *source) {
+    NSMenu *file = [NSApp.mainMenu itemWithTitle:@"File"].submenu;
+    NSMenuItem *item = [file itemWithTitle:@"New Window"];
+    CHECK(item && [item.keyEquivalent isEqual:@"n"] && item.keyEquivalentModifierMask == NSEventModifierFlagCommand);
+    NSEvent *shortcut = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+        modifierFlags:NSEventModifierFlagCommand timestamp:NSProcessInfo.processInfo.systemUptime
+        windowNumber:source.window.windowNumber context:nil characters:@"n" charactersIgnoringModifiers:@"n"
+        isARepeat:NO keyCode:45];
+    CHECK([NSApp.mainMenu performKeyEquivalent:shortcut]);
+    VeinBrowser *browser = VeinBrowser.regularWindows.firstObject;
+    CHECK(browser != source);
+    CHECK([browser isKindOfClass:VeinBrowser.class] && !browser.privateBrowsing);
+    WAIT(!browser.webView.loading && [browser isStartPage:browser.webView.URL]);
+    return browser;
 }
 
 static void CheckRestored(VeinBrowser *browser, VeinTabs *tabs) {
@@ -336,6 +401,7 @@ static void Interrupt(void) {
 
 void VeinTest(VeinBrowser *browser) {
     NSString *phase = NSProcessInfo.processInfo.environment[@"SESSION_PHASE"];
+    browser = VeinBrowser.regularWindows.firstObject;
     Class settings = NSClassFromString(@"VeinSession");
     VeinSession *session = [browser featureOfClass:settings];
     VeinTabs *tabs = [browser featureOfClass:NSClassFromString(@"VeinTabs")];
@@ -367,33 +433,58 @@ void VeinTest(VeinBrowser *browser) {
     } else if ([phase isEqual:@"navigations"]) {
         CheckNavigations(browser, tabs, session);
     } else if ([phase isEqual:@"limit"]) {
+        CheckBudget();
         CheckLimit(browser, tabs, session);
     } else if ([phase isEqual:@"seed"]) {
         CHECK(![settings restoreOnStartup:NULL]);
         CHECK([settings setRestoreOnStartup:YES error:NULL]);
+        [browser.window miniaturize:nil];
+        WAIT(browser.window.miniaturized);
+        VeinBrowser *closed = NewWindow(browser);
+        CHECK(browser.window.miniaturized);
+        [closed.webView loadRequest:Request(@"/closed")];
+        WAIT(Loaded(closed.webView, @"/closed"));
+        [closed.window performClose:nil];
+        CHECK(!Saved(@"/closed"));
+        [browser.window deminiaturize:nil];
+        WAIT(!browser.window.miniaturized);
         Seed(browser, tabs);
         CHECK(!session.canReopenClosedTab);
-        // A second window must leave the running session undisturbed.
-        NSDictionary *live = Snapshot();
-        VeinBrowser *other = [VeinBrowser new];
-        [other showWindow:nil];
-        WAIT((!other.webView.loading && [other isStartPage:other.webView.URL]) || other.window.attachedSheet);
-        CHECK(!other.window.attachedSheet && [Snapshot() isEqual:live]);
-        [other.webView loadRequest:Request(@"/other")];
-        WAIT(Loaded(other.webView, @"/other"));
-        CHECK([Snapshot() isEqual:live]);
-        [other.window performClose:nil];
-        WAIT(!other.window.visible);
-        CHECK([Snapshot() isEqual:live]);
-        // Quit with another window and sheet open. A late external link
-        // must not claim ownership of the clean snapshot during shutdown.
-        VeinBrowser *second = [VeinBrowser openWindowWithPrivateDataStore:nil];
-        WAIT(!second.webView.loading && [second isStartPage:second.webView.URL]);
-        [[NSAlert new] beginSheetModalForWindow:second.window completionHandler:nil];
+        VeinBrowser *second = NewWindow(browser);
+        [second.webView loadRequest:Request(@"/back")];
+        WAIT(Loaded(second.webView, @"/back"));
+        VeinBrowser *third = NewWindow(second);
+        [third.webView loadRequest:Request(@"/middle")];
+        VeinTabs *middle = [third featureOfClass:VeinTabs.class];
+        WKWebView *background = [middle openRequest:Request(@"/background") background:YES];
+        WAIT(Loaded(third.webView, @"/middle") && Loaded(background, @"/background"));
+        [browser.window makeKeyAndOrderFront:nil];
+        if (!browser.window.mainWindow) {
+            [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidBecomeMainNotification
+                                                               object:browser.window];
+        }
+        CheckWindows(browser);
+        CHECK(Saved(@"/two") && Saved(@"/middle") && Saved(@"/back"));
+        // A cancelled Quit must leave both the live pages and recovery active.
+        cancelQuit = YES;
+        [NSApp terminate:nil];
+        CHECK(!cancelQuit && [Snapshot()[@"clean"] isEqual:@NO]);
+        [middle selectWebView:background];
+        CHECK([Snapshot()[@"windows"][1][@"selected"] isEqual:@1]);
+        [middle selectWebView:middle.webViews[0]];
+        CheckWindows(browser);
+        // Quit with a private window and a sheet in front.
+        // A late external link must not replace the saved layout.
+        VeinBrowser *private = [VeinPrivate openWindow];
+        WAIT(!private.webView.loading && [private isStartPage:private.webView.URL]);
+        [private.webView loadRequest:Request(@"/private")];
+        WAIT(Loaded(private.webView, @"/private"));
+        CHECK(!Saved(@"/private"));
+        [[NSAlert new] beginSheetModalForWindow:private.window completionHandler:nil];
         [NSNotificationCenter.defaultCenter addObserverForName:NSWindowWillCloseNotification
             object:browser.window queue:nil usingBlock:^(NSNotification *note) {
             [NSRunLoop.mainRunLoop performInModes:@[NSRunLoopCommonModes] block:^{
-                CHECK(!browser.webView && !second.webView);
+                CHECK(!browser.webView && !second.webView && !third.webView && !private.webView);
                 NSDictionary *saved = Snapshot();
                 CHECK([saved[@"clean"] isEqual:@YES]);
                 [NSApp.delegate application:NSApp openURLs:@[Request(@"/late").URL]];
@@ -403,9 +494,13 @@ void VeinTest(VeinBrowser *browser) {
         }];
         [NSApp terminate:nil];
         return;
+    } else if ([phase isEqual:@"legacy"]) {
+        CheckRestored(browser, tabs);
+        CHECK(VeinBrowser.openBrowsers.count == 1 && [Snapshot()[@"version"] isEqual:@2]);
     } else if ([phase isEqual:@"interrupt"]) {
         CHECK([settings restoreOnStartup:NULL]);
         CheckRestored(browser, tabs);
+        CheckWindows(browser);
         Interrupt();
     } else if ([phase isEqual:@"restore"] || [phase isEqual:@"discard"]) {
         BOOL restore = [phase isEqual:@"restore"];
@@ -416,6 +511,7 @@ void VeinTest(VeinBrowser *browser) {
         WAIT(!browser.window.attachedSheet);
         if (restore) {
             CheckRestored(browser, tabs);
+            CheckWindows(browser);
             Interrupt(); // A second interruption must also require a decision.
         }
         WAIT(!Snapshot() && [browser isStartPage:browser.webView.URL]);
@@ -477,11 +573,9 @@ void VeinTest(VeinBrowser *browser) {
         WAIT(!other.webView.loading && [other isStartPage:other.webView.URL]);
         [other.webView loadRequest:Request(@"/other")];
         WAIT(Loaded(other.webView, @"/other"));
-        CHECK(Saved(@"/one") && !Saved(@"/other"));
-        [browser.window performClose:nil];
-        WAIT(!browser.window.visible);
-        CHECK(Saved(@"/other") && !Saved(@"/one"));
-        VeinTestPass(other);
+        CHECK(Saved(@"/one") && Saved(@"/other"));
+        VeinTestMarkPassed();
+        [NSApp terminate:nil];
         return;
     } else {
         CHECK([phase isEqual:@"fresh"]);

@@ -1,13 +1,14 @@
 #import "Session.h"
+#import "Links.h"
 #import "Menus.h"
 #import "Profile.h"
 #import "Tabs.h"
 #import "Trust.h"
 
-extern uint8_t vein_session_startup(uint64_t, uint64_t, bool, bool);
+extern uint8_t vein_session_startup(uint64_t, bool, bool);
 extern uint64_t vein_session_limit(void);
 extern uint64_t vein_closed_limit(void);
-extern uint64_t vein_session_offset(uint64_t);
+extern uint64_t vein_session_offset(uint64_t, uint64_t);
 extern bool vein_session_destination(const char *, size_t);
 extern bool vein_session_eligible(bool, const char *, size_t, bool, bool);
 
@@ -16,13 +17,14 @@ static NSNotificationName const RecoveryCleared = @"VeinRecoveryCleared";
 static NSString *const PreferenceKey = @"session.restoreOnStartup";
 static NSString *const SnapshotKey = @"session.snapshot";
 
-// Main thread. Only the first normal window reads the previous run. An
-// empty table means normal windows closed while the app remained alive.
-static NSHashTable<VeinSession *> *normalSessions;
-static __weak VeinSession *snapshotOwner;
-// A pending choice or failed restore protects the saved profile record
-// even if a different window takes over before the app restarts.
+// Main thread. One record per process, with writes suspended until the
+// startup choice is known and while constructing the recovered windows.
+static BOOL started;
+static BOOL restoring;
+static BOOL quitting;
 static NSDictionary *pendingRecovery;
+static NSDictionary *latest;
+static BOOL snapshotSynced;
 
 static BOOL IsBoolean(id value) {
     return [value isKindOfClass:NSNumber.class] &&
@@ -47,21 +49,30 @@ static NSURL *Destination(NSString *text) {
 // state, request headers, page titles or form data cross this boundary.
 static NSDictionary *ReadSnapshot(void) {
     NSDictionary *snapshot = [VeinProfile objectForKey:SnapshotKey error:NULL];
-    if (![snapshot isKindOfClass:NSDictionary.class] || snapshot.count != 4 ||
-        !IsInteger(snapshot[@"version"]) || ![snapshot[@"version"] isEqual:@1] ||
-        !IsBoolean(snapshot[@"clean"]) || !IsInteger(snapshot[@"selected"])) return nil;
-    NSArray *tabs = snapshot[@"tabs"];
-    if (![tabs isKindOfClass:NSArray.class] || tabs.count > vein_session_limit()) return nil;
-    for (NSString *text in tabs) {
-        if (!Destination(text)) return nil;
+    if (![snapshot isKindOfClass:NSDictionary.class] || !IsInteger(snapshot[@"version"]) ||
+        !IsBoolean(snapshot[@"clean"])) return nil;
+    if ([snapshot[@"version"] isEqual:@1] && snapshot.count == 4 &&
+        snapshot[@"selected"] && snapshot[@"tabs"]) {
+        NSDictionary *window = @{@"selected": snapshot[@"selected"], @"tabs": snapshot[@"tabs"]};
+        snapshot = @{@"version": @2, @"clean": snapshot[@"clean"], @"windows": @[window]};
+    }
+    NSArray *windows = snapshot[@"windows"];
+    NSUInteger remaining = vein_session_limit();
+    if (![snapshot[@"version"] isEqual:@2] || snapshot.count != 3 ||
+        ![windows isKindOfClass:NSArray.class] || windows.count > remaining) return nil;
+    for (NSDictionary *window in windows) {
+        if (![window isKindOfClass:NSDictionary.class] || window.count != 2 ||
+            !IsInteger(window[@"selected"])) return nil;
+        NSArray *tabs = window[@"tabs"];
+        if (![tabs isKindOfClass:NSArray.class] || tabs.count > remaining ||
+            [window[@"selected"] unsignedIntegerValue] >= tabs.count) return nil;
+        remaining -= tabs.count;
+        for (NSString *text in tabs) {
+            if (!Destination(text)) return nil;
+        }
     }
     return snapshot;
 }
-
-// #23 can take the initial page regardless of feature registration order.
-@protocol VeinExternalStartup <VeinFeature>
-- (BOOL)hasPendingExternalURLs;
-@end
 
 @interface VeinSession () <VeinNavigationObserver, NSMenuItemValidation>
 @end
@@ -74,12 +85,8 @@ static NSDictionary *ReadSnapshot(void) {
     NSMapTable<WKWebView *, WKNavigation *> *_committedLoads;
     NSMapTable<WKNavigation *, NSString *> *_provisional;
     NSMapTable<WKWebView *, NSString *> *_committed;
-    NSDictionary *_latest;
     BOOL _startupWindow;
-    BOOL _started;
-    BOOL _restoring;
     BOOL _finished;
-    BOOL _snapshotSynced;
 }
 VEIN_FEATURE(VeinSession)
 
@@ -111,8 +118,6 @@ VEIN_FEATURE(VeinSession)
         [center addObserver:self selector:@selector(tabsChanged:)
                        name:VeinTabsDidChangeNotification object:nil];
         [center addObserver:self selector:@selector(clearRecords:) name:RecoveryCleared object:nil];
-        [center addObserver:self selector:@selector(terminating:)
-                       name:NSApplicationWillTerminateNotification object:nil];
     }
     return self;
 }
@@ -123,6 +128,9 @@ VEIN_FEATURE(VeinSession)
 
 - (BOOL)clearRecoveryData:(NSError **)error {
     if (![VeinProfile setObject:nil forKey:SnapshotKey error:error]) return NO;
+    latest = nil;
+    snapshotSynced = YES;
+    pendingRecovery = nil;
     [NSNotificationCenter.defaultCenter postNotificationName:RecoveryCleared object:nil];
     return YES;
 }
@@ -134,9 +142,6 @@ VEIN_FEATURE(VeinSession)
     [_provisional removeAllObjects];
     [_committed removeAllObjects];
     [_closed removeAllObjects];
-    _latest = nil;
-    _snapshotSynced = YES;
-    pendingRecovery = nil;
 }
 
 - (BOOL)canReopenClosedTab {
@@ -289,22 +294,23 @@ VEIN_FEATURE(VeinSession)
 
 - (void)didShowWebView:(WKWebView *)view {
     if (_finished || !view.configuration.websiteDataStore.isPersistent) return;
-    if (!normalSessions) {
-        normalSessions = [NSHashTable weakObjectsHashTable];
-        _startupWindow = YES;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        self->_startupWindow = YES;
+        NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+        [center addObserver:VeinSession.class selector:@selector(windowsChanged:)
+                       name:VeinOpenBrowsersDidChangeNotification object:nil];
+        [center addObserver:VeinSession.class selector:@selector(terminating:)
+                       name:NSApplicationWillTerminateNotification object:nil];
         // An external URL may have claimed the initial load before us.
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (!self->_started && !self->_finished) [self startInBackground:YES];
+            if (!started && !self->_finished) [self startInBackground:YES];
         });
-    }
-    [normalSessions addObject:self];
-    if (!snapshotOwner) snapshotOwner = self;
-    if (!_startupWindow) _started = YES;
+    });
     [self save];
 }
 
-- (void)save {
-    if (snapshotOwner != self || !_started || _finished || _restoring || pendingRecovery) return;
+- (NSDictionary *)windowRecord {
     NSMutableArray *tabs = [NSMutableArray array];
     NSUInteger selected = 0;
     for (WKWebView *view in self.tabs.webViews) {
@@ -313,69 +319,84 @@ VEIN_FEATURE(VeinSession)
         if (view == _browser.webView) selected = tabs.count;
         [tabs addObject:text];
     }
-    NSUInteger offset = vein_session_offset(selected);
-    NSRange range = NSMakeRange(offset, MIN(tabs.count, vein_session_limit()));
-    NSDictionary *record = nil;
-    if (tabs.count) {
-        record = @{@"version": @1, @"clean": @NO, @"selected": @(selected - offset),
-                   @"tabs": [tabs subarrayWithRange:range]};
-    }
-    // A nil cache before the first write can still mean a malformed or
-    // discarded snapshot on disk. Only skip known, successful writes.
-    if (_snapshotSynced && (_latest == record || [_latest isEqual:record])) return;
-    _latest = record;
-    _snapshotSynced = [VeinProfile setObject:record forKey:SnapshotKey error:NULL];
+    return tabs.count ? @{@"selected": @(selected), @"tabs": tabs} : nil;
 }
 
-- (void)finishForQuit:(BOOL)quitting {
-    if (_finished) return;
-    _finished = YES;
-    [normalSessions removeObject:self];
-    if (snapshotOwner != self) return;
-    VeinSession *next = quitting ? nil : normalSessions.anyObject;
-    snapshotOwner = next;
-    if (next) {
-        next->_snapshotSynced = NO;
-        [next save];
-        return;
+// Reserve a selection in each eligible window first. Spend the remaining
+// slots in most-recent order, preserving a contiguous range in each strip.
++ (NSArray *)boundedWindows:(NSArray *)windows {
+    NSUInteger remaining = vein_session_limit();
+    NSUInteger count = MIN(windows.count, remaining);
+    NSMutableArray *result = [NSMutableArray array];
+    for (NSUInteger i = 0; i < count; ++i) {
+        NSDictionary *window = windows[i];
+        NSArray *tabs = window[@"tabs"];
+        NSUInteger selected = [window[@"selected"] unsignedIntegerValue];
+        NSUInteger reserved = count - i - 1;
+        NSUInteger length = MIN(tabs.count, remaining - reserved);
+        NSUInteger offset = vein_session_offset(selected, length);
+        [result addObject:@{@"selected": @(selected - offset),
+                            @"tabs": [tabs subarrayWithRange:NSMakeRange(offset, length)]}];
+        remaining -= length;
     }
-    if (!_started || pendingRecovery) return;
-    // The tab feature may have torn down the strip by this point.
-    NSMutableDictionary *record = nil;
-    if ([VeinSession restoreOnStartup:NULL]) {
-        record = [_latest mutableCopy];
-        record[@"clean"] = @YES;
+    return result;
+}
+
++ (void)saveSnapshot {
+    if (!started || restoring || pendingRecovery) return;
+    NSMutableArray *windows = [NSMutableArray array];
+    if (!quitting || [self restoreOnStartup:NULL]) {
+        for (VeinBrowser *browser in VeinBrowser.regularWindows) {
+            VeinSession *session = [browser featureOfClass:self];
+            NSDictionary *window = [session windowRecord];
+            if (window) [windows addObject:window];
+            if (windows.count == vein_session_limit()) break;
+        }
     }
-    [VeinProfile setObject:record forKey:SnapshotKey error:NULL];
+    NSDictionary *record = windows.count ? @{@"version": @2, @"clean": @(quitting),
+                                            @"windows": [self boundedWindows:windows]} : nil;
+    // A nil cache before the first write can still mean a malformed or
+    // discarded snapshot on disk. Only skip known, successful writes.
+    if (snapshotSynced && (latest == record || [latest isEqual:record])) return;
+    latest = record;
+    snapshotSynced = [VeinProfile setObject:record forKey:SnapshotKey error:NULL];
+}
+
+- (void)save {
+    if (!_finished && !quitting && !_browser.privateBrowsing) [VeinSession saveSnapshot];
+}
+
++ (void)windowsChanged:(NSNotification *)note {
+    if (!quitting) [self saveSnapshot];
 }
 
 + (void)prepareForQuit {
-    // Save the owner's snapshot before closing windows can transfer ownership.
-    [snapshotOwner finishForQuit:YES];
+    // Freeze the complete layout only once Quit has been approved. Subsequent
+    // removal notifications belong to teardown, not explicit window closes.
+    if (quitting) return;
+    quitting = YES;
+    [self saveSnapshot];
 }
 
 - (void)windowWillClose {
-    [self finishForQuit:NO];
+    _finished = YES;
 }
 
-- (void)terminating:(NSNotification *)note {
-    [self finishForQuit:YES];
++ (void)terminating:(NSNotification *)note {
+    [self prepareForQuit];
 }
 
 - (BOOL)openInitialPage {
-    if (!_startupWindow) return NO;
-    for (id<VeinExternalStartup> feature in _browser.features) {
-        if ([feature respondsToSelector:@selector(hasPendingExternalURLs)] &&
-            feature.hasPendingExternalURLs) return NO;
-    }
+    if (!_startupWindow) return restoring && !_browser.privateBrowsing;
+    VeinLinks *links = [_browser featureOfClass:VeinLinks.class];
+    if (links.hasPendingExternalURLs) return NO;
     return [self startInBackground:NO];
 }
 
 - (BOOL)startInBackground:(BOOL)background {
-    _started = YES;
+    started = YES;
     NSDictionary *snapshot = ReadSnapshot();
-    NSUInteger selected = [snapshot[@"selected"] unsignedIntegerValue];
-    uint8_t decision = vein_session_startup([snapshot[@"tabs"] count], selected,
+    uint8_t decision = vein_session_startup([snapshot[@"windows"] count],
                                             [snapshot[@"clean"] boolValue],
                                             [VeinSession restoreOnStartup:NULL]);
     __weak WKWebView *initial = background ? nil : _browser.webView;
@@ -438,12 +459,31 @@ VEIN_FEATURE(VeinSession)
         });
         return NO;
     }
+    latest = dirty;
+    snapshotSynced = YES;
+    restoring = YES;
+    // The startup browser owns the front window and any incoming links.
+    // Create the rest back to front. Browser uses the current display.
+    NSArray *windows = snapshot[@"windows"];
+    for (NSUInteger i = windows.count; i > 1; --i) {
+        VeinBrowser *browser = [VeinBrowser openRegularWindow];
+        VeinSession *session = [browser featureOfClass:VeinSession.class];
+        [session restoreWindow:windows[i - 1] reusing:browser.webView];
+    }
+    [self restoreWindow:windows.firstObject reusing:initial];
+    // Automatic startup runs before showWindow:. Its insertion will save
+    // the completed layout. A prompt or external link runs after insertion.
+    BOOL registered = [VeinBrowser.regularWindows containsObject:_browser];
+    if (registered && windows.count > 1) [_browser showWindow:nil];
+    restoring = NO;
+    if (registered) [self save];
+    return YES;
+}
+
+- (void)restoreWindow:(NSDictionary *)window reusing:(WKWebView *)initial {
     BOOL select = initial && initial == _browser.webView;
-    _latest = dirty;
-    _snapshotSynced = YES;
-    _restoring = YES;
-    NSArray *tabs = snapshot[@"tabs"];
-    NSUInteger selected = [snapshot[@"selected"] unsignedIntegerValue];
+    NSArray *tabs = window[@"tabs"];
+    NSUInteger selected = [window[@"selected"] unsignedIntegerValue];
     WKWebView *selection = nil;
     for (NSUInteger i = 0; i < tabs.count; ++i) {
         NSURLRequest *request = [NSURLRequest requestWithURL:Destination(tabs[i])];
@@ -458,8 +498,5 @@ VEIN_FEATURE(VeinSession)
         if (i == selected) selection = view;
     }
     if (select) [self.tabs selectWebView:selection];
-    _restoring = NO;
-    [self save];
-    return YES;
 }
 @end
