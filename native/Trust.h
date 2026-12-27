@@ -18,6 +18,8 @@ NS_ASSUME_NONNULL_BEGIN
 // One owner. Call completion exactly once, on the main thread.
 - (void)webView:(WKWebView *)view confirmNavigation:(WKNavigationAction *)action
      completion:(void (^)(BOOL allow))completion;
+// Main-frame actions only, after confirmation and before WebKit proceeds.
+- (void)webView:(WKWebView *)view willAllowNavigationAction:(WKNavigationAction *)action;
 - (BOOL)webView:(WKWebView *)view shouldDownloadAction:(WKNavigationAction *)action;
 - (BOOL)webView:(WKWebView *)view shouldDownloadResponse:(WKNavigationResponse *)response;
 @end
