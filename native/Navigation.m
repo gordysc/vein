@@ -317,6 +317,10 @@ VEIN_FEATURE(VeinNavigation)
     [self.addresses setObject:[VeinAddress new] forKey:view];
 }
 
+- (void)transferWebView:(WKWebView *)view toFeature:(VeinNavigation *)destination {
+    VeinMoveRecord(self.addresses, destination.addresses, view);
+}
+
 - (void)webView:(WKWebView *)view willDecideNavigationAction:(WKNavigationAction *)action {
     if (action.navigationType != WKNavigationTypeBackForward) return;
     VeinAddress *address = [self.addresses objectForKey:view];

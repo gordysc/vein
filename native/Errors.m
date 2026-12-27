@@ -335,10 +335,22 @@ VEIN_FEATURE(VeinErrors)
     [self.loads removeObjectForKey:view];
 }
 
-- (void)willCloseWebView:(WKWebView *)view {
+- (void)stopObserving:(WKWebView *)view {
     [NSNotificationCenter.defaultCenter removeObserver:self name:VeinNavigationRequested object:view];
     [view removeObserver:self forKeyPath:@"URL" context:FailureURLContext];
     [view removeObserver:self forKeyPath:@"loading" context:FailureURLContext];
+}
+
+- (void)transferWebView:(WKWebView *)view toFeature:(VeinErrors *)destination {
+    [self stopObserving:view];
+    VeinMoveRecord(self.documents, destination.documents, view);
+    VeinMoveRecord(self.pending, destination.pending, view);
+    VeinMoveRecord(self.loads, destination.loads, view);
+    [destination configureWebView:view];
+}
+
+- (void)willCloseWebView:(WKWebView *)view {
+    [self stopObserving:view];
     [self.documents removeObjectForKey:view];
     [self.pending removeObjectForKey:view];
     [self clear:view];

@@ -129,7 +129,8 @@ VEIN_FEATURE(VeinContexts)
     configuration.preferences.javaScriptCanOpenWindowsAutomatically = NO;
     WKContentWorld *world = [WKContentWorld worldWithName:@"Vein.Forms"];
     WKUserContentController *controller = configuration.userContentController;
-    [controller addScriptMessageHandler:self contentWorld:world name:@"veinForm"];
+    VeinScriptHandler *handler = [[VeinScriptHandler alloc] initWithFeatureClass:self.class];
+    [controller addScriptMessageHandler:handler contentWorld:world name:@"veinForm"];
     [controller addUserScript:[[WKUserScript alloc] initWithSource:observeForm
         injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO inContentWorld:world]];
 }
@@ -137,6 +138,16 @@ VEIN_FEATURE(VeinContexts)
 - (void)configureWebView:(WKWebView *)view {
     [_pages setObject:[VeinPageContext new] forKey:view];
     view.UIDelegate = self;
+}
+
+- (BOOL)canTransferWebView:(WKWebView *)view {
+    // A hidden opener can still owe WebKit a policy decision in this window.
+    return !self.busy && !_confirmingClose && ![self page:view].pending;
+}
+
+- (void)transferWebView:(WKWebView *)view toFeature:(VeinContexts *)destination {
+    VeinMoveRecord(_pages, destination->_pages, view);
+    view.UIDelegate = destination;
 }
 
 - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {

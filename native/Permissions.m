@@ -387,10 +387,25 @@ static char CaptureObserver;
     [self invalidateDocument:view];
 }
 
-- (void)willCloseWebView:(WKWebView *)view {
-    [self invalidateDocument:view];
+- (BOOL)canTransferWebView:(WKWebView *)view {
+    // Include the interval between permission grant and the first KVO update.
+    return self.owner != view && !ActiveDevices(view);
+}
+
+- (void)stopObserving:(WKWebView *)view {
     [view removeObserver:self forKeyPath:@"cameraCaptureState" context:&CaptureObserver];
     [view removeObserver:self forKeyPath:@"microphoneCaptureState" context:&CaptureObserver];
+}
+
+- (void)transferWebView:(WKWebView *)view toFeature:(VeinPermissions *)destination {
+    [self stopObserving:view];
+    VeinMoveRecord(self.documents, destination.documents, view);
+    [destination configureWebView:view];
+}
+
+- (void)willCloseWebView:(WKWebView *)view {
+    [self invalidateDocument:view];
+    [self stopObserving:view];
 }
 
 - (void)windowWillClose {

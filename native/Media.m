@@ -100,7 +100,8 @@ VEIN_FEATURE(VeinMedia)
     });
     if (!source) return;
     WKUserContentController *controller = configuration.userContentController;
-    [controller addScriptMessageHandlerWithReply:self contentWorld:mediaWorld() name:@"veinMedia"];
+    VeinScriptHandler *handler = [[VeinScriptHandler alloc] initWithFeatureClass:self.class];
+    [controller addScriptMessageHandlerWithReply:handler contentWorld:mediaWorld() name:@"veinMedia"];
     [controller addUserScript:[[WKUserScript alloc] initWithSource:source
         injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO inContentWorld:mediaWorld()]];
 }
@@ -108,6 +109,12 @@ VEIN_FEATURE(VeinMedia)
 - (void)configureWebView:(WKWebView *)view {
     [_tabs setObject:[VeinMediaTab new] forKey:view];
     [view addObserver:self forKeyPath:@"fullscreenState" options:0 context:NULL];
+}
+
+- (void)transferWebView:(WKWebView *)view toFeature:(VeinMedia *)destination {
+    [view removeObserver:self forKeyPath:@"fullscreenState"];
+    VeinMoveRecord(_tabs, destination.tabs, view);
+    [view addObserver:destination forKeyPath:@"fullscreenState" options:0 context:NULL];
 }
 
 - (void)didShowWebView:(WKWebView *)view {
@@ -251,7 +258,7 @@ VEIN_FEATURE(VeinMedia)
     // WebKit can complete a forced exit without restoring its placeholder,
     // or restore an old view after the user has already switched tabs.
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (view.fullscreenState != WKFullscreenStateNotInFullscreen) return;
+        if (view.fullscreenState != WKFullscreenStateNotInFullscreen || ![self.tabs objectForKey:view]) return;
         NSView *container = [self.tabs objectForKey:view].container;
         if (!container || view != self.browser.webView) {
             [view removeFromSuperview];

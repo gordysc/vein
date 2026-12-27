@@ -7,5 +7,7 @@
 @end
 
 // Each tab participates directly in AppKit's first-responder chain.
+@class VeinBrowser;
 @interface VeinWebView : WKWebView
+@property(nonatomic, weak) VeinBrowser *browser;
 @end
