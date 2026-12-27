@@ -289,8 +289,12 @@ VEIN_FEATURE(VeinErrors)
     if (!load.title || load.retry == BackOnly) return;
     [self.browser prepareForNavigationCommand];
     if (load.retry == RevisitItem) {
-        [view goToBackForwardListItem:load.historyTarget];
-        return;
+        // A retained page can discard a failed Forward entry with pushState.
+        // Navigating to a detached item can leave WebKit on the wrong route.
+        WKBackForwardList *list = view.backForwardList;
+        WKBackForwardListItem *target = load.historyTarget;
+        if ((list.currentItem == target || [list.backList containsObject:target] ||
+             [list.forwardList containsObject:target]) && [view goToBackForwardListItem:target]) return;
     }
     if (load.retry == ReloadPage) {
         [self restore:[self.documents objectForKey:view] inView:view load:load];

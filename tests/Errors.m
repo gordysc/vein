@@ -137,6 +137,20 @@ static void CheckRolledBackRetry(VeinBrowser *browser, NSURL *base) {
     Click(view, @"Retry");
     Wait(^BOOL{ return !Panel(view) && !view.loading && [view.URL isEqual:target]; });
     Check([view.backForwardList.forwardItem.URL isEqual:retained]);
+
+    // If the retained document pushes another route after a failed
+    // Forward, the target entry disappears. Retry can still open its URL.
+    action.request = [NSURLRequest requestWithURL:retained];
+    WithHistoryCursor(view.backForwardList, view.backForwardList.forwardItem, ^{
+        [errors webView:view willAllowNavigationAction:(id)action];
+    });
+    Fail(view, navigation, retained, NSURLErrorTimedOut);
+    [view evaluateJavaScript:@"history.pushState({}, '', '/new-route')" completionHandler:nil];
+    Wait(^BOOL{ return [view.URL.path isEqual:@"/new-route"] && !view.canGoForward; });
+    Click(view, @"Retry");
+    Wait(^BOOL{ return !Panel(view) && !view.loading && [view.URL isEqual:retained]; });
+    Check([view.backForwardList.currentItem.URL isEqual:retained]);
+    Check([view.backForwardList.backItem.URL.path isEqual:@"/new-route"]);
 }
 
 static void CheckHistory(VeinBrowser *browser, NSURL *base) {
