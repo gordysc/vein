@@ -71,7 +71,7 @@ static NSDictionary *ReadSnapshot(void) {
     BOOL _started;
     BOOL _restoring;
     BOOL _finished;
-    BOOL _retrySave;
+    BOOL _snapshotSynced;
 }
 VEIN_FEATURE(VeinSession)
 
@@ -127,7 +127,7 @@ VEIN_FEATURE(VeinSession)
     [_committed removeAllObjects];
     [_closed removeAllObjects];
     _latest = nil;
-    _retrySave = NO;
+    _snapshotSynced = YES;
     _interrupted = nil;
 }
 
@@ -306,9 +306,11 @@ VEIN_FEATURE(VeinSession)
         record = @{@"version": @1, @"clean": @NO, @"selected": @(selected - offset),
                    @"tabs": [tabs subarrayWithRange:range]};
     }
-    if (!_retrySave && [_latest isEqual:record]) return;
+    // A nil cache before the first write can still mean a malformed or
+    // discarded snapshot on disk. Only skip known, successful writes.
+    if (_snapshotSynced && (_latest == record || [_latest isEqual:record])) return;
     _latest = record;
-    _retrySave = ![VeinProfile setObject:record forKey:SnapshotKey error:NULL];
+    _snapshotSynced = [VeinProfile setObject:record forKey:SnapshotKey error:NULL];
 }
 
 - (void)windowWillClose {
@@ -406,6 +408,7 @@ VEIN_FEATURE(VeinSession)
     }
     BOOL select = initial && initial == _browser.webView;
     _latest = dirty;
+    _snapshotSynced = YES;
     _restoring = YES;
     NSArray *tabs = snapshot[@"tabs"];
     NSUInteger selected = [snapshot[@"selected"] unsignedIntegerValue];

@@ -393,7 +393,14 @@ void VeinTest(VeinBrowser *browser) {
         [tabs closeWebView:browser.webView];
         WAIT(session.canReopenClosedTab);
         CHECK([session clearRecoveryData:NULL]);
+        // Selecting a cleared tab must not replace the profile with another
+        // identical empty snapshot. Atomic profile writes change the inode.
+        NSString *home = NSProcessInfo.processInfo.environment[@"VEIN_TEST_HOME"];
+        NSString *profile = [home stringByAppendingPathComponent:@"Library/Application Support/Vein/profile.plist"];
+        struct stat before, after;
+        CHECK(stat(profile.fileSystemRepresentation, &before) == 0);
         [tabs selectWebView:tabs.webViews.firstObject];
+        CHECK(stat(profile.fileSystemRepresentation, &after) == 0 && before.st_ino == after.st_ino);
         [tabs closeWebView:browser.webView];
         WAIT(tabs.webViews.count == 1);
         CHECK(!session.canReopenClosedTab && !Snapshot());
