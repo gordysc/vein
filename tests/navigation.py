@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 
 class Pages(BaseHTTPRequestHandler):
@@ -14,6 +15,9 @@ class Pages(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path == "/drop":
+            self.close_connection = True
+            return
         if self.path == "/redirect":
             self.send_response(302)
             self.send_header("Location", "/b")
@@ -34,7 +38,15 @@ class Pages(BaseHTTPRequestHandler):
         if self.path not in ("/a", "/b", "/c"):
             self.send_error(404)
             return
+        if self.path == "/b":
+            self.server.back = True
+        if self.path == "/a" and self.server.back:
+            # A cached history traversal can complete without a request.
+            (self.server.signals / "back").touch()
+            while not (self.server.signals / "continue").exists():
+                time.sleep(0.01)
         if self.path == "/c":
+            self.server.back = False
             self.server.visits += 1
         body = (f"<!doctype html><title>{self.path}-{self.server.visits}</title>"
                 '<a href="/redirect">Follow link</a>').encode()
@@ -48,6 +60,7 @@ class Pages(BaseHTTPRequestHandler):
 
 with tempfile.TemporaryDirectory() as directory:
     with ThreadingHTTPServer(("127.0.0.1", 0), Pages) as server:
+        server.back = False
         server.signals = Path(directory)
         server.visits = 0
         thread = threading.Thread(target=server.serve_forever, args=(0.05,))

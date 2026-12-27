@@ -24,14 +24,15 @@ static AddressKind Classify(NSString *input) {
     return vein_address_kind(bytes.bytes, bytes.length);
 }
 
+static BOOL CanOpen(NSURL *url) {
+    return [VeinTrust isWebURL:url] && !url.user && !url.password && url.port.integerValue <= 65535;
+}
+
 static NSURL *ParseAddress(NSString *input, AddressKind kind) {
     if (kind == BareHost) input = [@"https://" stringByAppendingString:input];
     else if (kind != ExplicitURL) return nil;
     NSURL *url = [NSURL URLWithString:input];
-    if (![VeinTrust isWebURL:url] || url.user || url.password || url.port.integerValue > 65535) {
-        return nil;
-    }
-    return url;
+    return CanOpen(url) ? url : nil;
 }
 
 static void SetAction(NSButton *button, NSString *symbol, NSString *label, SEL action) {
@@ -43,8 +44,21 @@ static void SetAction(NSButton *button, NSString *symbol, NSString *label, SEL a
 
 static void *NavigationContext = &NavigationContext;
 
+// Keep the last displayed history entry separate from a user request.
+// WebKit can move currentItem before a Back/Forward load commits.
+@interface VeinAddress : NSObject
+@property(nonatomic) NSURL *committed;
+@property(nonatomic) NSURL *submitted;
+@property(nonatomic) WKNavigation *request;
+@property(nonatomic) BOOL failed;
+@end
+
+@implementation VeinAddress
+@end
+
 @interface VeinNavigation () <VeinNavigationObserver>
 @property(nonatomic, weak) VeinBrowser *browser;
+@property(nonatomic) NSMapTable<WKWebView *, VeinAddress *> *addresses;
 @property(nonatomic, weak) WKWebView *observedView;
 @property(nonatomic) NSButton *back;
 @property(nonatomic) NSButton *forward;
@@ -68,6 +82,7 @@ VEIN_FEATURE(VeinNavigation)
 - (instancetype)initWithBrowser:(VeinBrowser *)browser {
     if ((self = [super init])) {
         _browser = browser;
+        _addresses = [NSMapTable weakToStrongObjectsMapTable];
         _back = [self button];
         _forward = [self button];
         _refresh = [self button];
@@ -107,8 +122,16 @@ VEIN_FEATURE(VeinNavigation)
 }
 
 - (BOOL)openURL:(NSURL *)url {
-    if (![VeinTrust isWebURL:url]) return NO;
-    return [self.browser.webView loadRequest:[NSURLRequest requestWithURL:url]] != nil;
+    if (!CanOpen(url)) return NO;
+    WKWebView *view = self.browser.webView;
+    WKNavigation *request = [view loadRequest:[NSURLRequest requestWithURL:url]];
+    if (!request) return NO;
+    VeinAddress *address = [self.addresses objectForKey:view];
+    address.request = request;
+    address.submitted = url;
+    address.failed = NO;
+    [self scheduleSync];
+    return YES;
 }
 
 - (BOOL)canGoBack { return self.browser.webView.canGoBack; }
@@ -130,7 +153,12 @@ VEIN_FEATURE(VeinNavigation)
 - (void)goBack:(id)sender { if (self.canGoBack) [self.browser.webView goBack]; }
 - (void)goForward:(id)sender { if (self.canGoForward) [self.browser.webView goForward]; }
 - (void)reload:(id)sender { if (self.canReload) [self.browser.webView reload]; }
-- (void)stop:(id)sender { if (self.canStop) [self.browser.webView stopLoading]; }
+- (void)stop:(id)sender {
+    if (!self.canStop) return;
+    WKWebView *view = self.browser.webView;
+    [self.addresses objectForKey:view].request = nil;
+    [view stopLoading];
+}
 
 - (void)sync {
     WKWebView *view = self.observedView;
@@ -140,6 +168,7 @@ VEIN_FEATURE(VeinNavigation)
     self.back.enabled = self.canGoBack;
     self.forward.enabled = self.canGoForward;
     self.refresh.enabled = controls.reload || controls.stop;
+    self.spinner.hidden = !controls.stop;
     if (controls.stop) {
         SetAction(self.refresh, @"xmark", @"Stop", @selector(stop:));
         [self.spinner startAnimation:nil];
@@ -148,10 +177,18 @@ VEIN_FEATURE(VeinNavigation)
         [self.spinner stopAnimation:nil];
     }
 
+    VeinAddress *address = [self.addresses objectForKey:view];
+    // Check focus after all failure observers have run. A recovery panel
+    // takes precedence over selecting the address for correction.
+    BOOL correct = address.request && address.failed && !view.hidden;
+    if (!view.loading) {
+        // Includes pushState, replaceState and fragment changes.
+        address.committed = view.backForwardList.currentItem.URL;
+        address.request = nil;
+    }
+    NSURL *url = (address.request || correct) ? address.submitted : address.committed;
+    if (!address.request) address.submitted = nil;
     if (!controls.update_address) return;
-    // The history item follows pushState/replaceState, unlike didCommit.
-    // WKWebView.URL by itself can be a provisional request.
-    NSURL *url = view.backForwardList.currentItem.URL;
     if (![VeinTrust isWebURL:url]) url = nil;
     if (url.user || url.password) {
         NSURLComponents *parts = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:YES];
@@ -160,6 +197,7 @@ VEIN_FEATURE(VeinNavigation)
         url = parts.URL;
     }
     self.browser.addressField.stringValue = url.absoluteString ?: @"";
+    if (correct) [self.browser focusAddress];
 }
 
 // Let WebKit finish changing the history list and AppKit finish releasing
@@ -175,8 +213,34 @@ VEIN_FEATURE(VeinNavigation)
 
 - (void)editingEnded:(NSNotification *)notification { [self scheduleSync]; }
 
+- (void)configureWebView:(WKWebView *)view {
+    [self.addresses setObject:[VeinAddress new] forKey:view];
+}
+
+- (void)webView:(WKWebView *)view didStartProvisionalNavigation:(WKNavigation *)navigation {
+    VeinAddress *address = [self.addresses objectForKey:view];
+    if (address.request != navigation) address.request = nil;
+}
+
 - (void)webView:(WKWebView *)view didCommitNavigation:(WKNavigation *)navigation {
+    VeinAddress *address = [self.addresses objectForKey:view];
+    VeinTrust *trust = [self.browser featureOfClass:VeinTrust.class];
+    address.committed = [trust committedURLForWebView:view];
+    if (address.request == navigation) address.request = nil;
     if (view == self.observedView) [self scheduleSync];
+}
+
+- (void)webView:(WKWebView *)view didFailProvisionalNavigation:(WKNavigation *)navigation
+      withError:(NSError *)error {
+    VeinAddress *address = [self.addresses objectForKey:view];
+    if (!address.request || address.request != navigation) return;
+    if (view == self.observedView && [error.domain isEqual:NSURLErrorDomain] &&
+        error.code != NSURLErrorCancelled && ![VeinTrust isCertificateError:error]) {
+        address.failed = YES;
+        [self scheduleSync];
+    } else {
+        address.request = nil;
+    }
 }
 
 - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
@@ -198,6 +262,18 @@ VEIN_FEATURE(VeinNavigation)
 - (void)didShowWebView:(WKWebView *)view {
     [self observeView:view];
     [self sync];
+}
+
+- (void)willHideWebView:(WKWebView *)view {
+    [self observeView:nil];
+    self.back.enabled = self.forward.enabled = self.refresh.enabled = NO;
+    [self.spinner stopAnimation:nil];
+    self.spinner.hidden = YES;
+    self.browser.addressField.stringValue = @"";
+}
+
+- (void)willCloseWebView:(WKWebView *)view {
+    [self.addresses removeObjectForKey:view];
 }
 
 - (void)windowWillClose {

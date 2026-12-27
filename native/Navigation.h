@@ -9,7 +9,10 @@ NS_ASSUME_NONNULL_BEGIN
 @end
 
 @interface VeinNavigation : NSObject <VeinFeature>
-// Neither entry point falls back to search. Parsing accepts bare hosts.
+// Neither entry point falls back to search or accepts credentials.
+// Bare dotted hosts, localhost and bracketed IPv6 default to HTTPS.
+// Use an explicit scheme for single-label names with ports (nas:5000
+// is ambiguous with an unsupported scheme).
 + (nullable NSURL *)URLForAddress:(NSString *)address;
 - (BOOL)openURL:(NSURL *)url;
 

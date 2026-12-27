@@ -5,6 +5,43 @@
     fprintf(stderr, "Navigation check failed at line %d: %s\n", __LINE__, #condition); exit(1); \
 } } while (0)
 
+// An isolated search hook with no web view or installed providers.
+@interface SearchProbe : NSObject <VeinSearchProvider>
+@property(nonatomic) NSTextField *addressField;
+@property(nonatomic) NSStackView *leadingControls;
+@property(nonatomic) WKWebView *webView;
+@property(nonatomic) NSMutableArray *queries;
+@end
+
+@implementation SearchProbe
+- (NSArray *)features { return @[self]; }
+- (NSURL *)searchURLForTerms:(NSString *)terms {
+    [self.queries addObject:terms];
+    return nil;
+}
+@end
+
+static void CheckSearch(void) {
+    SearchProbe *probe = [SearchProbe new];
+    probe.addressField = [NSTextField new];
+    probe.leadingControls = [NSStackView new];
+    probe.queries = [NSMutableArray array];
+    VeinNavigation *nav = [[VeinNavigation alloc] initWithBrowser:(id)probe];
+    [nav submitAddress:@"node.js tutorial"];
+    [nav submitAddress:@"file:///private"];
+    [nav submitAddress:@"localhost:8080"];
+    [nav submitAddress:@"https://127.0.0.1/"];
+    CHECK([probe.queries isEqual:@[@"node.js tutorial"]]);
+    [nav windowWillClose];
+}
+
+static NSProgressIndicator *Spinner(VeinBrowser *browser) {
+    for (NSView *view in browser.leadingControls.arrangedSubviews) {
+        if ([view isKindOfClass:NSProgressIndicator.class]) return (NSProgressIndicator *)view;
+    }
+    return nil;
+}
+
 static NSButton *Button(VeinBrowser *browser, SEL action) {
     for (NSView *view in browser.leadingControls.arrangedSubviews) {
         if ([view isKindOfClass:NSButton.class] && [(NSButton *)view action] == action) {
@@ -44,6 +81,7 @@ static void CheckParsing(void) {
 
 void VeinTest(VeinBrowser *browser) {
     CheckParsing();
+    CheckSearch();
     WKWebView *view = browser.webView;
     VeinNavigation *nav = [browser featureOfClass:VeinNavigation.class];
     CHECK(nav && ![nav openURL:[NSURL URLWithString:@"javascript:42"]]);
@@ -63,7 +101,9 @@ void VeinTest(VeinBrowser *browser) {
     [NSTimer scheduledTimerWithTimeInterval:0.025 repeats:YES block:^(NSTimer *timer) {
         switch (step) {
             case 0:
-                if (view.loading) return;
+                if (view.loading || ![browser isStartPage:view.URL]) return;
+                Submit(browser, @"javascript:42");
+                CHECK(!view.loading && browser.addressField.currentEditor);
                 Submit(browser, url(@"/a"));
                 break;
             case 1:
@@ -77,6 +117,12 @@ void VeinTest(VeinBrowser *browser) {
                 [back performClick:nil];
                 break;
             case 3:
+                if (Signal(@"back") && !Signal(@"continue")) {
+                    CHECK([browser.addressField.stringValue isEqual:url(@"/b")]);
+                    NSString *dir = NSProcessInfo.processInfo.environment[@"VEIN_NAV_SIGNALS"];
+                    CHECK([NSFileManager.defaultManager createFileAtPath:[dir stringByAppendingPathComponent:@"continue"]
+                                                               contents:nil attributes:nil]);
+                }
                 if (!at(@"/a")) return;
                 CHECK(forward.enabled);
                 Submit(browser, url(@"/c"));
@@ -112,14 +158,18 @@ void VeinTest(VeinBrowser *browser) {
             case 10:
                 if (!Signal(@"stop") || !Button(browser, @selector(stop:)).enabled) return;
                 CHECK(nav.canStop && !nav.canReload);
+                CHECK(Spinner(browser) && !Spinner(browser).hidden);
+                CHECK([browser.addressField.stringValue isEqual:url(@"/stop")]);
                 [Button(browser, @selector(stop:)) performClick:nil];
                 break;
             case 11:
                 if (!Signal(@"stop.closed") || !at(@"/changed#hash")) return;
+                CHECK(!Spinner(browser) || Spinner(browser).hidden);
                 Submit(browser, url(@"/superseded"));
                 break;
             case 12:
                 if (!Signal(@"superseded") || !nav.canStop) return;
+                CHECK([browser.addressField.stringValue isEqual:url(@"/superseded")]);
                 Submit(browser, url(@"/a"));
                 [browser focusAddress];
                 [browser.addressField.currentEditor selectAll:nil];
@@ -131,9 +181,32 @@ void VeinTest(VeinBrowser *browser) {
                 CHECK(nav.canReload && !nav.canStop);
                 [browser.window makeFirstResponder:view];
                 break;
-            case 14:
+            case 14: {
                 if (!at(@"/a")) return;
                 CHECK(!forward.enabled);
+                WKWebView *blank = [browser newWebView];
+                [browser showWebView:blank];
+                CHECK(!back.enabled && !forward.enabled && !nav.canReload);
+                CHECK(browser.addressField.stringValue.length == 0);
+                [browser showWebView:view];
+                CHECK(at(@"/a") && back.enabled);
+                [browser closeWebView:blank];
+                [view goToBackForwardListItem:view.backForwardList.backList.firstObject];
+                break;
+            }
+            case 15:
+                if (view.loading || ![browser isStartPage:view.URL] || !forward.enabled) return;
+                CHECK(!back.enabled && browser.addressField.stringValue.length == 0);
+                Submit(browser, url(@"/drop"));
+                break;
+            case 16:
+                // A recovery feature may present its own destination panel.
+                if (view.loading || (!view.hidden && !browser.addressField.currentEditor)) return;
+                if (!view.hidden) CHECK([browser.addressField.currentEditor.string isEqual:url(@"/drop")]);
+                [browser.window makeFirstResponder:nil];
+                [browser closeWebView:view];
+                CHECK(!back.enabled && !forward.enabled && !Button(browser, @selector(reload:)).enabled);
+                CHECK(browser.addressField.stringValue.length == 0);
                 [timer invalidate];
                 VeinTestPass(browser);
                 return;
