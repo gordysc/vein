@@ -22,12 +22,16 @@
 // Wait for WebKit's policy callback before checking a rejected handoff.
 @interface ContextObserver : NSObject <VeinFeature>
 @property NSString *scheme;
+@property WKNavigation *failed;
 @end
 @implementation ContextObserver
 VEIN_FEATURE(ContextObserver)
 - (instancetype)initWithBrowser:(VeinBrowser *)browser { return [super init]; }
 - (void)requestExternalURL:(NSURL *)url fromFrame:(WKFrameInfo *)frame inWebView:(WKWebView *)view {
     self.scheme = url.scheme;
+}
+- (void)webView:(WKWebView *)view didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    self.failed = navigation;
 }
 @end
 
@@ -239,6 +243,10 @@ void VeinTest(VeinBrowser *browser) {
     Choose(window, @"Cancel");
     WAIT(!last.loading && [last.URL.path isEqual:@"/next"]);
     CHECK([Evaluate(last, @"document.querySelector('input').value") isEqual:@"x"]);
+    Evaluate(last, @"document.getElementById('leave').href='/start#section'");
+    Click(last, 5);
+    Choose(window, @"Cancel");
+    CHECK([Evaluate(last, @"document.querySelector('input').value") isEqual:@"x"]);
     // Exercise window close and app-wide Quit independently. Keep a
     // second window open so accepting the first close doesn't end the app.
     VeinBrowser *second = [VeinBrowser new];
@@ -251,8 +259,27 @@ void VeinTest(VeinBrowser *browser) {
 
     WKWebView *other = second.webView;
     WAIT(!other.loading && [second isStartPage:other.URL]);
-    [other loadRequest:[NSURLRequest requestWithURL:start]];
-    WAIT(!other.loading && [other.title isEqual:@"Blocked"]);
+    // Force a fresh request on Back. The fixture drops that connection,
+    // leaving the old document visible and the history cursor unreliable.
+    NSURL *history = [NSURL URLWithString:[site stringByAppendingString:@"/history"]];
+    [other loadRequest:[NSURLRequest requestWithURL:history]];
+    WAIT(!other.loading && [other.URL isEqual:history]);
+    WKBackForwardListItem *item = other.backForwardList.currentItem;
+    for (int i = 0; i < 12; i++) {
+        NSURL *url = [NSURL URLWithString:[site stringByAppendingFormat:@"/page%d", i]];
+        [other loadRequest:[NSURLRequest requestWithURL:url]];
+        WAIT(!other.loading && [other.URL isEqual:url]);
+    }
+    ContextObserver *secondObserver = [second featureOfClass:ContextObserver.class];
+    WKNavigation *interrupted = [other goToBackForwardListItem:item];
+    CHECK(interrupted);
+    WAIT(secondObserver.failed == interrupted && !other.loading);
+    CHECK([other.URL.path isEqual:@"/page11"]);
     Edit(other);
+    Evaluate(other, @"document.getElementById('leave').href='/history#section'");
+    Click(other, 5);
+    WAIT(Find(second.window.attachedSheet.contentView, @"Leave", YES));
+    Choose(second.window, @"Cancel");
+    CHECK([Evaluate(other, @"document.querySelector('input').value") isEqual:@"x"]);
     RequestQuit(second.window, YES);
 }

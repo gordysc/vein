@@ -67,6 +67,7 @@ typedef void (^LeaveCompletion)(BOOL);
 @property(nonatomic) BOOL submitting;
 @property(nonatomic) BOOL dialogSpent;
 @property(nonatomic) BOOL leaveSpent;
+@property(nonatomic) BOOL historyUncertain;
 @property(nonatomic) WKNavigation *provisional;
 @property(nonatomic) BOOL approved;
 @property(nonatomic, copy) LeaveCompletion pending;
@@ -330,9 +331,6 @@ VEIN_FEATURE(VeinContexts)
 }
 
 static BOOL isFragmentLink(WKWebView *view, WKNavigationAction *action) {
-    // During history traversal currentItem can already be the destination.
-    // Its URL cannot establish that the displayed document is staying put.
-    if (action.navigationType == WKNavigationTypeBackForward) return NO;
     NSURL *current = view.backForwardList.currentItem.URL;
     if (!current || !action.request.URL.fragment || ![action.request.HTTPMethod isEqual:@"GET"] ||
         action.navigationType == WKNavigationTypeReload ||
@@ -372,7 +370,11 @@ static BOOL isFragmentLink(WKWebView *view, WKNavigationAction *action) {
     // WebKit consults policy again before reporting each server redirect.
     // Reuse consent only during the provisional load that followed it.
     BOOL approved = page.approved && page.provisional && view.loading;
-    switch (vein_context_leave(page.edited, submitting, page.edited && isFragmentLink(view, action),
+    // Back/Forward can move currentItem before commit and leave it at a
+    // failed destination. Only another document commit makes it reliable.
+    if (action.navigationType == WKNavigationTypeBackForward) page.historyUncertain = YES;
+    BOOL fragment = page.edited && !page.historyUncertain && isFragmentLink(view, action);
+    switch (vein_context_leave(page.edited, submitting, fragment,
                                approved, page.leaveSpent, view == _browser.webView)) {
         case LeaveAllow:
             page.approved = approved || submitting;
@@ -423,6 +425,7 @@ static BOOL isFragmentLink(WKWebView *view, WKNavigationAction *action) {
     page.provisional = nil;
     page.approved = NO;
     page.edited = NO;
+    page.historyUncertain = NO;
     page.submitting = NO;
     page.leaveSpent = NO;
 }

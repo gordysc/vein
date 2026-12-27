@@ -20,6 +20,11 @@ class Page(BaseHTTPRequestHandler):
         self.send_error(404)
 
     def do_GET(self):
+        if self.path == "/history":
+            if getattr(self.server, "visited", False):
+                self.close_connection = True
+                return
+            self.server.visited = True
         if self.path == "/redirect":
             return self.redirect("/next")
         if self.path == "/external":
@@ -62,6 +67,7 @@ class Page(BaseHTTPRequestHandler):
             </script>""".encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
+        self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
