@@ -2,7 +2,27 @@
 
 # vein
 
-A web browser written in [Blood](https://blood-lang.org/).
+A web browser for Apple silicon Macs with macOS 15 or later. Vein uses
+[Blood](https://blood-lang.org/) for application logic and the Mac's
+built-in WebKit to display pages.
+
+## Quick start
+
+**V1 is in development.** There is no public V1 download yet. The
+[V1 quick start](docs/quick-start.md) shows how to install Vein, open a
+page and set your default browser.
+
+- [Browsing and shortcuts](docs/quick-start.md#browsing-and-shortcuts)
+  and the [keyboard and VoiceOver walkthrough](docs/keyboard.md)
+- [Known limits](docs/quick-start.md#known-limits)
+- [What Vein stores](docs/quick-start.md#what-vein-stores) and
+  [how to clear data](docs/quick-start.md#clear-browsing-data)
+- [Upgrades](docs/quick-start.md#upgrade-vein) and
+  [troubleshooting](docs/quick-start.md#troubleshooting)
+- [Packaging, installation and removal](docs/packaging.md)
+
+Developers can [build and run from source](#build-and-run).
+See the [contribution guide](CONTRIBUTING.md) for project rules.
 
 ## Build and run
 
@@ -11,7 +31,9 @@ macOS SDK and make sure `blood`, `clang` and `make` are on your PATH. The
 project pins Blood 0.0.25. The build was tested on macOS 27.3 with Blood
 0.0.25, Xcode 27.3 (Apple Clang 21.0.0) and GNU Make 3.81.
 
-From the root of a clean checkout, run these commands in order.
+The app and its desktop tests open windows. Use a disposable macOS desktop
+in an isolated local VM. The test fixtures need Python 3. Run these
+commands in order from the root of a clean checkout in the VM.
 
 ```sh
 make build
@@ -27,9 +49,12 @@ developer account or external packages.
 terminal. Vein opens a window on its offline start page. Press Command-L
 to focus the address bar. Close the last window to quit.
 
-`make test` builds the app, runs the Blood tests and checks the app bundle.
-The window smoke test needs a logged-in desktop session.
-A failed assertion or script stops the command with a nonzero exit status.
+`make test` builds the app, runs the Blood tests and checks the app bundle
+and browser features. A failed assertion or script stops the command with
+a nonzero exit status. Before you merge, follow the
+[local test instructions](docs/ci.md#before-merging) for the proposed
+merge tree.
+
 Build output stays in the ignored `build/` directory. Blood caches compiler
 data under `$XDG_CACHE_HOME/blood`, which defaults to `~/.cache/blood`.
 

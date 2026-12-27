@@ -1,26 +1,69 @@
-# Build and browser checks
+# Local build and browser checks
 
-GitHub Actions runs on pull requests and pushes to `main` using the Apple
-silicon `macos-15` image. The job checks out the repository with read access,
-downloads Blood 0.0.25 from its GitHub release and checks the archive's
-SHA-256 before extraction. It uses Xcode, Python 3 and the system WebKit
-from the runner. No package manager or external test site is needed.
+**GitHub Actions is off for this repository.** Run tests locally only.
+Do not start or rerun hosted checks.
+
+## Before merging
+
+The full `make test` suite must pass on the proposed merge tree.
+The suite opens windows and can enter full screen. Use a local, headless
+macOS VM with a disposable, logged-in desktop isolated from your own.
+Keep the VM offline except for loopback during tests.
+
+### Check the source
+
+Start with a fresh checkout on the host before you take a snapshot.
+Use the reviewed branch tip if it already includes the current base.
+Otherwise, check out a local test merge of the base and the reviewed tip.
+
+```sh
+git status --porcelain
+git show -s --format='%H%n%P%n%T' HEAD
+```
+
+Check that the status is empty. The second command prints the commit SHA,
+its parent SHAs and the tree ID on separate lines. Check the commit SHA
+against the reviewed tip. For a local test merge, compare its two parents
+with the base and tip instead.
+
+The tree ID identifies the exact files to test. GitHub can create a
+different merge commit with the same tree.
+
+### Run the suite
+
+Import only the files from that tree into a fresh directory in the VM.
+The snapshot needs a Git index that lists every file in the tree.
+The [packaging test](../tests/package.sh) uses `git ls-files` to select the
+files to copy. The snapshot needs no commit history.
+
+If the VM has a full checkout, you can repeat the Git checks there.
+Compare the tree ID with the one from the host.
+
+Prepare the [build prerequisites](../README.md#build-and-run) and Python 3
+in the VM. Check that `blood --version` shows 0.0.25.
+Check the Python version with `python3 --version`.
+Run the suite from the project root in the VM.
+
+```sh
+make test
+```
+
+The [Makefile](../Makefile) builds and signs the app locally. It runs Blood
+tests without cached verdicts. Then it runs each `tests/*.sh` script.
+Use the source commit IDs and the tested tree ID from the host in the
+test report. Include any untested steps in the pull request.
+An interrupted run is incomplete. If the proposed tree changes, repeat
+the full suite on the new tree before you merge.
 
 ## Reproduce a failure
 
-On an Apple silicon Mac with macOS 15 or later, follow the [build
-instructions](../README.md#build-and-run). Check `blood --version` and
-`python3 --version`, then run `make test` in a clean checkout of the failing
-revision. This builds and signs the app, runs Blood tests without cached
-verdicts and runs each `tests/*.sh` script, including any browser smoke tests.
+Use the same isolated desktop and revision. Use synthetic test data.
+Remove private details before you share any output.
 
 - For a named Blood failure, use the rerun command in the local output.
-- For a script failure, rerun the last script shown by CI after building.
+- For a script failure, find the last `Running tests/…` line in the local
+  output. After `make build`, rerun that script with the app executable.
   For example, run `bash tests/fixtures.sh build/Vein.app/Contents/MacOS/Vein`.
-- To reproduce the filtered CI log and exit status, run
-  `bash .github/workflows/check.sh`. The job prints stages, Blood failure
-  names and script names. It uploads no artifacts. Keep test names free of
-  browsing data and redact private details before sharing local output.
 
 ## Controlled pages
 
@@ -31,7 +74,7 @@ Run a command against a fixed HTML page with a temporary port like this.
 python3 tests/fixtures/serve.py sh -c 'curl -qfsS --noproxy "*" "$VEIN_FIXTURE_URL"'
 ```
 
-The wrapper sets `VEIN_FIXTURE_URL` only for the command. It closes the
+The fixture server sets `VEIN_FIXTURE_URL` only for the command. It closes the
 listener on success or failure and propagates a failing exit status. A Python
 test under `tests/` can use `from fixtures.serve import serve` and
 `with serve(Handler) as url:` for a custom `BaseHTTPRequestHandler`. Each
@@ -40,7 +83,19 @@ files in the checkout.
 
 ## Desktop checks
 
-Use `make run` in a disposable macOS account for visual checks.
-Check focus and keyboard navigation, resizing,
-rendering at different display scales, VoiceOver, and closing and reopening
-the app. Leave personal profiles and the system default browser unchanged.
+Keep manual checks on the isolated desktop. Start the app there with
+`make run`. Check [keyboard focus and VoiceOver](keyboard.md). Try different
+window sizes and display scales. Quit the app. Open it again. Leave personal
+profiles and the system default browser unchanged. Record any checks you
+cannot perform as pending.
+
+## Checked-in workflow
+
+If active, the [CI workflow](../.github/workflows/ci.yml) would run on
+pull requests and pushes to `main`. It specifies the Apple silicon
+`macos-15` image. The job has read-only repository access.
+It would download Blood 0.0.25
+and check the archive's SHA-256 before extraction. It would use Xcode,
+Python 3 and system WebKit. Its [log filter](../.github/workflows/check.sh)
+reports test stages, failure names and selected diagnostics from `make test`.
+The workflow has no artifact upload step.
