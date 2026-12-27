@@ -6,6 +6,7 @@ Package {
         symbols: ["vein_*"]
         macos: Link {
             c_sources: [
+                "native/Editing.m"
                 "native/App.m"
                 "native/Links.m"
                 "native/Browser.m"

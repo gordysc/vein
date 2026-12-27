@@ -1,4 +1,5 @@
 #import "Browser.h"
+#import "Editing.h"
 
 static NSMutableArray<Class<VeinFeature>> *featureClasses;
 
@@ -66,7 +67,7 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
     [home.heightAnchor constraintEqualToConstant:30].active = YES;
     _leadingControls = stack(NSUserInterfaceLayoutOrientationHorizontal, @[home]);
     _trailingControls = stack(NSUserInterfaceLayoutOrientationHorizontal, @[]);
-    _addressField = [NSTextField textFieldWithString:@""];
+    _addressField = [VeinTextField textFieldWithString:@""];
     _addressField.delegate = self;
     _addressField.placeholderString = @"Enter an address";
     _addressField.bezelStyle = NSTextFieldRoundedBezel;
@@ -118,7 +119,7 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
 }
 
 - (WKWebView *)newWebViewWithConfiguration:(WKWebViewConfiguration *)configuration {
-    WKWebView *view = [[WKWebView alloc] initWithFrame:_page.bounds configuration:configuration];
+    WKWebView *view = [[VeinWebView alloc] initWithFrame:_page.bounds configuration:configuration];
     view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     [_views addObject:view];
     for (id<VeinFeature> feature in _features) {
