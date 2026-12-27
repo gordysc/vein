@@ -94,9 +94,10 @@ the selected provider over HTTPS. Typing, pasting and cancelling an edit
 send no search request. Vein does not retry a failed page load as a search.
 
 A single word can be a search. For an internal site, enter its full URL,
-including `https://`. A first word with a dot, colon or `@` can look like
-an address. Vein may try to open it or reject it without a search.
-For example, try `tutorial node.js` instead of `node.js tutorial`.
+including `https://`. A dot or slash can change how Vein reads your text.
+For example, `node.js` and `intranet/docs` count as addresses. Phrases
+such as `node.js tutorial` and `km/h to mph` count as searches. Vein can
+reject text such as `user@host` or `site:example.org cats` without a search.
 
 To disable address-field searches, choose **Search Off**
 in the same menu or under **Vein → Settings… → Search provider**. Your choice
@@ -182,6 +183,9 @@ answers a camera or microphone request. Select **Remember for this site**
 to save the choice in a regular window. macOS can still block access.
 
 Use **Stop camera** or **Stop microphone** in the toolbar to end capture.
+The current page loses access even if you saved **Allow**. Reload the
+page to use the device again.
+
 To revoke a saved choice, open **Vein → Settings… → Site Permissions…**
 in a regular window. Select the entry and choose **Forget Selected**.
 This stops capture for that site and lets Vein ask again.
@@ -223,9 +227,12 @@ It keeps browsing records, site permissions and files.
   only command to open another window is **New Private Window**. A session
   can restore up to 128 regular web addresses. History keeps the newest
   1,000 visits.
+- **Find.** Vein searches visible text in the main HTML page. It skips
+  embedded frames, shadow DOM, form values and PDFs.
 - **Site access.** Only the main HTTPS page in the active tab can request
   camera or microphone access. Embedded frames cannot. Vein does not
-  request location access from macOS.
+  request location access from macOS or provide controls for website
+  notifications or screen sharing.
 - **Links to other apps.** Vein can hand off `mailto:`, `tel:`, `sms:`,
   `facetime:` and `facetime-audio:` links from web pages. Other app links
   are blocked.
@@ -239,9 +246,15 @@ It keeps browsing records, site permissions and files.
 ## Upgrade Vein
 
 Check [Vein releases](https://github.com/gordysc/vein/releases) for a newer
-version. [Download and verify it](#install-vein). Quit Vein with **Command-Q**.
-Replace the entire app in **Applications**. Leave your profile and
-WebKit data in place. Reopen Vein and check your bookmarks and settings.
+version. [Download and verify it](#install-vein).
+
+Quitting cancels unfinished downloads. Wait for them to finish and save
+your work. To keep eligible tabs, select **Reopen previous tabs at startup**
+in **Vein → Settings…** before you quit.
+
+Quit Vein with **Command-Q**. Replace the entire app in **Applications**.
+Leave your profile and WebKit data in place. Reopen Vein and check your
+bookmarks and settings.
 See [Install, upgrade and remove](packaging.md#install-upgrade-and-remove)
 for details on what stays behind if you uninstall.
 
