@@ -20,6 +20,11 @@ make test 2>&1 | LC_ALL=C awk '
     }
     /^Running tests\/[a-zA-Z0-9_.-]+\.sh$/ {
         blood = 0
+        profile = ($0 == "Running tests/profile.sh")
+        print
+        fflush()
+    }
+    profile && /^Profile failure (signin|unavailable|empty|clear|signout) (launch|startup|records|first|second|session|unrelated|clearing|logout|closing) (timeout|assertion|preferences|runner|redaction)$/ {
         print
         fflush()
     }
