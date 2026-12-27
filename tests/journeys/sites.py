@@ -108,3 +108,14 @@ def sites():
 
     with serve(Desk) as app, serve(Identity) as identity:
         yield app, identity
+
+
+if __name__ == "__main__":
+    from threading import Event
+
+    with sites() as (desk, _):
+        print(f"Open {desk} in a disposable profile. Press Ctrl-C here to stop.", flush=True)
+        try:
+            Event().wait()
+        except KeyboardInterrupt:
+            pass
