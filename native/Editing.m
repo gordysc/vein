@@ -1,9 +1,28 @@
 #import "Editing.h"
 
 typedef NS_ENUM(uint8_t, ContextItem) {
-    KeepItem, OpenLinkInTab, RemoveItem
+    KeepItem, RemoveItem, OpenLinkInTab, OpenImageInTab, OpenFrameInTab, OpenMediaInTab
 };
 extern ContextItem vein_context_item(const char *identifier, size_t length);
+
+@implementation VeinAddressField
+
+// The shared field editor delegates to the control it is editing. Keep
+// AppKit's clipboard commands but leave search to explicit submission.
+- (NSMenu *)textView:(NSTextView *)view menu:(NSMenu *)menu
+            forEvent:(NSEvent *)event atIndex:(NSUInteger)index {
+    NSMenu *edits = [NSMenu new];
+    for (NSMenuItem *item in menu.itemArray) {
+        SEL action = item.action;
+        if (action == @selector(cut:) || action == @selector(copy:) ||
+            action == @selector(paste:) || action == @selector(pasteAsPlainText:)) {
+            [edits addItem:item.copy];
+        }
+    }
+    return edits;
+}
+
+@end
 
 @implementation VeinWebView {
     NSUndoManager *_pageUndo;
@@ -46,11 +65,20 @@ extern ContextItem vein_context_item(const char *identifier, size_t length);
                                   [identifier lengthOfBytesUsingEncoding:NSUTF8StringEncoding])) {
             case KeepItem:
                 break;
+            case RemoveItem:
+                [menu removeItem:item];
+                break;
             case OpenLinkInTab:
                 item.title = @"Open Link in New Tab";
                 break;
-            case RemoveItem:
-                [menu removeItem:item];
+            case OpenImageInTab:
+                item.title = @"Open Image in New Tab";
+                break;
+            case OpenFrameInTab:
+                item.title = @"Open Frame in New Tab";
+                break;
+            case OpenMediaInTab:
+                item.title = @"Open Media in New Tab";
                 break;
         }
     }

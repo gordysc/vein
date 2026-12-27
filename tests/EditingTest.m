@@ -1,5 +1,6 @@
 #import "TestApp.h"
 #import "Tabs.h"
+#import <objc/runtime.h>
 
 #define CHECK(condition) do { if (!(condition)) { \
     fprintf(stderr, "Editing check failed on line %d: %s\n", __LINE__, #condition); exit(1); \
@@ -54,6 +55,13 @@ static NSMenuItem *Item(NSMenu *menu, NSString *identifier) {
     return nil;
 }
 
+static NSEvent *RightClick(NSView *view, NSPoint location) {
+    NSPoint point = [view convertPoint:location toView:nil];
+    return [NSEvent mouseEventWithType:NSEventTypeRightMouseDown location:point
+        modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:view.window.windowNumber
+        context:nil eventNumber:1 clickCount:1 pressure:1];
+}
+
 // Trigger WebKit's own hit testing, then dismiss the menu in its tracking loop.
 static void ContextMenu(WKWebView *view, CGFloat y, void (^check)(NSMenu *)) {
     __block BOOL done = NO;
@@ -67,13 +75,48 @@ static void ContextMenu(WKWebView *view, CGFloat y, void (^check)(NSMenu *)) {
                 done = YES;
             }];
         }];
-    NSPoint point = [view convertPoint:NSMakePoint(25, view.flipped ? y : NSHeight(view.bounds) - y)
-                                toView:nil];
-    [view rightMouseDown:[NSEvent mouseEventWithType:NSEventTypeRightMouseDown location:point
-        modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:view.window.windowNumber
-        context:nil eventNumber:1 clickCount:1 pressure:1]];
+    [view rightMouseDown:RightClick(view, NSMakePoint(25, view.flipped ? y : NSHeight(view.bounds) - y))];
     WAIT(done);
     [center removeObserver:observer];
+}
+
+static void CheckAddress(VeinBrowser *browser, NSPasteboard *board, NSURL *url) {
+    NSWindow *window = browser.window;
+    [browser focusAddress];
+    NSTextView *editor = (NSTextView *)browser.addressField.currentEditor;
+    CHECK(editor && window.firstResponder == editor);
+    editor.selectedRange = NSMakeRange(0, 0);
+    CHECK(![editor validateMenuItem:Edit(@selector(cut:))]);
+    CHECK(![editor validateMenuItem:Edit(@selector(copy:))]);
+    CHECK([editor validateMenuItem:Edit(@selector(paste:))]);
+    Perform(window, @selector(selectAll:));
+    CHECK([editor validateMenuItem:Edit(@selector(cut:))]);
+    CHECK([editor validateMenuItem:Edit(@selector(copy:))]);
+
+    NSMenu *menu = [editor menuForEvent:RightClick(editor, NSMakePoint(4, 4))];
+    NSMutableSet *actions = [NSMutableSet set];
+    for (NSMenuItem *item in menu.itemArray) {
+        CHECK(item.action);
+        [actions addObject:NSStringFromSelector(item.action)];
+    }
+    [actions removeObject:@"pasteAsPlainText:"];
+    CHECK([actions isEqual:[NSSet setWithArray:(@[@"cut:", @"copy:", @"paste:"])]]);
+
+    CHECK([editor readSelectionFromPasteboard:board]);
+    CHECK([editor.string isEqual:@"café 東京 🦊"]);
+    Perform(window, @selector(undo:));
+    CHECK(![editor.string isEqual:@"café 東京 🦊"]);
+    Perform(window, @selector(redo:));
+    CHECK([editor.string isEqual:@"café 東京 🦊"]);
+
+    [board clearContents];
+    NSString *destination = [url.absoluteString stringByAppendingString:@"?pasted=1\n"];
+    CHECK([board setString:destination forType:NSPasteboardTypeString]);
+    Perform(window, @selector(selectAll:));
+    CHECK([editor readSelectionFromPasteboard:board]);
+    CHECK([editor.string containsString:@"?pasted=1"]);
+    CHECK([Evaluate(browser.webView, @"entry.value") isEqual:@"Changed"]);
+    CHECK([browser.webView.URL isEqual:url] && !browser.webView.loading && window.firstResponder == editor);
 }
 
 void VeinTest(VeinBrowser *browser) {
@@ -82,6 +125,12 @@ void VeinTest(VeinBrowser *browser) {
     CHECK([url.host isEqual:@"127.0.0.1"]);
     WKWebView *view = browser.webView;
     NSWindow *window = browser.window;
+    NSPasteboard *board = [NSPasteboard pasteboardWithUniqueName];
+    // Redirect AppKit's paste validation in this test process only.
+    Method general = class_getClassMethod(NSPasteboard.class, @selector(generalPasteboard));
+    IMP disposable = imp_implementationWithBlock(^NSPasteboard *(__unused id receiver) { return board; });
+    IMP original = method_setImplementation(general, disposable);
+
     WAIT(!view.loading && [browser isStartPage:view.URL]);
     [view loadRequest:[NSURLRequest requestWithURL:url]];
     WAIT(!view.loading && [view.title isEqual:@"First"]);
@@ -106,8 +155,7 @@ void VeinTest(VeinBrowser *browser) {
     WAIT(!cut.enabled && copy.enabled && !paste.enabled);
 
     // WebKit's Services exporter accepts the legacy string type. Read it
-    // back via AppKit's modern type without ever using the general pasteboard.
-    NSPasteboard *board = [NSPasteboard pasteboardWithUniqueName];
+    // back via AppKit's modern type on the disposable board.
     CHECK([(id<NSServicesMenuRequestor>)view writeSelectionToPasteboard:board types:@[@"NSStringPboardType"]]);
     CHECK([[board stringForType:NSPasteboardTypeString] isEqual:@"café 東京 🦊"]);
     CGFloat textY = [Evaluate(view, @"document.getElementById('text').getBoundingClientRect().top") doubleValue];
@@ -117,7 +165,13 @@ void VeinTest(VeinBrowser *browser) {
         CHECK(!Item(menu, @"WKMenuItemIdentifierSearchWeb"));
     });
 
-    Evaluate(view, @"entry.focus(); entry.select()");
+    Evaluate(view, @"entry.focus(); entry.setSelectionRange(1, 1)");
+    Perform(window, @selector(selectAll:));
+    WAIT([Evaluate(view, @"entry.selectionStart === 0 && entry.selectionEnd === entry.value.length") boolValue]);
+    for (NSMenuItem *item in @[cut, copy, paste]) {
+        item.enabled = [view validateUserInterfaceItem:item];
+    }
+    WAIT(cut.enabled && copy.enabled && paste.enabled);
     ContextMenu(view, 80, ^(NSMenu *menu) {
         CHECK(Item(menu, @"WKMenuItemIdentifierCopy").enabled);
         CHECK(Item(menu, @"WKMenuItemIdentifierPaste"));
@@ -129,19 +183,10 @@ void VeinTest(VeinBrowser *browser) {
     CHECK([view validateUserInterfaceItem:Edit(@selector(undo:))]);
     CHECK(![view validateUserInterfaceItem:Edit(@selector(redo:))]);
 
-    [browser focusAddress];
-    NSTextView *editor = (NSTextView *)browser.addressField.currentEditor;
-    CHECK(editor && window.firstResponder == editor);
-    Perform(window, @selector(selectAll:));
-    CHECK([editor readSelectionFromPasteboard:board]);
+    CheckAddress(browser, board, url);
+    method_setImplementation(general, original);
+    imp_removeBlock(disposable);
     [board releaseGlobally];
-    CHECK([editor.string isEqual:@"café 東京 🦊"]);
-    CHECK([view.URL isEqual:url] && !view.loading && window.firstResponder == editor);
-    Perform(window, @selector(undo:));
-    CHECK(![editor.string isEqual:@"café 東京 🦊"]);
-    Perform(window, @selector(redo:));
-    CHECK([editor.string isEqual:@"café 東京 🦊"]);
-    CHECK([Evaluate(view, @"entry.value") isEqual:@"Changed"]);
 
     CHECK([window makeFirstResponder:view]);
     Perform(window, @selector(undo:));
@@ -151,6 +196,7 @@ void VeinTest(VeinBrowser *browser) {
     Evaluate(view, @"entry.form.reset(); entry.blur()");
     ContextMenu(view, 25, ^(NSMenu *menu) {
         CHECK(Item(menu, @"WKMenuItemIdentifierCopyLink").enabled);
+        CHECK(!Item(menu, @"WKMenuItemIdentifierDownloadLinkedFile"));
         NSMenuItem *open = Item(menu, @"WKMenuItemIdentifierOpenLinkInNewWindow");
         CHECK([open.title isEqual:@"Open Link in New Tab"] && open.enabled);
         [menu performActionForItemAtIndex:[menu indexOfItem:open]];

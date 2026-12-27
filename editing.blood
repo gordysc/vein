@@ -1,22 +1,37 @@
 namespace vein.editing
 
-// Keep WebKit's hit-tested actions (0). The UI delegate opens windows as
-// tabs (1). Remove the system search shortcut (2) so it can't bypass the
-// user's search setting or the requirement to submit from the address bar.
+// Keep native actions (0) except for new windows, which open in tabs.
+// Omit (1) shortcuts that bypass explicit search submission or send a
+// download request without invoking the navigation and transfer delegates.
 @export("vein_context_item")
 pub fn context_item(identifier: [u8]) -> u8 {
     let name = identifier.to_str() ?? ""
-    if name == "WKMenuItemIdentifierOpenLinkInNewWindow" { return 1 }
-    if name == "WKMenuItemIdentifierSearchWeb" { return 2 }
+    if name == "WKMenuItemIdentifierSearchWeb" ||
+       name == "WKMenuItemIdentifierDownloadLinkedFile" ||
+       name == "WKMenuItemIdentifierDownloadImage" ||
+       name == "WKMenuItemIdentifierDownloadMedia" { return 1 }
+    if name == "WKMenuItemIdentifierOpenLinkInNewWindow" { return 2 }
+    if name == "WKMenuItemIdentifierOpenImageInNewWindow" { return 3 }
+    if name == "WKMenuItemIdentifierOpenFrameInNewWindow" { return 4 }
+    if name == "WKMenuItemIdentifierOpenMediaInNewWindow" { return 5 }
     0
 }
 
-test "only relabel link opening and suppress independent web searches" {
-    assert context_item("WKMenuItemIdentifierOpenLinkInNewWindow") == 1
-    assert context_item("WKMenuItemIdentifierSearchWeb") == 2
+test "relabel new windows without replacing native link and selection actions" {
+    assert context_item("WKMenuItemIdentifierOpenLinkInNewWindow") == 2
+    assert context_item("WKMenuItemIdentifierOpenImageInNewWindow") == 3
+    assert context_item("WKMenuItemIdentifierOpenFrameInNewWindow") == 4
+    assert context_item("WKMenuItemIdentifierOpenMediaInNewWindow") == 5
     assert context_item("WKMenuItemIdentifierCopyLink") == 0
     assert context_item("WKMenuItemIdentifierCopy") == 0
     assert context_item("WKMenuItemIdentifierPaste") == 0
     assert context_item("WKMenuItemIdentifierReload") == 0
     assert context_item("") == 0
+}
+
+test "omit independent searches and downloads outside navigation policy" {
+    assert context_item("WKMenuItemIdentifierSearchWeb") == 1
+    assert context_item("WKMenuItemIdentifierDownloadLinkedFile") == 1
+    assert context_item("WKMenuItemIdentifierDownloadImage") == 1
+    assert context_item("WKMenuItemIdentifierDownloadMedia") == 1
 }
