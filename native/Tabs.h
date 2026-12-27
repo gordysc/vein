@@ -2,6 +2,11 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+// Optional feature supplied by the owner of unsaved-form prompts.
+@protocol VeinTabClosePolicy <VeinFeature>
+- (void)confirmCloseWebView:(WKWebView *)view completion:(void (^)(BOOL allow))completion;
+@end
+
 // One tab per live web view. Get this feature with -featureOfClass:.
 // browser.webView is the selection. Observe didShowWebView: for selection
 // and willCloseWebView: for individual tab teardown.
@@ -22,6 +27,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)selectWebView:(WKWebView *)view;
 - (void)moveWebView:(WKWebView *)view toIndex:(NSUInteger)index;
 - (void)closeWebView:(WKWebView *)view;
+// For a popup that WebKit has already closed.
+- (void)closeWebViewWithoutConfirmation:(WKWebView *)view;
 
 // Optional trailing controls for each tab, available after insertion.
 // Listen for VeinTabsDidChangeNotification to discover new tabs.
