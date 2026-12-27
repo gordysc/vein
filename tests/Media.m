@@ -129,11 +129,19 @@ void VeinTest(VeinBrowser *browser) {
         return evaluate(view, @"sound.muted && !sound.paused") && [speaker.accessibilityLabel isEqual:@"Unmute Tab"];
     });
     check(browser.webView == other, @"mute without selecting");
+    stage = "move muted tab";
+    VeinBrowser *destination = [VeinBrowser openRegularWindow];
+    check([tabs moveWebView:view toBrowser:destination], @"move background player");
+    check(speaker.window == destination.window && destination.webView == view &&
+          [speaker.accessibilityLabel isEqual:@"Unmute Tab"], @"speaker follows muted player");
     evaluate(view, @"sound.muted = false; true");
     until(@"keep tab muted on page volume changes", ^BOOL{ return evaluate(view, @"sound.muted"); });
     [speaker performClick:nil];
     until(@"restore only tab-muted audio", ^BOOL{ return evaluate(view, @"!sound.muted && silent.muted"); });
-    [tabs selectWebView:view];
+    VeinTabs *moved = [destination featureOfClass:NSClassFromString(@"VeinTabs")];
+    check([moved moveWebView:view toBrowser:browser], @"return playing tab");
+    [destination.window close];
+    check(speaker.window == browser.window && browser.webView == view, @"player survives old window close");
     evaluate(view, @"sound.pause(); sound.currentTime = 2; true");
     until(@"pause and seek audio", ^BOOL{
         return speaker.hidden && evaluate(view, @"sound.paused && !sound.seeking && sound.currentTime >= 1.9");
@@ -160,6 +168,7 @@ void VeinTest(VeinBrowser *browser) {
 
     stage = "escape";
     enter(view);
+    check(![tabs moveWebView:view toBrowser:nil], @"cannot move a full-screen presentation");
     until(@"same-document history update", ^BOOL{ return [view.URL.fragment isEqual:@"watch"]; });
     check(view.fullscreenState == WKFullscreenStateInFullscreen, @"keep full screen on replaceState");
     [NSApp sendEvent:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0

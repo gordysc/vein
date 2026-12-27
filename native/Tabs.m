@@ -10,7 +10,7 @@ NSNotificationName const VeinTabsDidChangeNotification = @"VeinTabsDidChange";
 static const CGFloat tabWidth = 208;
 static const CGFloat tabHeight = 30;
 
-@interface VeinTabs () <VeinNavigationObserver>
+@interface VeinTabs ()
 @property(nonatomic, readonly, weak) VeinBrowser *browser;
 @end
 
@@ -73,6 +73,9 @@ static const CGFloat tabHeight = 30;
     VeinBrowser *target = item.destination;
     if (target && [self validateMenuItem:item]) [_tabs moveWebView:_view ?: _tabs.browser.webView toBrowser:target];
 }
+@end
+
+@interface VeinTabs () <VeinNavigationObserver>
 @end
 
 @interface VeinTabButton : NSButton
@@ -370,6 +373,8 @@ VEIN_FEATURE(VeinTabs)
         [destination showWindow:nil];
     } else {
         if (![destination canTransferWebView:destination.webView]) return NO;
+        if (destination.window.miniaturized) [destination.window deminiaturize:nil];
+        if (![VeinBrowser.regularWindows containsObject:destination]) return NO;
         [destination.window makeKeyAndOrderFront:nil];
     }
     // Bringing a window forward can synchronously close it or change

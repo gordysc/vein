@@ -1,4 +1,5 @@
 #import "Tabs.h"
+#import "Editing.h"
 #import "Trust.h"
 
 extern uint8_t vein_media_audio(bool muted, bool audible, bool toggle);
@@ -258,7 +259,9 @@ VEIN_FEATURE(VeinMedia)
     // WebKit can complete a forced exit without restoring its placeholder,
     // or restore an old view after the user has already switched tabs.
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (view.fullscreenState != WKFullscreenStateNotInFullscreen || ![self.tabs objectForKey:view]) return;
+        if (view.fullscreenState != WKFullscreenStateNotInFullscreen) return;
+        VeinBrowser *owner = ((VeinWebView *)view).browser;
+        if (owner && owner != self.browser) return;
         NSView *container = [self.tabs objectForKey:view].container;
         if (!container || view != self.browser.webView) {
             [view removeFromSuperview];

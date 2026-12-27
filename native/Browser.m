@@ -99,6 +99,8 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
     if (![openWindows containsObject:self]) {
         [openWindows insertObject:self atIndex:0];
         WindowsChanged();
+        // A list observer can close a destination while it is opening.
+        if (![openWindows containsObject:self]) return;
     }
     [super showWindow:sender];
 }
