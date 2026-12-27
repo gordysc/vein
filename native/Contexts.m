@@ -330,6 +330,9 @@ VEIN_FEATURE(VeinContexts)
 }
 
 static BOOL isFragmentLink(WKWebView *view, WKNavigationAction *action) {
+    // During history traversal currentItem can already be the destination.
+    // Its URL cannot establish that the displayed document is staying put.
+    if (action.navigationType == WKNavigationTypeBackForward) return NO;
     NSURL *current = view.backForwardList.currentItem.URL;
     if (!current || !action.request.URL.fragment || ![action.request.HTTPMethod isEqual:@"GET"] ||
         action.navigationType == WKNavigationTypeReload ||

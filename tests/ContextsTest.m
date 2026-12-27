@@ -226,9 +226,19 @@ void VeinTest(VeinBrowser *browser) {
     WAIT(![tabs.webViews containsObject:view]);
     WKWebView *last = browser.webView;
     WAIT(!last.loading && [browser isStartPage:last.URL]);
-    [last loadRequest:[NSURLRequest requestWithURL:start]];
+    // A history destination with a fragment can be a different document.
+    NSURL *anchor = [NSURL URLWithString:[site stringByAppendingString:@"/start#section"]];
+    [last loadRequest:[NSURLRequest requestWithURL:anchor]];
     WAIT(!last.loading && [last.title isEqual:@"Blocked"]);
+    Click(last, 5);
+    WAIT(!last.loading && [last.URL.path isEqual:@"/next"]);
+    CHECK([last.backForwardList.backItem.URL isEqual:anchor]);
     Edit(last);
+    CHECK([last goBack]);
+    WAIT(Find(window.attachedSheet.contentView, @"Leave", YES));
+    Choose(window, @"Cancel");
+    WAIT(!last.loading && [last.URL.path isEqual:@"/next"]);
+    CHECK([Evaluate(last, @"document.querySelector('input').value") isEqual:@"x"]);
     // Exercise window close and app-wide Quit independently. Keep a
     // second window open so accepting the first close doesn't end the app.
     VeinBrowser *second = [VeinBrowser new];
