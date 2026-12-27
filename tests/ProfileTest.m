@@ -24,7 +24,12 @@ static void visit(WKWebView *view, NSString *host, NSString *path, NSString *tit
 
 static void finish(VeinBrowser *browser) {
     fprintf(stderr, "Profile step closing\n");
-    VeinTestPass(browser);
+    if (getenv("PROFILE_QUIT")) {
+        VeinTestMarkPassed();
+        [NSTimer scheduledTimerWithTimeInterval:0 repeats:NO block:^(NSTimer *timer) {
+            [NSApp terminate:nil];
+        }];
+    } else VeinTestPass(browser);
 }
 
 void VeinTest(VeinBrowser *browser) {
@@ -42,6 +47,7 @@ void VeinTest(VeinBrowser *browser) {
         return;
     }
     Class profile = NSClassFromString(@"VeinProfile");
+    CHECK([profile shutdownGrace] == 0);
     fprintf(stderr, "Profile step records\n");
     NSError *error;
     NSString *key = @"test.preference";
@@ -91,7 +97,14 @@ void VeinTest(VeinBrowser *browser) {
     if ([phase isEqual:@"empty"]) {
         CHECK(!saved && !records && !error);
         fprintf(stderr, "Profile step session\n");
-        visit(view, site, @"state", @"guest-empty", ^{ finish(browser); });
+        visit(view, site, @"state", @"guest-empty", ^{
+            [view evaluateJavaScript:@"localStorage.getItem('other')" completionHandler:^(id value, NSError *failure) {
+                CHECK(!failure);
+                if (getenv("PROFILE_KEEP")) CHECK([value isEqual:@"keep"]);
+                else CHECK([value isEqual:NSNull.null]);
+                finish(browser);
+            }];
+        });
         return;
     }
 
@@ -108,6 +121,7 @@ void VeinTest(VeinBrowser *browser) {
                           modifiedSince:NSDate.distantPast completionHandler:^{ finish(browser); }];
             } else {
                 CHECK([phase isEqual:@"signout"]);
+                CHECK([profile shutdownGrace] > 0);
                 fprintf(stderr, "Profile step logout\n");
                 visit(view, site, @"signout", @"member-empty", ^{
                     visit(view, site, @"state", @"guest-empty", ^{ finish(browser); });

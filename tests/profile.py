@@ -24,7 +24,7 @@ class Session(BaseHTTPRequestHandler):
         script = ""
         if self.path == "/signin":
             self.send_header("Set-Cookie", "session=fixture; Path=/; Max-Age=3600")
-            script = "localStorage.setItem('account', 'fixture');"
+            script = "localStorage.setItem('account', 'fixture'); localStorage.setItem('other', 'keep');"
         elif self.path == "/signout":
             self.send_header("Set-Cookie", "session=; Path=/; Max-Age=0")
             script = "localStorage.removeItem('account');"
@@ -44,11 +44,11 @@ def exercise(root, port):
     a.mkdir()
     b.mkdir()
 
-    def launch(home, phase):
+    def launch(home, phase, **options):
         result = subprocess.run(
             ["bash", "tests/support/run-app.sh", sys.argv[1], "tests/ProfileTest.m"],
             env=dict(os.environ, VEIN_TEST_HOME=str(home), PROFILE_PHASE=phase,
-                     PROFILE_PORT=str(port)), capture_output=True)
+                     PROFILE_PORT=str(port), **options), capture_output=True)
         output = result.stdout + result.stderr
         # Only static labels may leave the captured app output.
         steps = re.findall(rb"^Profile step (startup|records|first|second|session|unrelated|clearing|logout|closing)$",
@@ -59,6 +59,8 @@ def exercise(root, port):
                                                b"/signin", b"/signout", str(home).encode())):
             sys.exit(f"{failure} redaction")
         if result.returncode:
+            if phase == "empty":
+                print("After clear" if home == a else "After signout", file=sys.stderr)
             if b"Test preferences domain already exists" in output:
                 sys.exit(f"{failure} preferences")
             if b"Vein test timed out" in output:
@@ -98,7 +100,11 @@ def exercise(root, port):
     assert b"profile-sentinel" not in recovery.read_bytes()
     launch(a, "empty")
     launch(b, "signout")
-    launch(b, "empty")
+    launch(b, "empty", PROFILE_KEEP="1")
+    # Quit with the page still open as well as closing its last window.
+    launch(b, "signin")
+    launch(b, "signout", PROFILE_QUIT="1")
+    launch(b, "empty", PROFILE_KEEP="1")
 
 
 with tempfile.TemporaryDirectory() as tmp, serve(Session) as url:

@@ -385,7 +385,22 @@ void VeinTest(VeinBrowser *browser) {
         [other.window performClose:nil];
         WAIT(!other.window.visible);
         CHECK([Snapshot() isEqual:live]);
-        VeinTestMarkPassed();
+        // Quit with another window and sheet open. A late external link
+        // must not claim ownership of the clean snapshot during shutdown.
+        VeinBrowser *second = [VeinBrowser openWindowWithPrivateDataStore:nil];
+        WAIT(!second.webView.loading && [second isStartPage:second.webView.URL]);
+        [[NSAlert new] beginSheetModalForWindow:second.window completionHandler:nil];
+        [NSNotificationCenter.defaultCenter addObserverForName:NSWindowWillCloseNotification
+            object:browser.window queue:nil usingBlock:^(NSNotification *note) {
+            [NSRunLoop.mainRunLoop performInModes:@[NSRunLoopCommonModes] block:^{
+                CHECK(!browser.webView && !second.webView);
+                NSDictionary *saved = Snapshot();
+                CHECK([saved[@"clean"] isEqual:@YES]);
+                [NSApp.delegate application:NSApp openURLs:@[Request(@"/late").URL]];
+                CHECK([Snapshot() isEqual:saved]);
+                VeinTestMarkPassed();
+            }];
+        }];
         [NSApp terminate:nil];
         return;
     } else if ([phase isEqual:@"interrupt"]) {

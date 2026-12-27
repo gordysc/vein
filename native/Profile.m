@@ -1,4 +1,5 @@
 #import "Profile.h"
+#import "Trust.h"
 #import <fcntl.h>
 #import <unistd.h>
 
@@ -12,6 +13,7 @@ static NSURL *recovery;
 static NSUUID *identifier;
 static NSError *openError;
 static WKWebsiteDataStore *store;
+static BOOL usedPersistentSite;
 
 static NSError *profileError(NSString *message) {
     // File and serialization errors can contain paths, keys or record contents.
@@ -103,8 +105,26 @@ static NSError *openProfile(void) {
     return failure;
 }
 
-@implementation VeinProfile
+@interface VeinProfile () <VeinNavigationObserver>
+@end
+
+@implementation VeinProfile {
+    __weak VeinBrowser *_browser;
+}
 VEIN_FEATURE(VeinProfile)
+
+- (void)webView:(WKWebView *)view didCommitNavigation:(WKNavigation *)navigation {
+    if (usedPersistentSite || !view.configuration.websiteDataStore.persistent) return;
+    VeinTrust *trust = [_browser featureOfClass:VeinTrust.class];
+    if ([trust committedURLForWebView:view]) usedPersistentSite = YES;
+}
+
++ (NSTimeInterval)shutdownGrace {
+    // macOS 15 WebKit batches localStorage writes and has no public flush.
+    // Immediate quit tests lost deletions at 250 ms but passed at 500 ms.
+    // Leave a margin without inspecting storage contents or cookies.
+    return usedPersistentSite ? 0.75 : 0;
+}
 
 + (BOOL)prepare:(NSError **)error {
     static dispatch_once_t once;
@@ -129,7 +149,10 @@ VEIN_FEATURE(VeinProfile)
 }
 
 - (instancetype)initWithBrowser:(VeinBrowser *)browser {
-    if ((self = [super init]) && !store) {
+    self = [super init];
+    if (!self) return nil;
+    _browser = browser;
+    if (!store) {
         if ([VeinProfile prepare:NULL]) {
             store = [WKWebsiteDataStore dataStoreForIdentifier:identifier];
         } else {

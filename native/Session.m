@@ -349,6 +349,11 @@ VEIN_FEATURE(VeinSession)
     [VeinProfile setObject:record forKey:SnapshotKey error:NULL];
 }
 
++ (void)prepareForQuit {
+    // Save the owner's snapshot before closing windows can transfer ownership.
+    [snapshotOwner finishForQuit:YES];
+}
+
 - (void)windowWillClose {
     [self finishForQuit:NO];
 }

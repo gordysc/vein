@@ -6,6 +6,7 @@ NS_ASSUME_NONNULL_BEGIN
 // CFFIXED_USER_HOME set to the same fresh temporary directory. Reuse that
 // directory across launches to exercise persistence.
 @interface VeinProfile : NSObject <VeinFeature>
++ (NSTimeInterval)shutdownGrace;
 
 // Main thread. Use feature-prefixed keys and property list values. A missing
 // key returns nil without an error. Reads return immutable snapshots.
