@@ -64,8 +64,16 @@ mkdir "$contents/Resources/Blood"
 cp "$toolchain"/{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$contents/Resources/Blood/"
 
 if $release; then
+    signing=(--force --sign "$identity" --timestamp --options runtime)
+    if [[ -f native/Permissions.m ]]; then
+        for key in NSCameraUsageDescription NSMicrophoneUsageDescription; do
+            purpose=$(plutil -extract "$key" raw -expect string "$plist") || fail "missing $key"
+            [[ $purpose =~ [^[:space:]] ]] || fail "empty $key"
+        done
+        signing+=(--entitlements scripts/capture.entitlements)
+    fi
     # Avoid printing identity, profile and Apple service responses in build logs.
-    codesign --force --sign "$identity" --timestamp --options runtime "$app" >/dev/null 2>&1 || fail 'signing failed'
+    codesign "${signing[@]}" "$app" >/dev/null 2>&1 || fail 'signing failed'
     # Apple Developer ID intermediate and Developer ID Application leaf.
     requirement='anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
     codesign --verify --strict -R="$requirement" "$app" >/dev/null 2>&1 || fail 'Developer ID Application signature required'

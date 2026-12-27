@@ -56,6 +56,11 @@ extracts that ZIP and checks the signature, ticket and macOS distribution
 assessment before writing the deliverables. It never publishes them. Stop
 on any error. A previous build may still be in the output directory.
 
+For builds with the site permissions feature (`native/Permissions.m`), release
+signing requires camera and microphone usage descriptions and adds only the
+camera and audio input entitlements. Vein still requires site consent and
+macOS authorization. Builds without that feature receive neither entitlement.
+
 For a rejected submission, inspect Apple's history and log privately on the
 authorized Mac. Use the matching submission ID from the history and save
 the log outside the checkout. Keep both outputs private.
@@ -100,7 +105,20 @@ Command-Q and upgrade to the candidate. Relaunch, verify the setting and
 load the start page again. Quit, uninstall and check that the profile remains.
 
 On a second test Mac with a loopback fixture server, repeat the upgrade
-with a bookmark to the local page and open it after relaunch. Record both
-versions, macOS version, checksum result and any failures. Keep paths and
-browsing data out of shared logs.
+with a bookmark to the local page and open it after relaunch.
+
+For signed builds with site permissions, use a disposable account, approved
+test devices and an HTTPS fixture that neither records nor transmits media.
+Test the camera and microphone separately and together.
+
+1. On first use, check the origin and device in Vein's prompt. Deny access
+   and verify capture never starts. Repeat with a fresh origin, allow in
+   Vein and deny at the macOS prompt. Verify the system denial wins.
+2. With both approvals, verify the toolbar identifies active and muted
+   devices. Choose Stop and confirm capture ends. A saved Allow must not
+   restart capture in the same document. Revoke the saved choice and check
+   that a new document prompts again.
+
+Record both versions, macOS version, checksum result and any failures.
+Keep paths and browsing data out of shared logs.
 A local ad hoc build cannot prove this distribution check.

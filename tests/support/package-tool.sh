@@ -2,10 +2,12 @@
 # Offline stand-ins. Only a real ad hoc signature can be created here.
 set -eu
 case "${0##*/} $*" in
-    "codesign --force --sign fixture-identity --timestamp --options runtime build/Vein.app")
+    "codesign --force --sign fixture-identity --timestamp --options runtime build/Vein.app"|\
+    "codesign --force --sign fixture-identity --timestamp --options runtime --entitlements scripts/capture.entitlements build/Vein.app")
         echo "$*" >&2
         test "$failure" != signing
-        exec /usr/bin/codesign --force --sign - build/Vein.app ;;
+        shift 4 # Replace the test identity and timestamp, retain the runtime options.
+        exec /usr/bin/codesign --force --sign - "$@" ;;
     "codesign --verify --strict -R="*" build/Vein.app")
         if [[ $failure == identity ]]; then
             # The actual Developer ID requirement must reject our ad hoc signature.

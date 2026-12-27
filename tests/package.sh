@@ -77,7 +77,9 @@ done
 # Reuse make test's unversioned bundle for the offline release scenarios.
 ditto "$built_app" "$sandbox/template.app"
 printf 'build:\n\t@ditto "%s/template.app" build/Vein.app\n' "$sandbox" > Makefile
-git commit -qm 'reuse test build' Makefile
+git rm -q --ignore-unmatch native/Permissions.m
+git add Makefile
+git commit -qm 'reuse test build without media permissions'
 git tag v1.2.4
 mkdir "$sandbox/bin"
 for tool in codesign xcrun syspolicy_check; do
@@ -107,3 +109,28 @@ reject_release policy 'distribution assessment failed'
 failure=none
 scripts/package.sh v1.2.4 --release
 (cd build && shasum -a 256 -c "$release.sha256")
+ditto -x -k "build/$release" "$sandbox/basic"
+/usr/bin/codesign -d --entitlements - --xml "$sandbox/basic/Vein.app" > "$sandbox/basic.plist" 2>/dev/null
+test ! -s "$sandbox/basic.plist"
+
+# Exercise the opt-in signing path without requesting device access.
+touch native/Permissions.m
+git add native/Permissions.m
+git commit -qm 'enable site media permissions'
+git tag v1.2.5
+plist="$sandbox/template.app/Contents/Info.plist"
+plutil -replace NSCameraUsageDescription -string 'Camera fixture' "$plist"
+plutil -replace NSMicrophoneUsageDescription -string '' "$plist"
+reject 'NSMicrophoneUsageDescription' v1.2.5 --release
+plutil -replace NSMicrophoneUsageDescription -string 'Microphone fixture' "$plist"
+plutil -remove NSCameraUsageDescription "$plist"
+reject 'NSCameraUsageDescription' v1.2.5 --release
+plutil -insert NSCameraUsageDescription -string 'Camera fixture' "$plist"
+scripts/package.sh v1.2.5 --release
+ditto -x -k build/Vein-1.2.5-macos-arm64.zip "$sandbox/capture"
+/usr/bin/codesign -d --entitlements - --xml "$sandbox/capture/Vein.app" 2>/dev/null |
+    python3 -c 'import plistlib, sys
+sys.exit(plistlib.loads(sys.stdin.buffer.read()) != {
+    "com.apple.security.device.camera": True,
+    "com.apple.security.device.audio-input": True,
+})'
