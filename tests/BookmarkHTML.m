@@ -1,4 +1,5 @@
 #import "TestApp.h"
+#import "BookmarkCollection.h"
 #import "Profile.h"
 #import <objc/runtime.h>
 #import <sys/stat.h>
@@ -130,6 +131,36 @@ static void Import(void) {
     Click(@"Import");
     Check([Rows().lastObject[@"title"] length] == 11000);
 
+    // Entity decoder edge cases: case sensitivity, numeric boundaries, literals.
+    NSString *entitiesHTML = @"<DL><DT><A HREF=\"https://example.test/?a=1&amp;b=2&#38;c=3\">"
+        "&AMP;&Amp;&LT;&GT;&QUOT;&apos;&APOS;&nbsp;&NBSP;&#x00000041;&#000000065;&#;&#x;&bogus;&&amp;&amp;lt;&#x1F319;</A></DL>";
+    Check([[entitiesHTML dataUsingEncoding:NSUTF8StringEncoding] writeToURL:File(@"entities.html") atomically:YES]);
+    Preview(@"entities.html", @"1 accepted, 0 duplicates, 0 skipped");
+    Click(@"Import");
+    Check([Rows().lastObject[@"url"] isEqual:@"https://example.test/?a=1&b=2&c=3"]);
+    Check([Rows().lastObject[@"title"] isEqual:@"&&Amp;<>\"'&APOS;\u00a0&NBSP;A&#000000065;&#;&#x;&bogus;&&&lt;🌙"]);
+
+    // Reject invalid numeric entities and malformed UTF-8 (overlong, surrogate, >U+10FFFF, truncated).
+    #define Bytes(s) [NSData dataWithBytes:(s) length:sizeof(s) - 1]
+    NSArray<NSData *> *badInputs = @[
+        Bytes("<DL><DT><H3>&#0;</H3><DL></DL></DL>"),
+        Bytes("<DL><DT><H3>&#xD800;</H3><DL></DL></DL>"),
+        Bytes("<DL><DT><H3>&#x110000;</H3><DL></DL></DL>"),
+        Bytes("<DL><DT><H3>\xc0\xaf</H3><DL></DL></DL>"),
+        Bytes("<DL><DT><H3>\xed\xa0\x80</H3><DL></DL></DL>"),
+        Bytes("<DL><DT><H3>\xf4\x90\x80\x80</H3><DL></DL></DL>"),
+        Bytes("<DL><DT><H3>\xf0\x9f\x8c</H3><DL></DL></DL>"),
+    ];
+    #undef Bytes
+    for (NSUInteger i = 0; i < badInputs.count; i++) {
+        NSURL *bad = File([NSString stringWithFormat:@"bad-%lu.html", (unsigned long)i]);
+        Check([badInputs[i] writeToURL:bad atomically:YES]);
+        Choose(@"Import Bookmarks…", bad, NO);
+        Await(Sheet(@"OK"));
+        Check(Sheet(@"Couldn’t import"));
+        Click(@"OK");
+    }
+
     Set(Key, old);
     __block NSUInteger changes = 0;
     [NSNotificationCenter.defaultCenter addObserverForName:@"VeinBookmarksChanged" object:nil queue:nil
@@ -193,13 +224,54 @@ static void Import(void) {
 @end
 
 static void Export(void) {
+    // Verify canonical URL fast-path matches VeinBookmarkDestination on adversarial inputs.
+    NSArray<NSString *> *urlCases = @[
+        @"", @"http://example.test/", @"https://example.test/", @"https://example.test",
+        @"https://example.test?a=1", @"https://example.test#f",
+        @"HTTP://example.test/", @"https://EXAMPLE.TEST/Path",
+        @"http://example.test:80/", @"https://example.test:443/",
+        @"http://example.test:443/", @"https://example.test:80/",
+        @"http://example.test:8080/a?b=1#c", @"http://example.test:1/", @"http://example.test:65535/",
+        @"http://example.test:0/", @"http://example.test:65536/", @"http://example.test:080/",
+        @"http://example.test:08080/", @"http://example.test:/",
+        @"http://127.0.0.1:8080/x", @"http://[::1]/", @"http://[2001:db8::1]:8080/",
+        @"http://xn--bcher-kva.example/", @"http://xn--invalid---/",
+        @"https://user@example.test/", @"https://user:pass@example.test/",
+        @"https://example.test/a%20b", @"https://example.test/a%2", @"https://example.test/a%GGb",
+        @"https://example.test/a#b#c", @"https://example.test/a\\b", @"https://example.test/?a\\b",
+        @"https://example.test/a[1]b", @"https://example.test/?a[1]=2",
+        @"https://example.test/café", @"https://example.test/a b",
+        @"https://example.test/\x01", @"file:///tmp/example", @"javascript:alert(1)",
+        [@"🌙https://example.test/utf16?a=1&b=2" substringFromIndex:2],
+    ];
+    Check(VeinBookmarkDestinationString(nil) == nil);
+    for (NSString *u in urlCases) {
+        NSString *expected = VeinBookmarkDestination(u).absoluteString;
+        NSString *actual = VeinBookmarkDestinationString(u);
+        Check((!expected && !actual) || (expected && actual && [expected isEqualToString:actual]));
+    }
+    NSMutableString *mutableURL = [@"https://example.test/immutable" mutableCopy];
+    NSString *copiedURL = VeinBookmarkDestinationString(mutableURL);
+    [mutableURL appendString:@"/mutated"];
+    Check([copiedURL isEqualToString:@"https://example.test/immutable"]);
+
     unichar units[] = {'a', 0xd800, 'b', 0xdc00, 0xd83c, 0xdf31, 0};
     NSString *broken = [NSString stringWithCharacters:units length:7];
-    NSArray *input = @[@{@"title": broken, @"parent": @"", @"url": @"https://example.test/"}];
+    NSMutableString *chunkStr = [@"" stringByPaddingToLength:511 withString:@"a" startingAtIndex:0].mutableCopy;
+    [chunkStr appendString:@"🌱&<>\"'"];
+    NSString *latin1 = [[NSString alloc] initWithBytes:"Caf\xe9" length:4 encoding:NSISOLatin1StringEncoding];
+    NSArray *input = @[
+        @{@"title": broken, @"parent": @"", @"url": @"https://example.test/"},
+        @{@"title": chunkStr.copy, @"parent": @"", @"url": @"https://example.test/chunk?a=1&b=2"},
+        @{@"title": latin1, @"parent": @"", @"url": @"https://example.test/latin1"},
+    ];
     NSString *failure = nil;
     NSData *bytes = [NSClassFromString(@"VeinBookmarkHTML") HTMLForRows:input failure:&failure];
     NSString *html = [[NSString alloc] initWithData:bytes encoding:NSUTF8StringEncoding];
     Check(!failure && [html containsString:@">a\uFFFDb\uFFFD🌱\uFFFD</A>"]);
+    Check([html containsString:@"aaa🌱&amp;&lt;&gt;&quot;&#39;</A>"]);
+    Check([html containsString:@"HREF=\"https://example.test/chunk?a=1&amp;b=2\""]);
+    Check([html containsString:@">Café</A>"]);
     Check([broken characterAtIndex:1] == 0xd800);
 
     CheckRows();
