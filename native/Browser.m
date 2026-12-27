@@ -2,11 +2,6 @@
 
 static NSMutableArray<Class<VeinFeature>> *featureClasses;
 
-void VeinRegisterFeature(Class<VeinFeature> feature) {
-    if (!featureClasses) featureClasses = [NSMutableArray array];
-    [featureClasses addObject:feature];
-}
-
 static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray *views) {
     NSStackView *stack = [NSStackView stackViewWithViews:views];
     stack.orientation = orientation;
@@ -21,6 +16,11 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
 @implementation VeinBrowser {
     NSView *_page;
     NSHashTable<WKWebView *> *_views;
+}
+
++ (void)registerFeature:(Class<VeinFeature>)feature {
+    if (!featureClasses) featureClasses = [NSMutableArray array];
+    [featureClasses addObject:feature];
 }
 
 - (instancetype)init {
@@ -80,6 +80,7 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
     NSStackView *toolbar = stack(NSUserInterfaceLayoutOrientationHorizontal,
                                  @[_leadingControls, _addressField, _trailingControls]);
     toolbar.edgeInsets = NSEdgeInsetsMake(8, 12, 10, 12);
+    [toolbar.heightAnchor constraintEqualToConstant:48].active = YES;
     _topRows = stack(NSUserInterfaceLayoutOrientationVertical, @[]);
     _bottomRows = stack(NSUserInterfaceLayoutOrientationVertical, @[]);
     _page = [NSView new];

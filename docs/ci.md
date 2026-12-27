@@ -40,7 +40,7 @@ files in the checkout.
 
 ## Desktop checks
 
-Use `make run` in a disposable macOS account for visual checks once the
-browser window is available. Check focus and keyboard navigation, resizing,
+Use `make run` in a disposable macOS account for visual checks.
+Check focus and keyboard navigation, resizing,
 rendering at different display scales, VoiceOver, and closing and reopening
 the app. Leave personal profiles and the system default browser unchanged.
