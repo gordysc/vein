@@ -12,6 +12,9 @@ The ports give separate origins for web storage. Cookies are shared across
 ports, so the demo session cookie is scoped to `/desk/`.
 Run these checks separately from `make test` and CI.
 
+For launch, restore, switch latency and memory comparisons, run the
+separate [thirty-tab workload](workload.md).
+
 ## App automation
 
 The reference setup uses `vein-vm`, a local launcher installed separately
