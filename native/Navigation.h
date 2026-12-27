@@ -33,6 +33,9 @@ FOUNDATION_EXPORT NSNotificationName const VeinUserInteraction;
 // Observable HTTP(S) URL of the selected document, without credentials.
 // Excludes pending requests, failed destinations and address field edits.
 @property(nonatomic, readonly, nullable) NSURL *visibleDocumentURL;
+// History entry matching the committed document's origin and WebKit's URL.
+// Callers must also exclude pending loads before following a history change.
+- (nullable WKBackForwardListItem *)documentItemForWebView:(WKWebView *)view;
 // True only after an address edit. Focus alone still follows navigation.
 @property(nonatomic, readonly) BOOL editing;
 @property(nonatomic, readonly) BOOL canGoBack;
