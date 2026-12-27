@@ -326,6 +326,17 @@ void VeinTest(VeinBrowser *browser) {
         [Button(browser.window.attachedSheet.contentView, @"OK") performClick:nil];
         WAIT(!browser.window.attachedSheet && [browser isStartPage:browser.webView.URL]);
         CHECK(Saved(@"/three") && tabs.webViews.count == 1);
+        // The alert promised recovery on restart. A successor must keep
+        // that snapshot even though writes are possible again.
+        NSDictionary *preserved = Snapshot();
+        VeinBrowser *other = [VeinBrowser new];
+        [other showWindow:nil];
+        WAIT(!other.webView.loading && [other isStartPage:other.webView.URL]);
+        [browser.window performClose:nil];
+        WAIT(!browser.window.visible);
+        CHECK([Snapshot() isEqual:preserved]);
+        VeinTestPass(other);
+        return;
     } else if ([phase hasPrefix:@"cold"] || [phase hasPrefix:@"pending"]) {
         CheckPending(browser, tabs, phase);
     } else if ([phase isEqual:@"navigations"]) {

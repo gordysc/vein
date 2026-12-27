@@ -20,6 +20,9 @@ static NSString *const SnapshotKey = @"session.snapshot";
 // empty table means normal windows closed while the app remained alive.
 static NSHashTable<VeinSession *> *normalSessions;
 static __weak VeinSession *snapshotOwner;
+// A pending choice or failed restore protects the saved profile record
+// even if a different window takes over before the app restarts.
+static NSDictionary *pendingRecovery;
 
 static BOOL IsBoolean(id value) {
     return [value isKindOfClass:NSNumber.class] &&
@@ -71,7 +74,6 @@ static NSDictionary *ReadSnapshot(void) {
     NSMapTable<WKWebView *, WKNavigation *> *_committedLoads;
     NSMapTable<WKNavigation *, NSString *> *_provisional;
     NSMapTable<WKWebView *, NSString *> *_committed;
-    NSDictionary *_interrupted;
     NSDictionary *_latest;
     BOOL _startupWindow;
     BOOL _started;
@@ -134,7 +136,7 @@ VEIN_FEATURE(VeinSession)
     [_closed removeAllObjects];
     _latest = nil;
     _snapshotSynced = YES;
-    _interrupted = nil;
+    pendingRecovery = nil;
 }
 
 - (BOOL)canReopenClosedTab {
@@ -300,7 +302,7 @@ VEIN_FEATURE(VeinSession)
 }
 
 - (void)save {
-    if (snapshotOwner != self || !_started || _finished || _restoring || _interrupted) return;
+    if (snapshotOwner != self || !_started || _finished || _restoring || pendingRecovery) return;
     NSMutableArray *tabs = [NSMutableArray array];
     NSUInteger selected = 0;
     for (WKWebView *view in self.tabs.webViews) {
@@ -335,7 +337,7 @@ VEIN_FEATURE(VeinSession)
         [next save];
         return;
     }
-    if (!_started || _interrupted) return;
+    if (!_started || pendingRecovery) return;
     // The tab feature may have torn down the strip by this point.
     NSMutableDictionary *record = nil;
     if ([VeinSession restoreOnStartup:NULL]) {
@@ -372,7 +374,7 @@ VEIN_FEATURE(VeinSession)
     __weak WKWebView *initial = background ? nil : _browser.webView;
     if (decision == 1) return [self restore:snapshot reusing:initial];
     if (decision == 2) {
-        _interrupted = snapshot;
+        pendingRecovery = snapshot;
         dispatch_async(dispatch_get_main_queue(), ^{
             [self offerRecoveryReusing:initial];
         });
@@ -389,7 +391,7 @@ VEIN_FEATURE(VeinSession)
 
 - (void)offerRecoveryReusing:(WKWebView *)initial {
     if (_finished) return;
-    if (!_interrupted) {
+    if (!pendingRecovery) {
         if ([self canReuse:initial]) [_browser loadStartPage:initial];
         return;
     }
@@ -401,8 +403,8 @@ VEIN_FEATURE(VeinSession)
     __weak WKWebView *placeholder = initial;
     [alert beginSheetModalForWindow:_browser.window completionHandler:^(NSModalResponse response) {
         if (self->_finished) return;
-        NSDictionary *snapshot = self->_interrupted;
-        self->_interrupted = nil;
+        NSDictionary *snapshot = pendingRecovery;
+        pendingRecovery = nil;
         WKWebView *view = [self canReuse:placeholder] ? placeholder : nil;
         if (snapshot && response == NSAlertSecondButtonReturn) {
             if ([self restore:snapshot reusing:view]) return;
@@ -419,9 +421,9 @@ VEIN_FEATURE(VeinSession)
     NSMutableDictionary *dirty = [snapshot mutableCopy];
     dirty[@"clean"] = @NO;
     if (![VeinProfile setObject:dirty forKey:SnapshotKey error:NULL]) {
-        _interrupted = snapshot;
+        pendingRecovery = snapshot;
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (self->_finished || !self->_interrupted) return;
+            if (self->_finished || !pendingRecovery) return;
             NSAlert *alert = [NSAlert new];
             alert.messageText = @"Vein couldn’t restore your tabs";
             alert.informativeText = @"The previous session is still saved. Check available space and permissions, then restart Vein.";
