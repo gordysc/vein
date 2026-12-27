@@ -2,7 +2,24 @@
 
 # vein
 
-A web browser written in [Blood](https://blood-lang.org/).
+A web browser for Apple silicon Macs running macOS 15 or later. Vein uses
+[Blood](https://blood-lang.org/) for application logic and the Mac's
+built-in WebKit to display pages.
+
+## Quick start
+
+**V1 is in development.** There is no public V1 download yet. The
+[V1 quick start](docs/quick-start.md) previews installation, opening a page
+and choosing Vein as your default browser.
+
+- [Browsing and shortcuts](docs/quick-start.md#browsing-and-shortcuts)
+- [What Vein stores](docs/quick-start.md#what-vein-stores) and
+  [how to clear data](docs/quick-start.md#clear-browsing-data)
+- [Upgrades](docs/quick-start.md#upgrade-vein) and
+  [troubleshooting](docs/quick-start.md#troubleshooting)
+
+For development, [build and run from source](#build-and-run) and read the
+[contribution guide](CONTRIBUTING.md).
 
 ## Build and run
 
