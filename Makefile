@@ -52,7 +52,7 @@ app/help package/help: %/help:
 build: app/build
 app/build:
 	mkdir -p $(CONTENTS)/MacOS $(RESOURCES)
-	MACOSX_DEPLOYMENT_TARGET=15.0 blood build --target macos-arm64 -o $(EXE)
+	$(BUILD_TIMER) MACOSX_DEPLOYMENT_TARGET=15.0 blood build --target macos-arm64 -o $(EXE)
 	cp native/Info.plist $(CONTENTS)/
 	cp native/Media.js $(RESOURCES)/
 	cp assets/icons/vein.icns assets/start.html assets/icons/png/256x256.png $(RESOURCES)/
@@ -80,24 +80,24 @@ test/help:
 ## test/all: build and run Blood and all integration scripts (make test)
 ## test/blood: run the Blood tests without cached results
 ## test/<suite>: run one integration suite, e.g. make test/profile
-## test/journeys: run the fixture checks and both browsing journeys
+## test/journeys: run the fixture checks and all browsing journeys
 .PHONY: test test/all test/blood test/journeys $(SUITE_TARGETS)
 test: test/all
 
 # Desktop tests take focus. Dispatch from the host and build only in the guest.
 ifeq ($(shell /usr/sbin/sysctl -n kern.hv_vmm_present 2>/dev/null),1)
+# Time the compiler only for guest tests. Bash's time preserves the exit status.
+test/all test/blood test/journeys $(SUITE_TARGETS): SHELL := /bin/bash
+test/all test/journeys $(SUITE_TARGETS): BUILD_TIMER := TIMEFORMAT='Elapsed compile %3Rs'; time
 test/all: app/build test/blood
-	@set -e; for script in tests/*.sh; do \
-		echo "Running $$script"; \
-		/bin/bash "$$script" $(EXE); \
-	done
+	@/bin/bash tests/support/run-suites.sh $(EXE) tests/*.sh
 
 test/blood:
-	BLOOD_NO_VERDICT_CACHE=1 blood test
+	@echo 'BLOOD_NO_VERDICT_CACHE=1 blood test'
+	@TIMEFORMAT='Elapsed Blood %3Rs'; time BLOOD_NO_VERDICT_CACHE=1 blood test
 
 $(SUITE_TARGETS): test/%: app/build
-	@echo "Running tests/$*.sh"
-	/bin/bash tests/$*.sh $(EXE)
+	@/bin/bash tests/support/run-suites.sh $(EXE) tests/$*.sh
 
 test/journeys: app/build
 	python3 -B tests/journeys/test_sites.py -v
