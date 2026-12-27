@@ -26,7 +26,10 @@ Tags use `vMAJOR.MINOR.PATCH` with no leading zeros, major 1–9999 and minor
 and patch 0–99. The script checks that the tag resolves to HEAD and rejects
 staged, unstaged and untracked changes. It builds a fresh export of that
 commit, excluding ignored files. The two bundle versions are the tag without
-`v`, and `VeinSourceRevision` records the full commit ID. The app includes
+`v`. The bundle records the full commit ID in `VeinSourceRevision` and
+its Git tree ID in `VeinSourceTree`. Compare a V2 package with the
+[tested tree and release record](release-candidate.md#verify-a-v2-upgrade).
+The app includes
 the Vein icon, `Contents/Resources/LICENSE` and the toolchain notices in
 `Contents/Resources/Blood/`.
 
