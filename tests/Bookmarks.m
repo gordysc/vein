@@ -153,6 +153,10 @@ static void CheckEditing(VeinBrowser *browser, VeinBookmarks *feature, NSString 
     Click(browser, @"Edit…");
     Check(browser.window.attachedSheet.preventsApplicationTerminationWhenModal);
     NSTextField *url = Find(Sheet(browser), NSTextField.class, @"URL");
+    NSTextField *title = Find(Sheet(browser), NSTextField.class, @"Title");
+    Check(title.currentEditor && !url.currentEditor);
+    [(NSTextView *)title.currentEditor insertTab:nil];
+    Check(!title.currentEditor && url.currentEditor);
     url.stringValue = page;
     Click(browser, @"Save");
     Check([Bookmarks() isEqual:rows] && url.window);

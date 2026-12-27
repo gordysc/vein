@@ -414,6 +414,7 @@ VEIN_FEATURE(VeinBookmarks)
     if (!_sheet) {
         _sheet = [[NSPanel alloc] initWithContentRect:NSZeroRect styleMask:NSWindowStyleMaskTitled
                                               backing:NSBackingStoreBuffered defer:NO];
+        _sheet.autorecalculatesKeyViewLoop = YES;
     }
     _sheet.preventsApplicationTerminationWhenModal = _table == nil;
     _sheet.title = heading;
