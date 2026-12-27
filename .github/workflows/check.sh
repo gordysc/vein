@@ -20,9 +20,21 @@ make test 2>&1 | LC_ALL=C awk '
     }
     /^Running tests\/[a-zA-Z0-9_.-]+\.sh$/ {
         blood = 0
+        bookmarks = ($0 == "Running tests/bookmarks.sh")
+        menus = ($0 == "Running tests/menus.sh")
         profile = ($0 == "Running tests/profile.sh")
         window = ($0 == "Running tests/window.sh")
         media = ($0 == "Running tests/media.sh")
+        print
+        fflush()
+    }
+    # Only fixed phase names and short source line numbers, never AppKit output.
+    bookmarks && (/^Bookmark stage (history|save|reopen|deleted)$/ ||
+                  /^Bookmark (check failed|timeout) at line [1-9][0-9]?[0-9]?$/) {
+        print
+        fflush()
+    }
+    menus && /^Menu (check failed|timeout) at line [1-9][0-9]?[0-9]?( from line [1-9][0-9]?[0-9]?)?$/ {
         print
         fflush()
     }

@@ -15,6 +15,8 @@ events within Vein. It does not send keystrokes to other apps.
 | Select the last tab | Command-9 |
 | Back or Forward | Command-[ or Command-] |
 | Show All History | Command-Y |
+| Bookmark this page or edit its bookmark | Command-D |
+| Show Bookmarks | Command-Option-B |
 | Reload or stop a load | Command-R or Command-period |
 | Find on the page | Command-F |
 | Next or previous match | Command-G or Command-Shift-G |

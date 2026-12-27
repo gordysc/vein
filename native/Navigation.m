@@ -44,6 +44,15 @@ static NSURL *ParseAddress(NSString *input, AddressKind kind) {
     return CanOpen(url) ? url : nil;
 }
 
+static NSURL *DisplayURL(NSURL *url) {
+    if (![VeinTrust isWebURL:url]) return nil;
+    if (!url.user && !url.password) return url;
+    NSURLComponents *parts = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:YES];
+    parts.user = nil;
+    parts.password = nil;
+    return parts.URL;
+}
+
 static void SetAction(NSButton *button, NSString *symbol, NSString *label, SEL action) {
     button.image = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:label];
     button.accessibilityLabel = label;
@@ -74,6 +83,7 @@ static void *NavigationContext = &NavigationContext;
 @property(nonatomic, weak) VeinBrowser *browser;
 @property(nonatomic) NSMapTable<WKWebView *, VeinAddress *> *addresses;
 @property(nonatomic, weak) WKWebView *observedView;
+@property(nonatomic, readwrite, nullable) NSURL *visibleDocumentURL;
 @property(nonatomic) NSButton *back;
 @property(nonatomic) NSButton *forward;
 @property(nonatomic) NSButton *refresh;
@@ -141,7 +151,11 @@ VEIN_FEATURE(VeinNavigation)
             [self.searchProvider showInvalidAddressMessage];
         }
     }
-    if (!url || ![self openURL:url]) return NO;
+    return url && [self submitURL:url];
+}
+
+- (BOOL)submitURL:(NSURL *)url {
+    if (![self openURL:url]) return NO;
     [NSNotificationCenter.defaultCenter postNotificationName:VeinUserInteraction object:self.browser.webView];
     return YES;
 }
@@ -244,19 +258,13 @@ VEIN_FEATURE(VeinNavigation)
         address.showingRequest = NO;
     }
     if (!view.loading) address.loadingDocument = nil;
+    self.visibleDocumentURL = DisplayURL(address.committed);
     // A failed submission stays selected across subsequent idle updates
     // until editing ends or another navigation starts.
     BOOL pending = address.request && address.showingRequest;
-    NSURL *url = (pending || address.failed) ? address.submitted : address.committed;
+    NSURL *url = (pending || address.failed) ? DisplayURL(address.submitted) : self.visibleDocumentURL;
     if (!address.request && !address.failed) address.submitted = nil;
     if (!controls.update_address) return;
-    if (![VeinTrust isWebURL:url]) url = nil;
-    if (url.user || url.password) {
-        NSURLComponents *parts = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:YES];
-        parts.user = nil;
-        parts.password = nil;
-        url = parts.URL;
-    }
     NSTextField *field = self.browser.addressField;
     NSString *text = url.absoluteString ?: @"";
     if (![field.stringValue isEqual:text]) {
@@ -381,6 +389,7 @@ VEIN_FEATURE(VeinNavigation)
 - (void)willHideWebView:(WKWebView *)view {
     [self.addresses objectForKey:view].failed = NO;
     [self observeView:nil];
+    self.visibleDocumentURL = nil;
     self.back.enabled = self.forward.enabled = self.refresh.enabled = NO;
     [self.spinner stopAnimation:nil];
     self.spinner.hidden = YES;

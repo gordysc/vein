@@ -92,6 +92,15 @@ static void CheckFieldMenu(NSTextView *editor) {
     CHECK([actions isEqual:[NSSet setWithArray:(@[@"cut:", @"copy:", @"paste:"])]]);
 }
 
+static void EscapeSheet(NSWindow *window) {
+    NSWindow *sheet = window.attachedSheet;
+    NSEvent *escape = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
+        timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:sheet.windowNumber context:nil
+        characters:@"\e" charactersIgnoringModifiers:@"\e" isARepeat:NO keyCode:53];
+    CHECK([sheet performKeyEquivalent:escape]);
+    WAIT(!window.attachedSheet);
+}
+
 static void CheckAddress(VeinBrowser *browser, NSPasteboard *board, NSURL *url) {
     NSWindow *window = browser.window;
     [browser focusAddress];
@@ -233,15 +242,29 @@ void VeinTest(VeinBrowser *browser) {
     [window endSheet:window.attachedSheet returnCode:NSAlertSecondButtonReturn];
     WAIT(!window.attachedSheet);
 
-    NSMenu *history = [NSApp.mainMenu itemWithTitle:@"History"].submenu;
-    [history performActionForItemAtIndex:[history indexOfItemWithTitle:@"Show All History"]];
+    for (NSString *name in @[@"History", @"Bookmarks"]) {
+        NSMenu *menu = [NSApp.mainMenu itemWithTitle:name].submenu;
+        NSString *action = [name isEqual:@"History"] ? @"Show All History" : @"Show Bookmarks";
+        [menu performActionForItemAtIndex:[menu indexOfItemWithTitle:action]];
+        WAIT([window.attachedSheet.firstResponder isKindOfClass:NSTextView.class]);
+        NSTextView *filter = (NSTextView *)window.attachedSheet.firstResponder;
+        [filter insertText:@"text" replacementRange:filter.selectedRange];
+        [filter selectAll:nil];
+        CheckFieldMenu(filter);
+        EscapeSheet(window);
+    }
+
+    NSMenu *bookmarks = [NSApp.mainMenu itemWithTitle:@"Bookmarks"].submenu;
+    [bookmarks performActionForItemAtIndex:[bookmarks indexOfItemWithTitle:@"Bookmark This Page…"]];
     WAIT([window.attachedSheet.firstResponder isKindOfClass:NSTextView.class]);
-    NSTextView *filter = (NSTextView *)window.attachedSheet.firstResponder;
-    [filter insertText:@"text" replacementRange:filter.selectedRange];
-    [filter selectAll:nil];
-    CheckFieldMenu(filter);
-    [window endSheet:window.attachedSheet returnCode:NSModalResponseCancel];
-    WAIT(!window.attachedSheet);
+    for (NSString *label in @[@"Title", @"URL"]) {
+        NSTextView *field = (NSTextView *)window.attachedSheet.firstResponder;
+        CHECK([[(NSTextField *)field.delegate accessibilityLabel] isEqual:label]);
+        [field selectAll:nil];
+        CheckFieldMenu(field);
+        if ([label isEqual:@"Title"]) [field insertTab:nil];
+    }
+    EscapeSheet(window);
 
     NSMenu *edit = [NSApp.mainMenu itemWithTitle:@"Edit"].submenu;
     [edit performActionForItemAtIndex:[edit indexOfItemWithTitle:@"Find…"]];
