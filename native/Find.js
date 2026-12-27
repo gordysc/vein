@@ -39,7 +39,9 @@ for (let node; (node = walker.nextNode()); ) {
     let parent = node.parentElement;
     if (getComputedStyle(parent).visibility !== 'visible') continue;
     probe.selectNodeContents(node);
-    if (!probe.getClientRects().length) continue;
+    // A space between inline elements can have no box at a line wrap.
+    if (!probe.getClientRects().length &&
+        (!/^\s+$/.test(node.data) || !parent.getClientRects().length)) continue;
     while (parent.parentElement && ['inline', 'contents'].includes(getComputedStyle(parent).display))
         parent = parent.parentElement;
     if (parent !== block) finishRun();
@@ -65,10 +67,21 @@ if (match) {
     };
     addEventListener('pagehide', globalThis[cleanup]);
 
-    const element = match.startContainer.parentElement;
-    element.scrollIntoView({block: 'nearest', inline: 'nearest', behavior: 'instant'});
-    const rect = match.getBoundingClientRect();
-    if (rect.top < 0 || rect.bottom > innerHeight)
-        scrollBy({top: rect.top - innerHeight / 2, behavior: 'instant'});
+    // Centre the range itself, from the innermost pane outwards. A long
+    // paragraph or pre can span a pane while its match is entirely hidden.
+    function reveal(scroller, x, y) {
+        const rect = match.getClientRects()[0];
+        if (!rect) return;
+        scroller.scrollBy({left: rect.left + rect.width / 2 - x,
+                           top: rect.top + rect.height / 2 - y, behavior: 'instant'});
+    }
+    for (let el = match.startContainer.parentElement; el && el !== document.scrollingElement;
+         el = el.parentElement) {
+        if (el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight) continue;
+        const box = el.getBoundingClientRect();
+        reveal(el, box.left + el.clientLeft + el.clientWidth / 2,
+                   box.top + el.clientTop + el.clientHeight / 2);
+    }
+    reveal(window, innerWidth / 2, innerHeight / 2);
 }
 return count;

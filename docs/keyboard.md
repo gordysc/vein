@@ -14,7 +14,17 @@ events within Vein. It does not send keystrokes to other apps.
 | Select the last tab | Command-9 |
 | Back or Forward | Command-[ or Command-] |
 | Reload or stop a load | Command-R or Command-period |
+| Find on the page | Command-F |
+| Next or previous match | Command-G or Command-Shift-G |
+| Close Find and focus the page | Escape |
+| Zoom in or out in this tab | Command-plus or Command-minus |
+| Reset this tab to 100% | Command-0 |
 | Close the window | Command-Shift-W |
+
+Find searches visible text in the main HTML document. It skips embedded
+frames, shadow trees, form values and PDFs. The page can inspect the
+highlighted range through its CSS highlight registry. Zoom uses 10-point
+steps from 50% to 200%.
 
 ## Keyboard only
 
@@ -30,7 +40,10 @@ events within Vein. It does not send keystrokes to other apps.
    the number keys. Use Control-F2 (or Fn-Control-F2) to reach the menu bar.
    In Window → Tabs, check the selected item and choose a tab outside the
    visible strip. Close it and check which page receives focus.
-5. Open a transient panel and press Escape. Check that the panel dismisses
+5. Use Find to search for repeated text. Check that the count wraps in both
+   directions and Escape clears the highlight and focuses the page. Change
+   the zoom, switch tabs and verify that only the first tab changed.
+6. Open a transient panel and press Escape. Check that the panel dismisses
    and focus returns to its opener. If the opener has gone away, check that
    the active page receives focus.
 

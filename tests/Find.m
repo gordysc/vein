@@ -49,7 +49,7 @@ static void Key(NSWindow *window, NSString *character, unsigned short code, NSEv
         timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber context:nil
         characters:character charactersIgnoringModifiers:character isARepeat:NO keyCode:code];
     if (flags & NSEventModifierFlagCommand) Check([NSApp.mainMenu performKeyEquivalent:event]);
-    else [window sendEvent:event];
+    else [NSApp sendEvent:event];
 }
 
 static void Type(VeinBrowser *browser, NSString *text) {
@@ -82,7 +82,11 @@ void VeinTest(VeinBrowser *browser) {
     // search run in the page world. No external site or shared pasteboard.
     Page(first, @"document.querySelectorAll('style').forEach(s => s.remove());"
                 "document.body.innerHTML = '<p>Needle   nee<b>dle</b></p><p hidden>needle</p>"
-                "<p style=\"margin-top:200vh\">NEEDLE</p><p>a.b axb</p>';"
+                "<p style=\"margin-top:200vh\">NEEDLE</p><p>a.b axb</p>"
+                "<div style=\"width:3em\"><a>alpha</a> <a>beta</a></div>"
+                "<div id=\"pane\" style=\"width:180px;height:100px;overflow:auto\">"
+                "<pre style=\"width:2000px;height:1600px\"></pre></div>';"
+                "document.querySelector('pre').textContent = '\\n'.repeat(60) + ' '.repeat(160) + 'deep';"
                 "window.RegExp = () => { throw Error('page world'); }; true");
     Key(window, @"f", 3, cmd);
     Type(browser, @"needle");
@@ -96,13 +100,27 @@ void VeinTest(VeinBrowser *browser) {
     CheckMatch(browser, @"2 of 3", @"needle");
     Type(browser, @"needle needle");
     CheckMatch(browser, @"1 of 1", @"Needle   needle");
+    Type(browser, @"alpha beta");
+    CheckMatch(browser, @"1 of 1", @"alpha beta");
+    Type(browser, @"deep");
+    CheckMatch(browser, @"1 of 1", @"deep");
+    Check([Page(first, @"const p = document.getElementById('pane').getBoundingClientRect();"
+                       "const r = new Range(); r.selectNodeContents(document.querySelector('pre'));"
+                       "const line = r.startContainer.firstChild; r.setStart(line, line.data.indexOf('deep'));"
+                       "const b = r.getBoundingClientRect();"
+                       "b.left >= p.left && b.right <= p.right && b.top >= p.top && b.bottom <= p.bottom"
+                       " && p.top >= 0 && p.bottom <= innerHeight") boolValue]);
     Type(browser, @"' + [absent]");
     CheckMatch(browser, @"No matches", @"");
     Type(browser, @"a.b");
     CheckMatch(browser, @"1 of 1", @"a.b");
+    Type(browser, @"need");
+    Type(browser, @"needle");
+    Key(window, @"g", 5, cmd);
+    CheckMatch(browser, @"2 of 3", @"needle");
     Key(window, @"\e", 53, 0);
-    Check(!Field(browser.topRows, @"Find on Page"));
-    Check(window.firstResponder == first || [(NSView *)window.firstResponder isDescendantOf:first]);
+    Check(WaitFor(^BOOL { return !Field(browser.topRows, @"Find on Page"); }));
+    Check(window.firstResponder == first);
     Check(!Highlight(first).length);
 
     CheckZoom(browser, 100);
@@ -121,7 +139,7 @@ void VeinTest(VeinBrowser *browser) {
     Type(browser, @"NEEDLE"); // Switch with an outstanding WebKit callback.
     WKWebView *second = [tabs openRequest:nil background:NO];
     Check(browser.webView == second);
-    Check(!Field(browser.topRows, @"Find on Page"));
+    Check(WaitFor(^BOOL { return !Field(browser.topRows, @"Find on Page"); }));
     CheckZoom(browser, 100);
     for (int i = 0; i < 5; i++) Key(window, @"-", 27, cmd);
     CheckZoom(browser, 50);
@@ -140,8 +158,28 @@ void VeinTest(VeinBrowser *browser) {
     Check(!Field(browser.topRows, @"Find results").stringValue.length);
     Type(browser, @"needle");
     CheckMatch(browser, @"1 of 3", @"Needle");
-    [browser loadStartPage:first];
-    Check(WaitFor(^BOOL { return !first.loading && !Field(browser.topRows, @"Find on Page"); }));
+    NSString *origin = NSProcessInfo.processInfo.environment[@"VEIN_TABS_URL"];
+    Check([origin hasPrefix:@"http://127.0.0.1:"]);
+    [first loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:[origin stringByAppendingString:@"/first"]]]];
+    Check(WaitFor(^BOOL { return !first.loading && [first.title isEqual:@"First"]; }));
+    Check(WaitFor(^BOOL { return !Field(browser.topRows, @"Find on Page"); }));
+    Check(window.firstResponder == first);
+    Check(!Highlight(first).length);
+    Page(first, @"const policy = document.createElement('meta');"
+                "policy.httpEquiv = 'Content-Security-Policy'; policy.content = \"default-src 'none'\";"
+                "document.head.append(policy); true");
+    Key(window, @"f", 3, cmd);
+    Type(browser, @"Next");
+    CheckMatch(browser, @"1 of 1", @"Next");
+    Page(first, @"history.pushState({}, '', '/other'); true");
+    Check(WaitFor(^BOOL { return !Field(browser.topRows, @"Find on Page"); }));
+    Check(!Highlight(first).length);
+    Key(window, @"f", 3, cmd);
+    Type(browser, @"Next");
+    CheckMatch(browser, @"1 of 1", @"Next");
+    [window makeFirstResponder:first];
+    Key(window, @"\e", 53, 0);
+    Check(WaitFor(^BOOL { return !Field(browser.topRows, @"Find on Page"); }));
     Check(!Highlight(first).length);
     VeinTestPass(browser);
 }

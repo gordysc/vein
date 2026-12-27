@@ -17,6 +17,7 @@ int32_t vein_page_zoom(int32_t percent, int32_t direction);
     NSString *_script;
     __weak WKWebView *_searchedView;
     NSUInteger _generation;
+    BOOL _searching;
     int64_t _total;
     int64_t _moves;
 }
@@ -98,18 +99,32 @@ VEIN_FEATURE(VeinFind)
 - (void)showFind:(id)sender {
     if (!_searchedView) {
         _searchedView = _browser.webView;
+        [_searchedView addObserver:self forKeyPath:@"URL" options:NSKeyValueObservingOptionOld context:NULL];
         [_browser.topRows addArrangedSubview:_bar];
         [_bar.widthAnchor constraintEqualToAnchor:_browser.topRows.widthAnchor].active = YES;
     }
     [_query selectText:nil];
 }
 
+// History API changes can replace the page's text without a WebKit load.
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
+                       change:(NSDictionary *)change context:(void *)context {
+    if (object == _searchedView && [keyPath isEqual:@"URL"]) {
+        if (![change[NSKeyValueChangeOldKey] isEqual:_searchedView.URL]) [self hideFindForView:_searchedView];
+    } else {
+        [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+    }
+}
+
 - (void)hideFindForView:(WKWebView *)view {
     if (!view || view != _searchedView) return;
     ++_generation;
+    _searching = NO;
+    [view removeObserver:self forKeyPath:@"URL"];
     [view evaluateJavaScript:@"globalThis[Symbol.for('vein.find.cleanup')]?.()"
                      inFrame:nil inContentWorld:_world completionHandler:nil];
     _searchedView = nil;
+    if (_query.currentEditor) [_browser.window makeFirstResponder:view];
     [_bar removeFromSuperview];
     _query.stringValue = @"";
     _status.stringValue = @"";
@@ -133,8 +148,10 @@ VEIN_FEATURE(VeinFind)
 
 - (void)search {
     WKWebView *view = _searchedView;
-    if (!view) return;
-    NSUInteger generation = ++_generation;
+    // One scan per session at a time. Its callback picks up the latest
+    // query and move count, so key repeats cannot queue a scan per event.
+    if (!view || _searching) return;
+    NSUInteger generation = _generation;
     NSString *query = _query.stringValue;
     int64_t position = vein_find_position(_total ?: 1, _moves);
     _status.stringValue = @"";
@@ -144,9 +161,15 @@ VEIN_FEATURE(VeinFind)
     }
     // WebKit's findString: only reports a boolean. Count and highlight
     // together in an isolated world, passing the literal as data.
+    _searching = YES;
     [view callAsyncJavaScript:_script arguments:@{@"query": query, @"position": @(position)}
         inFrame:nil inContentWorld:_world completionHandler:^(id result, NSError *error) {
         if (generation != self->_generation || view != self->_searchedView) return;
+        self->_searching = NO;
+        if (![query isEqual:self->_query.stringValue]) {
+            [self search];
+            return;
+        }
         if (error) {
             self->_status.stringValue = @"Find unavailable";
             return;
