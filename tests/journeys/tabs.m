@@ -51,7 +51,7 @@ static void cycle(VeinBrowser *browser, VeinTabs *tabs, NSHashTable *closed, int
 
 void VeinTest(VeinBrowser *browser) {
     begin(@"launch with one start page");
-    waitFor(^BOOL{ return !browser.webView.loading && [browser isStartPage:browser.webView.URL]; });
+    startPage(browser);
     launchTime();
     VeinTabs *tabs = [browser featureOfClass:NSClassFromString(@"VeinTabs")];
     require(tabs.webViews.count == 1, "expected one tab");

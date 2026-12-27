@@ -1,7 +1,13 @@
 # Local browsing journeys
 
-Use a logged-in Apple silicon Mac with the [build prerequisites](../README.md)
-and Xcode's Python 3. Run commands from the checkout root. Only loopback
+**Run the app automation and desktop checklist only on a dedicated, isolated
+local desktop.** The suite opens and closes real Vein windows, can take focus
+and sends clicks and keystrokes to those windows. A temporary profile isolates
+browsing data but leaves the desktop shared. Defer these checks until an
+isolated desktop is available and approved. Do not use a remote runner.
+
+Use an Apple silicon Mac with the [build prerequisites](../README.md) and
+Xcode's Python 3. Run commands from the checkout root. Only loopback
 requests are needed. The fixture uses two temporary ports on 127.0.0.1.
 The ports give separate origins for web storage. Cookies are shared across
 ports, so the demo session cookie is scoped to `/desk/`.
@@ -29,9 +35,10 @@ python3 -B tests/journeys/run.py build/Vein.app/Contents/MacOS/Vein
 
 - `journey` checks the redirect, opens the sign-in popup with an AppKit
   click and types the synthetic name using key events in that window.
-  It checks separate local storage, popup closure, the authenticated form
-  redirect, fetched inventory values, rendered column positions, silent WAV
-  playback and the scroll caused by a fragment link without a reload.
+  It checks separate local storage, popup closure and the authenticated form
+  redirect. It verifies the fetched inventory values and rendered column
+  positions, plays a silent WAV and follows a fragment link that scrolls
+  without a reload.
   It compares the downloaded CSV bytes, then confirms that sign-out removes
   the session cookie and revokes access. It substitutes a disposable path
   for the native save destination picker. Uploads have separate coverage in
@@ -45,7 +52,10 @@ python3 -B tests/journeys/run.py build/Vein.app/Contents/MacOS/Vein
   excludes WebKit helper processes. Compare the later samples to distinguish
   startup costs from ongoing growth.
 
-## Reference run
+## Historical measurements
+
+These measurements describe an earlier integration. They do not verify the
+current drivers or the latest recovery and media changes.
 
 On 2026-12-27, three runs from a clean export of `2b23095` passed both
 drivers on a Mac15,9 with an Apple M3 Max, 128 GiB RAM, macOS 27.3
@@ -75,8 +85,9 @@ before shipping. Share only the fixed test labels and measurements.
 
 ## Desktop checklist
 
-Use a disposable macOS account with an empty Vein profile and an empty
-download directory. Do not enter credentials. Start
+On the dedicated, isolated local desktop, use a disposable macOS account
+with an empty Vein profile and an empty download directory. Do not enter
+credentials. Start
 `python3 -B tests/journeys/sites.py` and keep it running.
 
 1. Open the printed URL in Vein. Click **Sign in with demo identity**.

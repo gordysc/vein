@@ -1,4 +1,4 @@
-"""Run each test in its own Vein process and disposable profile."""
+"""Opens and closes Vein windows. Run only on a dedicated, isolated local desktop."""
 
 import argparse
 import os
@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 from sites import sites
 
-parser = argparse.ArgumentParser()
+parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("executable")
 parser.add_argument("test", choices=("journey", "tabs", "all"), nargs="?", default="all")
 args = parser.parse_args()

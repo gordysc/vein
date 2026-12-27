@@ -71,8 +71,7 @@ static void download(WKWebView *view) {
 
 void VeinTest(VeinBrowser *browser) {
     begin(@"load the start page");
-    WKWebView *desk = browser.webView;
-    waitFor(^BOOL{ return !desk.loading && [browser isStartPage:desk.URL]; });
+    WKWebView *desk = startPage(browser);
 
     begin(@"redirect to sign-in");
     [desk loadRequest:[NSURLRequest requestWithURL:site(@"DESK_PORT", @"/")]];
@@ -83,7 +82,7 @@ void VeinTest(VeinBrowser *browser) {
     VeinTabs *tabs = [browser featureOfClass:NSClassFromString(@"VeinTabs")];
     require(tabs.webViews.count == 1, "expected one tab");
     click(desk, @"#login");
-    waitFor(^BOOL{ return tabs.webViews.count == 2 && browser.webView != desk; });
+    waitFor(^BOOL{ return tabs.webViews.count == 2 && browser.webView && browser.webView != desk; });
     WKWebView *popup = browser.webView;
     loaded(popup, site(@"IDENTITY_PORT", @"/"), @"Identity");
     require([evaluate(popup, @"localStorage.site") isEqual:@"identity"], "storage leaked across ports");
@@ -120,6 +119,7 @@ void VeinTest(VeinBrowser *browser) {
 
     begin(@"download report and compare bytes");
     download(desk);
+    require(browser.webView == desk && desk.window && !desk.hidden, "download obscured the desk");
 
     begin(@"sign out and check access is revoked");
     click(desk, @"form button");
