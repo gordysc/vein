@@ -46,13 +46,16 @@ static NSButton *Button(NSView *root, NSString *label) {
 }
 
 static void CommandClick(WKWebView *view) {
-    NSPoint point = [view convertPoint:NSMakePoint(40, view.flipped ? 30 : NSHeight(view.bounds) - 30)
-                               toView:nil];
+    NSPoint local = NSMakePoint(40, view.flipped ? 30 : NSHeight(view.bounds) - 30);
+    NSView *hit = [view hitTest:[view convertPoint:local toView:view.superview]];
+    CHECK(hit);
+    NSPoint point = [view convertPoint:local toView:nil];
     for (NSNumber *type in @[@(NSEventTypeLeftMouseDown), @(NSEventTypeLeftMouseUp)]) {
         NSEvent *event = [NSEvent mouseEventWithType:type.integerValue location:point
             modifierFlags:NSEventModifierFlagCommand timestamp:NSProcessInfo.processInfo.systemUptime
             windowNumber:view.window.windowNumber context:nil eventNumber:1 clickCount:1 pressure:1];
-        [view.window sendEvent:event];
+        if (event.type == NSEventTypeLeftMouseDown) [hit mouseDown:event];
+        else [hit mouseUp:event];
     }
 }
 
@@ -61,6 +64,7 @@ void VeinTest(VeinBrowser *browser) {
     VeinNavigation *navigation = [browser featureOfClass:NSClassFromString(@"VeinNavigation")];
     WKWebView *first = browser.webView;
     CHECK(tabs.webViews.count == 1 && tabs.webViews.firstObject == first);
+    [browser.window makeFirstResponder:first];
     [first loadRequest:Request(@"/first")];
     WAIT(!first.loading && [first.title isEqual:@"First"]);
     WAIT([browser.addressField.stringValue isEqual:first.URL.absoluteString]);
@@ -71,6 +75,8 @@ void VeinTest(VeinBrowser *browser) {
     WAIT(!second.loading && [second.title isEqual:@"Second"]);
     CHECK(browser.webView == first && [first.URL.path isEqual:@"/first"]);
     CHECK([browser.addressField.stringValue isEqual:first.URL.absoluteString]);
+    CHECK(Button(browser.topRows, @"First").accessibilitySelected);
+    CHECK(!Button(browser.topRows, @"Second").accessibilitySelected);
     Evaluate(first, @"window.scrollTo(0, 850)");
     WAIT([Evaluate(first, @"scrollY") intValue] == 850);
     [Button(browser.topRows, @"Second") performClick:nil];
@@ -93,22 +99,35 @@ void VeinTest(VeinBrowser *browser) {
     CHECK(start != second && tabs.webViews.count == 3);
     CHECK(browser.addressField.currentEditor != nil);
     WAIT(!start.loading && [browser isStartPage:start.URL]);
-    [tabs moveWebView:start toIndex:1];
+    NSStackView *accessories = [tabs accessoriesForWebView:start];
+    NSButton *startButton = Button(browser.topRows, start.title);
+    CHECK(accessories && startButton);
+    [startButton.menu performActionForItemAtIndex:0];
     CHECK(([tabs.webViews isEqual:@[first, start, second]]));
     CHECK(browser.webView == start);
+    CHECK([tabs accessoriesForWebView:start] == accessories);
     [tabs closeWebView:start];
     WAIT(browser.webView == second);
+    CHECK(![tabs accessoriesForWebView:start]);
     [Button(browser.topRows, @"Close Tab, Second") performClick:nil];
     WAIT(browser.webView == first && tabs.webViews.count == 1);
     [tabs closeWebView:second];
     [tabs selectWebView:second];
     CHECK(browser.webView == first);
 
+    WKWebViewConfiguration *config = first.configuration;
+    WKWebView *popup = [tabs openWithConfiguration:config background:YES];
+    CHECK(browser.webView == first && !popup.URL && !popup.loading);
+    CHECK(popup.configuration.websiteDataStore == config.websiteDataStore);
+    [tabs closeWebViewWithoutConfirmation:popup];
+    CHECK(tabs.webViews.count == 1 && browser.webView == first);
+
     // Both pages have committed their titles but are waiting for the final bytes.
     WKWebView *left = [tabs openRequest:Request(@"/left") background:NO];
     WKWebView *right = [tabs openRequest:Request(@"/right") background:YES];
     WAIT([left.title isEqual:@"Left"] && [right.title isEqual:@"Right"]);
     CHECK(left.loading && right.loading && browser.webView == left && navigation.canStop);
+    CHECK(Button(browser.topRows, @"Loading Left") && Button(browser.topRows, @"Loading Right"));
     [tabs selectWebView:right];
     CHECK(navigation.canStop && [browser.addressField.stringValue isEqual:right.URL.absoluteString]);
     [tabs selectWebView:left];

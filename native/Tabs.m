@@ -27,7 +27,7 @@ static const CGFloat tabHeight = 30;
     NSInteger index = [self.tabs.webViews indexOfObjectIdenticalTo:self.view];
     if (index == NSNotFound) return;
     [self sendAction:self.action to:self.target];
-    while (self.window == window) {
+    while (window && self.window == window) {
         NSEvent *next = [window nextEventMatchingMask:NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp];
         if (!next || next.type == NSEventTypeLeftMouseUp) break;
         NSInteger delta = lround((next.locationInWindow.x - start.x) / tabWidth);
@@ -199,16 +199,19 @@ VEIN_FEATURE(VeinTabs)
     [NSNotificationCenter.defaultCenter postNotificationName:VeinTabsDidChangeNotification object:self];
 }
 
-- (void)appendView:(WKWebView *)view {
+- (BOOL)appendView:(WKWebView *)view background:(BOOL)background {
+    BOOL foreground = vein_tab_foreground(_tabs.count, background);
     VeinTab *tab = [[VeinTab alloc] initWithView:view tabs:self];
     [_tabs addObject:tab];
     [_strip addSubview:tab];
+    if (foreground && _browser.webView != view) [_browser showWebView:view];
+    return foreground;
 }
 
 - (void)didShowWebView:(WKWebView *)view {
     // The browser creates the initial view before asking for a startup page.
     if (![self tabForView:view]) {
-        [self appendView:view];
+        [self appendView:view background:NO];
         [self tabsChanged];
     } else {
         [self layoutTabs];
@@ -219,26 +222,27 @@ VEIN_FEATURE(VeinTabs)
     [self openRequest:nil background:NO];
 }
 
-- (WKWebView *)openRequest:(NSURLRequest *)request background:(BOOL)background {
+- (WKWebView *)insertRequest:(NSURLRequest *)request background:(BOOL)background {
     WKWebView *view = [_browser newWebView];
-    BOOL foreground = vein_tab_foreground(_tabs.count, background);
-    [self appendView:view];
-    if (foreground) [self selectWebView:view];
+    BOOL foreground = [self appendView:view background:background];
     if (request) {
         [view loadRequest:request];
     } else {
         [_browser loadStartPage:view];
         if (foreground) [_browser focusAddress];
     }
+    return view;
+}
+
+- (WKWebView *)openRequest:(NSURLRequest *)request background:(BOOL)background {
+    WKWebView *view = [self insertRequest:request background:background];
     [self tabsChanged];
     return view;
 }
 
 - (WKWebView *)openWithConfiguration:(WKWebViewConfiguration *)configuration background:(BOOL)background {
     WKWebView *view = [_browser newWebViewWithConfiguration:configuration];
-    BOOL foreground = vein_tab_foreground(_tabs.count, background);
-    [self appendView:view];
-    if (foreground) [self selectWebView:view];
+    [self appendView:view background:background];
     [self tabsChanged];
     return view;
 }
@@ -290,17 +294,17 @@ VEIN_FEATURE(VeinTabs)
     [_tabs[closing] removeFromSuperview];
     [_tabs removeObjectAtIndex:closing];
     if (next == views.count) {
-        [self openRequest:nil background:NO];
+        [self insertRequest:nil background:NO];
     } else if (next != selected) {
         [self selectWebView:views[next]];
     }
     [_browser closeWebView:view];
-    if (next != views.count) [self tabsChanged];
+    [self tabsChanged];
 }
 
 - (void)windowWillClose {
+    for (VeinTab *tab in _tabs) [tab removeFromSuperview];
     [_tabs removeAllObjects];
-    [_strip removeFromSuperview];
 }
 
 @end
