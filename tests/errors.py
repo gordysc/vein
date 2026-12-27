@@ -70,7 +70,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/slow-image":
             release_image.wait(10)
-            self.respond(200, "image/svg+xml", b'<svg xmlns="http://www.w3.org/2000/svg"/>')
+            try:
+                self.respond(200, "image/svg+xml", b'<svg xmlns="http://www.w3.org/2000/svg"/>')
+            except (BrokenPipeError, ConnectionResetError):
+                # The interrupted history traversal cancels the first image.
+                pass
             return
         if path == "/release-image":
             release_image.set()

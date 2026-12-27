@@ -29,6 +29,7 @@ static void *FailureURLContext = &FailureURLContext;
 @property(nonatomic) BOOL history;
 @property(nonatomic) BOOL reload;
 @property(nonatomic) VeinRecoveryDocument *previous;
+@property(nonatomic) WKBackForwardListItem *beforeTraversal;
 @property(nonatomic) WKBackForwardListItem *selected;
 @property(nonatomic) RetryAction retry;
 @property(nonatomic) BOOL offerBack;
@@ -76,6 +77,16 @@ VEIN_FEATURE(VeinErrors)
     next.history = action.navigationType == WKNavigationTypeBackForward;
     next.reload = action.navigationType == WKNavigationTypeReload;
     next.destination = action.request.URL;
+    // A cross-document traversal can move the cursor before WebKit asks
+    // for permission. Undo that speculative move on the retained document.
+    if (next.history) {
+        VeinLoad *load = [self.loads objectForKey:view];
+        VeinRecoveryDocument *document = [self.documents objectForKey:view];
+        if (load.navigation && load.beforeTraversal && document.item == view.backForwardList.currentItem &&
+            [document.item.URL isEqual:next.destination]) {
+            document.item = load.beforeTraversal;
+        }
+    }
     [self.pending setObject:next forKey:view];
 }
 
@@ -203,7 +214,13 @@ VEIN_FEATURE(VeinErrors)
         WKBackForwardListItem *item = view.backForwardList.currentItem;
         if (!document.live || [self.documents objectForKey:view] != document) return;
         VeinLoad *current = [self.loads objectForKey:view];
-        if ((current && current != load) || view.loading || ![item.URL isEqual:view.URL]) return;
+        if ((current && current != load) || ![item.URL isEqual:view.URL]) return;
+        // A committed page can push a route while subresources still load.
+        // Remember its previous entry until we know this is a local change.
+        if (view.loading) {
+            if (!current.navigation || current.previous == document || [self.pending objectForKey:view]) return;
+            if (item != document.item) current.beforeTraversal = document.item;
+        }
         document.item = item;
     });
 }

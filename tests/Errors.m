@@ -58,10 +58,37 @@ static void WaitAt(int line, BOOL (^ready)(void)) {
     }
 }
 
+// Evict the destination from WebKit's page cache so traversing to it
+// contacts the server again and fails.
+static WKBackForwardListItem *EvictedTarget(VeinBrowser *browser, NSURL *base, NSString *path) {
+    WKWebView *view = browser.webView;
+    NSURL *once = [base URLByAppendingPathComponent:path];
+    Submit(browser, once);
+    Wait(^BOOL{ return !view.loading && [view.URL isEqual:once]; });
+    WKBackForwardListItem *target = view.backForwardList.currentItem;
+    for (int i = 0; i < 8; i++) {
+        NSURL *url = [base URLByAppendingPathComponent:[NSString stringWithFormat:@"evict%d", i]];
+        Submit(browser, url);
+        Wait(^BOOL{ return !view.loading && [view.URL isEqual:url]; });
+    }
+    return target;
+}
+
 static void CheckHistory(VeinBrowser *browser, NSURL *base) {
     WKWebView *view = browser.webView;
     NSURL *drop = [base URLByAppendingPathComponent:@"drop"];
     Wait(^BOOL{ return !view.loading; });
+    // A history traversal can fail before the pushed page finishes loading.
+    // Back must recover the pushed route, not the page's initial entry.
+    WKBackForwardListItem *target = EvictedTarget(browser, base, @"once-busy");
+    Submit(browser, [base URLByAppendingPathComponent:@"push"]);
+    Wait(^BOOL{ return view.loading && [browser.addressField.stringValue hasSuffix:@"/pushed"]; });
+    WKBackForwardListItem *route = view.backForwardList.currentItem;
+    Check([view goToBackForwardListItem:target]);
+    Wait(^BOOL{ return Panel(view) != nil; });
+    Click(view, @"Back");
+    Wait(^BOOL{ return !Panel(view) && view.backForwardList.currentItem == route; });
+
     Submit(browser, [base URLByAppendingPathComponent:@"push"]);
     Wait(^BOOL{ return view.loading && [view.URL.path isEqual:@"/pushed"]; });
     [view evaluateJavaScript:@"fetch('/release-image')" completionHandler:nil];
@@ -88,16 +115,7 @@ static void CheckHistory(VeinBrowser *browser, NSURL *base) {
 
 static void CheckInterruptedHistory(VeinBrowser *browser, NSURL *base, NSURL *other, BOOL reload) {
     WKWebView *view = browser.webView;
-    // Evict the destination from WebKit's page cache.
-    NSURL *target = [base URLByAppendingPathComponent:reload ? @"once-reload" : @"once-back"];
-    Submit(browser, target);
-    Wait(^BOOL{ return !view.loading && [view.URL isEqual:target]; });
-    WKBackForwardListItem *once = view.backForwardList.currentItem;
-    for (int i = 0; i < 8; i++) {
-        NSString *path = [NSString stringWithFormat:@"/page%d", i];
-        Submit(browser, [NSURL URLWithString:path relativeToURL:base].absoluteURL);
-        Wait(^BOOL{ return !view.loading && [view.URL.path isEqual:path]; });
-    }
+    WKBackForwardListItem *once = EvictedTarget(browser, base, reload ? @"once-reload" : @"once-back");
     NSURL *anchor = [other URLByAppendingPathComponent:@"anchor"];
     Submit(browser, anchor);
     Wait(^BOOL{ return !view.loading && [view.URL isEqual:anchor]; });
