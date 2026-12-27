@@ -9,12 +9,36 @@
 
 #define CHECK(condition) do { if (!(condition)) { fprintf(stderr, "Profile assertion %d\n", __LINE__); exit(1); } } while (0)
 
+static NSUInteger profileReadCount;
+static NSUInteger profileFullValidateCount;
+
 // Install before the first window opens. Fail only the primary write or
 // interrupt immediately after its atomic replacement, before mirror refresh.
 @interface ProfileFault : NSObject
 @end
 @implementation ProfileFault
 + (void)load {
+    SEL readSel = @selector(dataWithContentsOfURL:options:error:);
+    Method readMethod = class_getClassMethod(NSData.class, readSel);
+    NSData *(*readData)(id, SEL, NSURL *, NSDataReadingOptions, NSError **) = (void *)method_getImplementation(readMethod);
+    method_setImplementation(readMethod, imp_implementationWithBlock(
+        ^NSData *(id cls, NSURL *url, NSDataReadingOptions options, NSError **error) {
+            if ([url.lastPathComponent isEqual:@"profile.plist"]) profileReadCount++;
+            return readData(cls, readSel, url, options, error);
+        }));
+
+    SEL validSel = @selector(propertyList:isValidForFormat:);
+    Method validMethod = class_getClassMethod(NSPropertyListSerialization.class, validSel);
+    BOOL (*isValid)(id, SEL, id, NSPropertyListFormat) = (void *)method_getImplementation(validMethod);
+    method_setImplementation(validMethod, imp_implementationWithBlock(
+        ^BOOL(id cls, id plist, NSPropertyListFormat format) {
+            if ([plist isKindOfClass:NSDictionary.class] &&
+                plist[@"version"] && plist[@"store"] && plist[@"records"]) {
+                profileFullValidateCount++;
+            }
+            return isValid(cls, validSel, plist, format);
+        }));
+
     if (!getenv("PROFILE_FAULT")) return;
     SEL selector = @selector(writeToURL:options:error:);
     Method method = class_getInstanceMethod(NSData.class, selector);
@@ -134,6 +158,94 @@ void VeinTest(VeinBrowser *browser) {
         CHECK(!wrote && error && ![error.description containsString:home]);
         CHECK([[profile objectForKey:key error:&error] isEqual:value] && !error);
         CHECK([profile setObject:value forKey:key error:&error]);
+
+        NSString *plistPath = [directory stringByAppendingPathComponent:@"profile.plist"];
+        NSData *goodData = [NSData dataWithContentsOfFile:plistPath];
+        NSData *goodRecovery = [NSData dataWithContentsOfFile:recovery];
+        NSDictionary *diskPlist = goodData ? [NSPropertyListSerialization propertyListWithData:goodData
+            options:NSPropertyListImmutable format:NULL error:nil] : nil;
+        if ([diskPlist[@"version"] isEqual:@2]) {
+            // Repeated reads on an unchanged file must hit the stat-validated cache.
+            profileReadCount = 0;
+            profileFullValidateCount = 0;
+            for (int i = 0; i < 5; i++) {
+                CHECK([[profile objectForKey:key error:&error] isEqual:value] && !error);
+            }
+            CHECK(profileReadCount == 0);
+
+            // Writes update the cache and validate only the new value, not the full profile graph.
+            CHECK([profile setObject:@"updated" forKey:@"test.cache" error:&error] && !error);
+            CHECK(profileReadCount == 0 && profileFullValidateCount == 0);
+            CHECK([[profile objectForKey:@"test.cache" error:&error] isEqual:@"updated"] && !error);
+            CHECK(profileReadCount == 0);
+
+            // Invalid values are rejected without full-graph validation or cache poisoning.
+            CHECK(![profile setObject:NSNull.null forKey:@"test.cache" error:&error] && error);
+            CHECK(profileReadCount == 0 && profileFullValidateCount == 0);
+            CHECK([[profile objectForKey:@"test.cache" error:&error] isEqual:@"updated"] && !error);
+            CHECK(profileReadCount == 0);
+
+            // Cached reads return deeply immutable snapshots isolated from post-write mutations.
+            NSMutableString *mutStr = [NSMutableString stringWithString:@"frozen"];
+            NSMutableDictionary *mutDict = [@{@"s": mutStr} mutableCopy];
+            NSMutableArray *mutArr = [NSMutableArray arrayWithObject:mutDict];
+            CHECK([profile setObject:mutArr forKey:@"test.cache" error:&error] && !error);
+            [mutStr appendString:@"-mutated"];
+            mutDict[@"extra"] = @"injected";
+            [mutArr addObject:@{@"s": @"second"}];
+            profileReadCount = 0;
+            NSArray *snap = [profile objectForKey:@"test.cache" error:&error];
+            CHECK(!error && profileReadCount == 0 && snap.count == 1 &&
+                  [snap[0][@"s"] isEqual:@"frozen"] && !snap[0][@"extra"]);
+
+            CHECK([profile setObject:nil forKey:@"test.cache" error:&error] && !error);
+            CHECK(![profile objectForKey:@"test.cache" error:&error] && !error);
+            goodData = [NSData dataWithContentsOfFile:plistPath];
+            goodRecovery = [NSData dataWithContentsOfFile:recovery];
+            CHECK(goodData.length > 12 && goodRecovery.length > 0);
+
+            // External corruption mid-process must invalidate cache and fail closed.
+            CHECK([[goodData subdataWithRange:NSMakeRange(0, 12)] writeToFile:plistPath atomically:YES]);
+            profileReadCount = 0;
+            CHECK(![profile objectForKey:key error:&error] && error &&
+                  [error.localizedDescription containsString:@"recovery.plist"]);
+            CHECK(profileReadCount == 1);
+
+            // External version tamper mid-process must invalidate cache and fail closed.
+            CHECK([goodData writeToFile:plistPath atomically:YES]);
+            CHECK([[profile objectForKey:key error:&error] isEqual:value] && !error);
+            NSMutableDictionary *badVersion = [diskPlist mutableCopy];
+            badVersion[@"version"] = @99;
+            NSData *badVersionData = [NSPropertyListSerialization dataWithPropertyList:badVersion
+                format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
+            CHECK([badVersionData writeToFile:plistPath atomically:YES]);
+            CHECK(![profile objectForKey:key error:&error] && error);
+
+            // External store UUID switch mid-process must invalidate cache and fail closed.
+            CHECK([goodData writeToFile:plistPath atomically:YES]);
+            CHECK([[profile objectForKey:key error:&error] isEqual:value] && !error);
+            NSMutableDictionary *badStore = [diskPlist mutableCopy];
+            badStore[@"store"] = NSUUID.UUID.UUIDString;
+            NSData *badStoreData = [NSPropertyListSerialization dataWithPropertyList:badStore
+                format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
+            CHECK([badStoreData writeToFile:plistPath atomically:YES]);
+            CHECK(![profile objectForKey:key error:&error] && error);
+
+            // External deletion mid-process must fail closed and never recreate an empty profile.
+            CHECK([goodData writeToFile:plistPath atomically:YES]);
+            CHECK([[profile objectForKey:key error:&error] isEqual:value] && !error);
+            CHECK(unlink(plistPath.fileSystemRepresentation) == 0);
+            CHECK(![profile objectForKey:key error:&error] && error);
+            CHECK(access(plistPath.fileSystemRepresentation, F_OK) != 0);
+
+            // Restore good files, verify one reload then cache hit again.
+            CHECK([goodData writeToFile:plistPath atomically:YES]);
+            CHECK([goodRecovery writeToFile:recovery atomically:YES]);
+            profileReadCount = 0;
+            CHECK([[profile objectForKey:key error:&error] isEqual:value] && !error && profileReadCount == 1);
+            profileReadCount = 0;
+            CHECK([[profile objectForKey:key error:&error] isEqual:value] && !error && profileReadCount == 0);
+        }
         fprintf(stderr, "Profile step first\n");
         visit(view, site, @"signin", @"guest-saved", ^{
             // A new normal tab must see both the cookie and local storage.

@@ -17,6 +17,85 @@ pub fn bookmark_matches(title: [u8], url: [u8], query: [u8]) -> bool {
         std.bytes.find(url, 0, url.len(), query) < url.len()
 }
 
+// Search a packed corpus of pre-folded UTF-8 title/URL pairs in one call.
+// rec_offsets has count + 1 monotonic byte offsets into corpus, and title_ends
+// splits each record i into title [rec_offsets[i], title_ends[i]) and URL
+// [title_ends[i], rec_offsets[i + 1]). Matches never cross title/URL or record
+// boundaries, each matching record index is emitted once, and scanning stops
+// as soon as out_indices is full.
+@export("vein_bookmark_search_batch")
+pub fn bookmark_search_batch(
+    corpus: [u8],
+    rec_offsets: [u32],
+    title_ends: [u32],
+    query: [u8],
+    mut out_indices: [u32],
+) -> u64 {
+    let count = title_ends.len()
+    let cap = out_indices.len()
+    if count == 0 || cap == 0 || rec_offsets.len() != count + 1 { return 0 }
+    if query.len() == 0 {
+        let limit = if count < cap { count } else { cap }
+        let i: u64 = 0
+        while i < limit {
+            out_indices[i] = i.to_u32()
+            i += 1
+        }
+        return limit
+    }
+    let start_pos = rec_offsets[0].to_u64()
+    let end_pos = rec_offsets[count].to_u64()
+    if start_pos > end_pos || end_pos > corpus.len() { return 0 }
+    let qlen = query.len()
+    let pos = start_pos
+    let rec_lo: u64 = 0
+    let out_count: u64 = 0
+    while pos < end_pos && rec_lo < count {
+        let hit = std.bytes.find(corpus, pos, end_pos, query)
+        if hit >= end_pos { break }
+        let rec = rec_lo
+        if rec_offsets[rec_lo + 1].to_u64() <= hit {
+            let lo = rec_lo
+            let hi = count
+            while lo + 1 < hi {
+                let mid = lo + (hi - lo) / 2
+                if rec_offsets[mid].to_u64() <= hit {
+                    lo = mid
+                } else {
+                    hi = mid
+                }
+            }
+            rec = lo
+        }
+        let rec_start = rec_offsets[rec].to_u64()
+        let rec_end = rec_offsets[rec + 1].to_u64()
+        let title_end = title_ends[rec].to_u64()
+        if rec_end <= hit || title_end < rec_start || title_end > rec_end { break }
+        let hit_end = hit + qlen
+        if hit < title_end {
+            if hit_end <= title_end {
+                out_indices[out_count] = rec.to_u32()
+                out_count += 1
+                if out_count == cap { return out_count }
+                pos = rec_end
+                rec_lo = rec + 1
+            } else {
+                pos = title_end
+                rec_lo = rec
+            }
+        } else {
+            if hit_end <= rec_end {
+                out_indices[out_count] = rec.to_u32()
+                out_count += 1
+                if out_count == cap { return out_count }
+            }
+            pos = rec_end
+            rec_lo = rec + 1
+        }
+    }
+    out_count
+}
+
 // Look up the original and any URL match in the destination folder using
 // the editor's snapshot. A missing row is -1. The profile write separately
 // checks the snapshot against changes from other windows.
@@ -54,4 +133,90 @@ test "bookmark writes keep one entry per URL in each folder and reject missing o
     assert bookmark_write_index(2, true, 0, 1) == -1
     assert bookmark_write_index(2, false, -1, 1) == -1
     assert bookmark_write_index(2, true, -1, -1) == -2
+}
+
+test "batch bookmark search handles empty queries, boundaries, duplicates, and limits" {
+    // Record 0: title="alpha", url="https://alpha.test" (0..5, 5..23)
+    // Record 1: title="", url="" (23..23, 23..23)
+    // Record 2: title="ab", url="aba" (23..25, 25..28) -> straddling "aba" at 23..26 must still find URL "aba" at 25..28
+    // Record 3: title="cafe 東京 🌸", url="https://example.org/cafe" (28..44, 44..68)
+    let corpus = "alphahttps://alpha.testababacafe 東京 🌸https://example.org/cafe"
+    let rec_offsets: [u32; 5] = [0, 23, 23, 28, 68]
+    let title_ends: [u32; 4] = [5, 23, 25, 44]
+    let out: [u32; 4] = [0, 0, 0, 0]
+
+    // Empty query matches all records in order and respects out_indices limit.
+    assert bookmark_search_batch(corpus, rec_offsets, title_ends, "", mut out) == 4
+    assert out[0] == 0 && out[1] == 1 && out[2] == 2 && out[3] == 3
+    let small: [u32; 2] = [0, 0]
+    assert bookmark_search_batch(corpus, rec_offsets, title_ends, "", mut small) == 2
+    assert small[0] == 0 && small[1] == 1
+
+    // Duplicate hits in title AND URL emit the record index once.
+    assert bookmark_search_batch(corpus, rec_offsets, title_ends, "alpha", mut out) == 1
+    assert out[0] == 0
+    assert bookmark_search_batch(corpus, rec_offsets, title_ends, "cafe", mut out) == 1
+    assert out[0] == 3
+
+    // Boundary non-matches: across title/URL and across record boundaries.
+    assert bookmark_search_batch(corpus, rec_offsets, title_ends, "hahttp", mut out) == 0
+    assert bookmark_search_batch(corpus, rec_offsets, title_ends, "testab", mut out) == 0
+    assert bookmark_search_batch(corpus, rec_offsets, title_ends, "abacafe", mut out) == 0
+    assert bookmark_search_batch(corpus, rec_offsets, title_ends, "🌸http", mut out) == 0
+
+    // Straddling title/URL boundary must still find valid match starting inside URL.
+    assert bookmark_search_batch(corpus, rec_offsets, title_ends, "aba", mut out) == 1
+    assert out[0] == 2
+
+    // UTF-8 CJK and emoji matching.
+    assert bookmark_search_batch(corpus, rec_offsets, title_ends, "京 🌸", mut out) == 1
+    assert out[0] == 3
+
+    // Limit truncation and resumable slicing via sub-slices of rec_offsets / title_ends.
+    let one: [u32; 1] = [0]
+    assert bookmark_search_batch(corpus, rec_offsets, title_ends, "https://", mut one) == 1
+    assert one[0] == 0
+    assert bookmark_search_batch(corpus, rec_offsets[1..5], title_ends[1..4], "https://", mut one) == 1
+    assert one[0] == 2 // relative index 2 -> record 1 + 2 = 3
+}
+
+test "batch bookmark search handles NUL bytes, malformed inputs, and matches single-record semantics" {
+    // Record 0: title="a\0b", url="c\0d" (0..3, 3..6)
+    // Record 1: title="x", url="y" (6..7, 7..8)
+    let corpus: [u8; 8] = [97, 0, 98, 99, 0, 100, 120, 121]
+    let rec_offsets: [u32; 3] = [0, 6, 8]
+    let title_ends: [u32; 2] = [3, 7]
+    let nul_q: [u8; 1] = [0]
+    let cross_q: [u8; 2] = [98, 99] // "bc" across title/URL boundary
+    let out: [u32; 4] = [0, 0, 0, 0]
+
+    assert bookmark_search_batch(corpus, rec_offsets, title_ends, nul_q, mut out) == 1
+    assert out[0] == 0
+    assert bookmark_search_batch(corpus, rec_offsets, title_ends, cross_q, mut out) == 0
+
+    // Equivalence with bookmark_matches across every record and query.
+    let queries = ["", "a", "b", "c", "d", "x", "y", "xy", "bc", "dx", "z"]
+    for q in queries {
+        let found = bookmark_search_batch(corpus, rec_offsets, title_ends, q, mut out)
+        let expected: u64 = 0
+        let i: u64 = 0
+        while i < 2 {
+            let t = corpus[rec_offsets[i].to_u64()..title_ends[i].to_u64()]
+            let u = corpus[title_ends[i].to_u64()..rec_offsets[i + 1].to_u64()]
+            if bookmark_matches(t, u, q) {
+                assert expected < found && out[expected] == i.to_u32()
+                expected += 1
+            }
+            i += 1
+        }
+        assert found == expected
+    }
+
+    // Malformed / empty slices return 0 safely.
+    let empty_off: [u32; 1] = [0]
+    let empty_end: [u32; 0] = []
+    assert bookmark_search_batch(corpus, empty_off, empty_end, "a", mut out) == 0
+    assert bookmark_search_batch(corpus, rec_offsets[0..2], title_ends, "a", mut out) == 0
+    let bad_off: [u32; 3] = [0, 6, 99]
+    assert bookmark_search_batch(corpus, bad_off, title_ends, "a", mut out) == 0
 }

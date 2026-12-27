@@ -14,6 +14,7 @@ NS_ASSUME_NONNULL_BEGIN
 // Snapshot in strip order, including the selected tab.
 @property(nonatomic, readonly, copy) NSArray<WKWebView *> *webViews;
 @property(nonatomic, readonly) NSUInteger tabCount;
+@property(nonatomic, readonly) BOOL dragging;
 - (nullable WKWebView *)webViewAtIndex:(NSUInteger)index;
 - (BOOL)containsWebView:(WKWebView *)view;
 - (NSString *)titleForWebView:(WKWebView *)view;
@@ -57,5 +58,7 @@ NS_ASSUME_NONNULL_BEGIN
 // Object is the VeinTabs instance. Posted after insertion, move, close,
 // pin change or a change to a saved destination.
 FOUNDATION_EXPORT NSNotificationName const VeinTabsDidChangeNotification;
+// Object is the VeinTabs instance. Posted when an interactive tab drag ends.
+FOUNDATION_EXPORT NSNotificationName const VeinTabsDidEndDraggingNotification;
 
 NS_ASSUME_NONNULL_END

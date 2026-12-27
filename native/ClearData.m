@@ -80,26 +80,35 @@ static NSString *RecordHost(WKWebsiteDataRecord *record) {
     return url.host.lowercaseString;
 }
 
+static BOOL HostMatchesGroupedSite(NSString *host, NSDictionary<NSString *, NSNumber *> *sites) {
+    if (!host.length) return NO;
+    if ([sites[host] boolValue]) return YES;
+    NSUInteger length = host.length;
+    NSRange search = NSMakeRange(0, length);
+    while (search.length > 0) {
+        NSRange dot = [host rangeOfString:@"." options:NSLiteralSearch range:search];
+        if (dot.location == NSNotFound) break;
+        NSUInteger next = dot.location + 1;
+        if (next >= length) break;
+        if ([sites[[host substringFromIndex:next]] boolValue]) return YES;
+        search = NSMakeRange(next, length - next);
+    }
+    return NO;
+}
+
 // Only WebKit supplies a public-suffix-aware domain boundary. Remember that
 // scope even if the last record expires before the user confirms.
 static NSDictionary *Sites(NSArray<WKWebsiteDataRecord *> *records, NSSet *origins) {
-    NSMutableDictionary *sites = [NSMutableDictionary dictionary];
+    NSMutableDictionary *sites = [NSMutableDictionary dictionaryWithCapacity:records.count];
     for (WKWebsiteDataRecord *record in records) {
         NSString *domain = RecordHost(record);
         if (domain) sites[domain] = @YES;
     }
-    NSArray *domains = sites.allKeys;
+    BOOL hasDomains = sites.count > 0;
     for (NSString *origin in origins) {
         NSString *host = [NSURL URLWithString:origin].host.lowercaseString;
         if (!host.length) continue;
-        BOOL grouped = NO;
-        for (NSString *domain in domains) {
-            if (SiteMatches(host, domain)) {
-                grouped = YES;
-                break;
-            }
-        }
-        if (!grouped) sites[host] = @NO;
+        if (!hasDomains || !HostMatchesGroupedSite(host, sites)) sites[host] = @NO;
     }
     return sites;
 }
@@ -205,13 +214,17 @@ VEIN_FEATURE(VeinClearData)
     [store fetchDataRecordsOfTypes:DataTypes(plan) completionHandler:^(NSArray *remaining) {
         uint8_t issues = failed;
         NSMutableArray *disk = [NSMutableArray array];
+        NSSet *historyTypes = (plan & History) ? DataTypes(History) : nil;
+        NSSet *storageTypes = (plan & Storage) ? DataTypes(Storage) : nil;
+        NSSet *cacheTypes = (plan & Cache) ? DataTypes(Cache) : nil;
         for (WKWebsiteDataRecord *record in MatchingRecords(remaining, site)) {
-            if (retry && (plan & Cache) && [record.dataTypes containsObject:WKWebsiteDataTypeDiskCache]) {
+            NSSet *recordTypes = record.dataTypes;
+            if (retry && (plan & Cache) && [recordTypes containsObject:WKWebsiteDataTypeDiskCache]) {
                 [disk addObject:record];
             }
-            for (uint8_t bit = History; bit <= Cache; bit <<= 1) {
-                if ((plan & bit) && [record.dataTypes intersectsSet:DataTypes(bit)]) issues |= bit;
-            }
+            if (historyTypes && !(issues & History) && [recordTypes intersectsSet:historyTypes]) issues |= History;
+            if (storageTypes && !(issues & Storage) && [recordTypes intersectsSet:storageTypes]) issues |= Storage;
+            if (cacheTypes && !(issues & Cache) && [recordTypes intersectsSet:cacheTypes]) issues |= Cache;
         }
         if (disk.count) {
             [store removeDataOfTypes:[NSSet setWithObject:WKWebsiteDataTypeDiskCache]
@@ -355,6 +368,10 @@ VEIN_FEATURE(VeinClearData)
     }];
 }
 
++ (NSDictionary *)sitesForRecords:(NSArray<WKWebsiteDataRecord *> *)records origins:(NSSet *)origins {
+    return Sites(records, origins);
+}
+
 - (void)showClearData:(id)sender {
     WKWebsiteDataStore *store = self.browser.webView.configuration.websiteDataStore;
     if (![self validateMenuItem:sender]) return;
@@ -365,7 +382,8 @@ VEIN_FEATURE(VeinClearData)
         // Capture any edits made while the window was waiting for WebKit.
         self.restoreFocus = VeinCaptureFocus(self.browser);
         NSSet *origins = PermissionOrigins();
-        [self presentSites:Sites(records, origins) permissionError:!origins store:store];
+        [self presentSites:[VeinClearData sitesForRecords:records origins:origins]
+           permissionError:!origins store:store];
     }];
 }
 @end
