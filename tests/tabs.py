@@ -22,6 +22,8 @@ class Pages(BaseHTTPRequestHandler):
             <body style="margin:0;height:4000px">
             <a href="/second" style="display:block;height:100px">Next</a>
             <input id="entry">""".encode()
+        # Flush enough HTML for WebKit to parse the title before EOF.
+        body += b" " * 16384
         tail = b"</body>"
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
@@ -41,7 +43,7 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Pages) as server:
     thread.start()
     try:
         url = f"http://127.0.0.1:{server.server_port}"
-        sys.exit(subprocess.call(["/bin/bash", "tests/support/run-app.sh", sys.argv[1], "tests/TabsTest.m"],
+        sys.exit(subprocess.call(["/bin/bash", "tests/support/run-app.sh", sys.argv[1], sys.argv[2]],
                                  env=dict(os.environ, VEIN_TABS_URL=url)))
     finally:
         release.set()
