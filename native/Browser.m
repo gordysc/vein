@@ -1,0 +1,222 @@
+#import "Browser.h"
+
+static NSMutableArray<Class<VeinFeature>> *featureClasses;
+
+void VeinRegisterFeature(Class<VeinFeature> feature) {
+    if (!featureClasses) featureClasses = [NSMutableArray array];
+    [featureClasses addObject:feature];
+}
+
+static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray *views) {
+    NSStackView *stack = [NSStackView stackViewWithViews:views];
+    stack.orientation = orientation;
+    stack.distribution = NSStackViewDistributionFill;
+    stack.spacing = orientation == NSUserInterfaceLayoutOrientationVertical ? 0 : 6;
+    return stack;
+}
+
+@interface VeinBrowser () <NSWindowDelegate, NSTextFieldDelegate>
+@end
+
+@implementation VeinBrowser {
+    NSView *_page;
+    NSHashTable<WKWebView *> *_views;
+}
+
+- (instancetype)init {
+    NSWindow *window = [[NSWindow alloc]
+        initWithContentRect:NSMakeRect(0, 0, 1080, 720)
+                  styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                            NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
+                    backing:NSBackingStoreBuffered defer:NO];
+    self = [super initWithWindow:window];
+    if (!self) return nil;
+    window.delegate = self;
+    window.title = @"Vein";
+    window.contentMinSize = NSMakeSize(560, 320);
+    window.tabbingMode = NSWindowTabbingModeDisallowed;
+    [window center];
+    [self buildContent];
+
+    _views = [NSHashTable weakObjectsHashTable];
+    NSMutableArray *features = [NSMutableArray array];
+    for (Class feature in featureClasses) {
+        [features addObject:[[feature alloc] initWithBrowser:self]];
+    }
+    _features = [features copy];
+    [self showWebView:[self newWebView]];
+    for (id<VeinFeature> feature in _features) {
+        if ([feature respondsToSelector:@selector(openInitialPage)] && [feature openInitialPage]) {
+            return self;
+        }
+    }
+    [self loadStartPage:_webView];
+    return self;
+}
+
+- (void)buildContent {
+    NSButton *home = [NSButton buttonWithImage:
+        [NSImage imageWithSystemSymbolName:@"house" accessibilityDescription:@"Start Page"]
+                                       target:self action:@selector(home:)];
+    home.bordered = NO;
+    home.toolTip = @"Start Page";
+    [home.widthAnchor constraintEqualToConstant:30].active = YES;
+    [home.heightAnchor constraintEqualToConstant:30].active = YES;
+    _leadingControls = stack(NSUserInterfaceLayoutOrientationHorizontal, @[home]);
+    _trailingControls = stack(NSUserInterfaceLayoutOrientationHorizontal, @[]);
+    _addressField = [NSTextField textFieldWithString:@""];
+    _addressField.delegate = self;
+    _addressField.placeholderString = @"Enter an address";
+    _addressField.bezelStyle = NSTextFieldRoundedBezel;
+    _addressField.controlSize = NSControlSizeLarge;
+    _addressField.usesSingleLineMode = YES;
+    _addressField.lineBreakMode = NSLineBreakByClipping;
+    [_addressField setAccessibilityLabel:@"Address"];
+    [_addressField setContentHuggingPriority:1 forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [_addressField setContentCompressionResistancePriority:1 forOrientation:NSLayoutConstraintOrientationHorizontal];
+
+    NSStackView *toolbar = stack(NSUserInterfaceLayoutOrientationHorizontal,
+                                 @[_leadingControls, _addressField, _trailingControls]);
+    toolbar.edgeInsets = NSEdgeInsetsMake(8, 12, 10, 12);
+    _topRows = stack(NSUserInterfaceLayoutOrientationVertical, @[]);
+    _bottomRows = stack(NSUserInterfaceLayoutOrientationVertical, @[]);
+    _page = [NSView new];
+    NSStackView *column = stack(NSUserInterfaceLayoutOrientationVertical,
+                                @[_topRows, toolbar, _page, _bottomRows]);
+    NSView *content = self.window.contentView;
+    [content addSubview:column];
+    [NSLayoutConstraint activateConstraints:@[
+        [column.topAnchor constraintEqualToAnchor:content.topAnchor],
+        [column.bottomAnchor constraintEqualToAnchor:content.bottomAnchor],
+        [column.leadingAnchor constraintEqualToAnchor:content.leadingAnchor],
+        [column.trailingAnchor constraintEqualToAnchor:content.trailingAnchor],
+    ]];
+    for (NSView *row in column.arrangedSubviews) {
+        [row.widthAnchor constraintEqualToAnchor:column.widthAnchor].active = YES;
+    }
+}
+
+- (id)featureOfClass:(Class)featureClass {
+    for (id feature in _features) {
+        if ([feature isKindOfClass:featureClass]) return feature;
+    }
+    return nil;
+}
+
+- (WKWebView *)newWebView {
+    WKWebViewConfiguration *configuration = [WKWebViewConfiguration new];
+    configuration.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
+    for (id<VeinFeature> feature in _features) {
+        if ([feature respondsToSelector:@selector(configureWebViewConfiguration:)]) {
+            [feature configureWebViewConfiguration:configuration];
+        }
+    }
+    return [self newWebViewWithConfiguration:configuration];
+}
+
+- (WKWebView *)newWebViewWithConfiguration:(WKWebViewConfiguration *)configuration {
+    WKWebView *view = [[WKWebView alloc] initWithFrame:_page.bounds configuration:configuration];
+    view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    [_views addObject:view];
+    for (id<VeinFeature> feature in _features) {
+        if ([feature respondsToSelector:@selector(configureWebView:)]) [feature configureWebView:view];
+    }
+    return view;
+}
+
+- (void)hideWebView {
+    if (!_webView) return;
+    for (id<VeinFeature> feature in _features) {
+        if ([feature respondsToSelector:@selector(willHideWebView:)]) [feature willHideWebView:_webView];
+    }
+    [_webView removeObserver:self forKeyPath:@"title"];
+    [_webView removeFromSuperview];
+    _webView = nil;
+}
+
+- (void)showWebView:(WKWebView *)view {
+    if (view == _webView) return;
+    [self hideWebView];
+    _webView = view;
+    view.frame = _page.bounds;
+    [_page addSubview:view];
+    [view addObserver:self forKeyPath:@"title" options:NSKeyValueObservingOptionInitial context:NULL];
+    for (id<VeinFeature> feature in _features) {
+        if ([feature respondsToSelector:@selector(didShowWebView:)]) [feature didShowWebView:view];
+    }
+}
+
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
+                       change:(NSDictionary *)change context:(void *)context {
+    if (object == _webView && [keyPath isEqualToString:@"title"]) {
+        self.window.title = _webView.title.length ? _webView.title : @"Vein";
+    } else {
+        [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+    }
+}
+
+- (void)closeWebView:(WKWebView *)view {
+    if (![_views containsObject:view]) return;
+    [_views removeObject:view];
+    if (view == _webView) [self hideWebView];
+    for (id<VeinFeature> feature in _features) {
+        if ([feature respondsToSelector:@selector(willCloseWebView:)]) [feature willCloseWebView:view];
+    }
+    [view stopLoading];
+}
+
+- (BOOL)windowShouldClose:(NSWindow *)sender {
+    for (id<VeinFeature> feature in _features) {
+        if ([feature respondsToSelector:@selector(windowShouldClose)] && ![feature windowShouldClose]) return NO;
+    }
+    return YES;
+}
+
+- (void)windowWillClose:(NSNotification *)notification {
+    for (id<VeinFeature> feature in _features) {
+        if ([feature respondsToSelector:@selector(windowWillClose)]) [feature windowWillClose];
+    }
+    for (WKWebView *view in _views.allObjects) [self closeWebView:view];
+}
+
+- (NSURL *)startPage {
+    return [NSBundle.mainBundle URLForResource:@"start" withExtension:@"html"];
+}
+
+- (BOOL)isStartPage:(NSURL *)url {
+    return [self.startPage isEqual:url];
+}
+
+- (void)loadStartPage:(WKWebView *)view {
+    NSURL *start = self.startPage;
+    [view loadFileURL:start allowingReadAccessToURL:start.URLByDeletingLastPathComponent];
+}
+
+- (void)home:(id)sender {
+    _addressField.stringValue = @"";
+    [self loadStartPage:_webView];
+    [self focusAddress];
+}
+
+- (void)openLocation:(id)sender {
+    [self focusAddress];
+}
+
+- (void)focusAddress {
+    [self.window makeFirstResponder:_addressField];
+    [_addressField selectText:nil];
+}
+
+- (BOOL)control:(NSControl *)control textView:(NSTextView *)editor doCommandBySelector:(SEL)command {
+    if (command != @selector(insertNewline:)) return NO;
+    NSString *address = editor.string;
+    for (id<VeinFeature> feature in _features) {
+        if ([feature respondsToSelector:@selector(submitAddress:)] && [feature submitAddress:address]) {
+            [self.window makeFirstResponder:_webView];
+            break;
+        }
+    }
+    return YES;
+}
+
+@end

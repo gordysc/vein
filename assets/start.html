@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="color-scheme" content="light dark">
+<title>Vein</title>
+<style>
+  body {
+    display: grid;
+    place-content: center;
+    margin: 0;
+    min-height: 92vh;
+    background: light-dark(#f7f7f9, #171719);
+    color: light-dark(#222327, #f1f1f3);
+    font: 14px system-ui;
+  }
+  h1 {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 16px;
+    margin: 0;
+    font: 650 60px ui-rounded, system-ui;
+    letter-spacing: -.045em;
+  }
+  img { filter: drop-shadow(0 6px 8px #0002) }
+  p {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    margin: 28px auto 0;
+    color: light-dark(#64656b, #b9b9c1);
+  }
+  kbd {
+    border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+    border-bottom-width: 2px;
+    border-radius: 5px;
+    font: 500 13px/22px system-ui;
+    width: 23px;
+    text-align: center;
+  }
+  span { margin-left: 5px }
+</style>
+<main>
+  <h1><img src="256x256.png" width="76" height="76" alt="">vein</h1>
+  <p><kbd aria-label="Command">⌘</kbd><kbd>L</kbd><span>Focus the address bar</span></p>
+</main>
+</html>

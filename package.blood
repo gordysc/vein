@@ -7,6 +7,7 @@ Package {
         macos: Link {
             c_sources: [
                 "native/App.m"
+                "native/Browser.m"
             ]
             c_flags: ["-fobjc-arc"]
             frameworks: ["AppKit", "WebKit", "Foundation"]
