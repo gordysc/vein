@@ -50,7 +50,8 @@ that profile and site.
    Use the mean of sorted samples 50 and 51 for the median and sample 95
    for p95 (one-based nearest rank).
 3. Close tabs 30, 29 and 28. Reopen them in reverse order through Vein,
-   verify each destination and exit normally with tab 30 selected.
+   verify each destination and quit Vein with tab 30 selected. Leave the
+   window open at Quit so the session includes it on both V1 and V2.
 4. Measure **restore** from the next process start until the strip has
    30 tabs and the selected report passes the same JavaScript probe.
    Leave background tabs alone so deferred loading in V2 can be measured.

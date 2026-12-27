@@ -126,6 +126,8 @@ void VeinTest(VeinBrowser *browser) {
     } else {
         browse(browser, tabs);
     }
-    begin(@"close the test window");
-    VeinTestPass(browser);
+    // Quit with the window open so it belongs to the saved session.
+    begin(@"quit Vein");
+    VeinTestMarkPassed();
+    [NSApp terminate:nil];
 }
