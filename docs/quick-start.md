@@ -75,9 +75,11 @@ Command-click a link to open it in a background tab. Control-click a link
 for **Copy Link** or **Open Link in New Tab**. Each tab has its own
 **Back** and **Forward** history.
 
-Drag a tab within its window to reorder it. In V1 the tab can drift
-from the pointer as the strip scrolls. [V2 fixes this](switching.md#reorder-tabs).
-To move a tab one place, Control-click it. Choose **Move Tab Left** or **Move Tab Right**.
+Drag a tab within its window to reorder it. In V1, the tab can drift
+from the pointer when the strip scrolls.
+[V2 fixes this](switching.md#reorder-tabs).
+To move a tab one place, Control-click it. Choose **Move Tab Left**
+or **Move Tab Right**.
 
 **Close Tab** opens a fresh start page if you close the last tab.
 **Close Window** cancels that window's unfinished downloads. Vein quits
