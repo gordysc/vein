@@ -12,6 +12,11 @@
 static NSURL *folder, *regularSite, *privateSite;
 static NSURL *destination;
 
+// Exercise the move veto without requiring the separate tab move feature.
+@protocol MovePolicy
+- (BOOL)canTransferWebView:(WKWebView *)view;
+@end
+
 @interface CloseVeto : NSObject <VeinFeature>
 @property BOOL busy;
 @end
@@ -226,11 +231,13 @@ void VeinTest(VeinBrowser *browser) {
     NSWindow *sheet = window.attachedSheet;
     NSButton *keep = Button(sheet.contentView, @"Keep Downloading");
     Check(sheet.defaultButtonCell == keep.cell);
+    id<MovePolicy> moves = [other featureOfClass:NSClassFromString(@"VeinTransfers")];
+    Check(![moves canTransferWebView:other.webView]);
     Check(![window.delegate windowShouldClose:window]);
     Check([NSApp.delegate applicationShouldTerminate:NSApp] == NSTerminateCancel);
     Check(window.attachedSheet == sheet && window.sheets.count == 1 && Running(slow));
     [keep performClick:nil];
-    Await(!window.attachedSheet);
+    Await(!window.attachedSheet && [moves canTransferWebView:other.webView]);
     Check(window.visible && Running(slow));
 
     VeinBrowser *privateWindow = [NSClassFromString(@"VeinPrivate") openWindow];

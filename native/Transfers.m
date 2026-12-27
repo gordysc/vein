@@ -210,6 +210,12 @@ VEIN_FEATURE(VeinTransfers)
     [self windowWillClose];
 }
 
+- (BOOL)canTransferWebView:(WKWebView *)view {
+    // Keep an edited tab from moving into this window between sheet
+    // dismissal and the close reply on the next run loop turn.
+    return !self.confirmingClose;
+}
+
 - (BOOL)windowShouldClose {
     // Also veto Quit while a window-level decision is outstanding, even
     // if the last download has finished since the sheet was presented.
