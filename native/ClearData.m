@@ -47,7 +47,12 @@ static NSSet *DataTypes(VeinClearCategory categories) {
             WKWebsiteDataTypeMediaKeys, WKWebsiteDataTypeHashSalt
         ]];
     }
-    if (categories & History) [types addObject:WKWebsiteDataTypeSearchFieldRecentSearches];
+    if (categories & History) {
+        [types addObject:WKWebsiteDataTypeSearchFieldRecentSearches];
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+        if (@available(macOS 26.0, *)) [types addObject:WKWebsiteDataTypeScreenTime];
+#endif
+    }
     return types;
 }
 
@@ -63,14 +68,27 @@ static NSSet *PermissionOrigins(void) {
     return [[VeinPermissions activeOrigins] setByAddingObjectsFromArray:decisions.allKeys];
 }
 
-// Only WebKit supplies a public-suffix-aware domain boundary. A permission
-// without an associated data record is listed by its exact host instead.
-static NSArray *Sites(NSArray<WKWebsiteDataRecord *> *records, NSSet *origins) {
-    NSMutableSet *domains = [NSMutableSet set];
+// A file URL can appear as a localized description instead of a host.
+// Only offer web hosts and use the same canonical form as saved permissions.
+static NSString *RecordHost(WKWebsiteDataRecord *record) {
+    NSString *name = record.displayName;
+    if (!name.length) return nil;
+    NSURL *url = [NSURL URLWithString:[@"https://" stringByAppendingString:name]
+              encodingInvalidCharacters:NO];
+    if (!url.host.length || url.user || url.password || url.port ||
+        url.path.length || url.query || url.fragment) return nil;
+    return url.host.lowercaseString;
+}
+
+// Only WebKit supplies a public-suffix-aware domain boundary. Remember that
+// scope even if the last record expires before the user confirms.
+static NSDictionary *Sites(NSArray<WKWebsiteDataRecord *> *records, NSSet *origins) {
+    NSMutableDictionary *sites = [NSMutableDictionary dictionary];
     for (WKWebsiteDataRecord *record in records) {
-        if (record.displayName.length) [domains addObject:record.displayName.lowercaseString];
+        NSString *domain = RecordHost(record);
+        if (domain) sites[domain] = @YES;
     }
-    NSMutableSet *sites = [domains mutableCopy];
+    NSArray *domains = sites.allKeys;
     for (NSString *origin in origins) {
         NSString *host = [NSURL URLWithString:origin].host.lowercaseString;
         if (!host.length) continue;
@@ -81,16 +99,16 @@ static NSArray *Sites(NSArray<WKWebsiteDataRecord *> *records, NSSet *origins) {
                 break;
             }
         }
-        if (!grouped) [sites addObject:host];
+        if (!grouped) sites[host] = @NO;
     }
-    return [sites.allObjects sortedArrayUsingSelector:@selector(compare:)];
+    return sites;
 }
 
 static NSArray *MatchingRecords(NSArray<WKWebsiteDataRecord *> *records, NSString *site) {
     if (!site) return records;
     NSMutableArray *matches = [NSMutableArray array];
     for (WKWebsiteDataRecord *record in records) {
-        if ([record.displayName.lowercaseString isEqual:site]) [matches addObject:record];
+        if ([RecordHost(record) isEqual:site]) [matches addObject:record];
     }
     return matches;
 }
@@ -115,6 +133,7 @@ static BOOL ClearPermissions(NSString *site, BOOL grouped) {
 @property(nonatomic) NSButton *nextButton;
 @property(nonatomic) NSPopUpButton *scope;
 @property(nonatomic) uint8_t selected;
+@property(nonatomic) NSPanel *progress;
 @end
 
 @implementation VeinClearData
@@ -143,6 +162,11 @@ VEIN_FEATURE(VeinClearData)
     if (restore) restore();
 }
 
+- (BOOL)windowShouldClose {
+    // The app delegate also consults this hook before quitting.
+    return self.progress == nil;
+}
+
 - (void)windowWillClose {
     self.browser = nil;
     self.restoreFocus = nil;
@@ -150,6 +174,8 @@ VEIN_FEATURE(VeinClearData)
 
 - (void)reportFailures:(uint8_t)failed {
     if (!self.browser) return;
+    [self.browser.window endSheet:self.progress];
+    self.progress = nil;
     NSAlert *result = [NSAlert new];
     if (failed) {
         result.messageText = @"Some data still needs attention";
@@ -192,24 +218,31 @@ VEIN_FEATURE(VeinClearData)
     }
 }
 
-- (void)clear:(uint8_t)plan site:(NSString *)site store:(WKWebsiteDataStore *)store {
+- (void)clear:(uint8_t)plan site:(NSString *)site grouped:(BOOL)grouped store:(WKWebsiteDataStore *)store {
+    self.progress = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 320, 64)
+        styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+    NSTextField *message = [NSTextField labelWithString:@"Clearing browsing data…"];
+    message.alignment = NSTextAlignmentCenter;
+    message.frame = NSMakeRect(10, 20, 300, 24);
+    [self.progress.contentView addSubview:message];
+    [self.browser.window beginSheet:self.progress completionHandler:nil];
+
+    uint8_t failed = 0;
+    if ((plan & Permissions) && !ClearPermissions(site, grouped)) failed |= Permissions;
     if (site) {
         // Re-fetch after confirmation so records created while the chooser
         // was open are included. Never widen a missing site to all sites.
         [store fetchDataRecordsOfTypes:DataTypes(plan) completionHandler:^(NSArray *records) {
             NSArray *matches = MatchingRecords(records, site);
-            uint8_t failed = ClearPermissions(site, matches.count > 0) ? 0 : Permissions;
             [self removeWebData:plan site:site store:store records:matches failures:failed];
         }];
         return;
     }
 
-    uint8_t failed = 0;
     NSError *error = nil;
     if ((plan & History) && ![VeinHistory clearHistoryWithError:&error]) failed |= History;
     VeinSession *session = [self.browser featureOfClass:VeinSession.class];
     if ((plan & Recovery) && ![session clearRecoveryData:&error]) failed |= Recovery;
-    if ((plan & Permissions) && !ClearPermissions(nil, NO)) failed |= Permissions;
     [self removeWebData:plan site:nil store:store records:nil failures:failed];
 }
 
@@ -218,9 +251,11 @@ VEIN_FEATURE(VeinClearData)
     alert.messageText = site ? [NSString stringWithFormat:@"Reset %@?", site]
                              : @"Clear selected data for all sites?";
     uint8_t plan = vein_clear_plan(self.selected, site != nil, true, store.isPersistent);
+    BOOL grouped = [self.scope.selectedItem.representedObject boolValue];
     NSString *warning = @"";
     if (site) {
-        warning = @"This can sign you out of this site, including subdomains grouped by WebKit. ";
+        warning = grouped ? @"This can sign you out of this site, including subdomains grouped by WebKit. "
+                          : @"This can sign you out of this host. ";
     } else if (plan & Storage) {
         warning = @"This can sign you out of websites and remove offline data. ";
     }
@@ -232,7 +267,7 @@ VEIN_FEATURE(VeinClearData)
     [alert beginSheetModalForWindow:self.browser.window completionHandler:^(NSModalResponse response) {
         uint8_t confirmed = vein_clear_plan(self.selected, site != nil,
             response == NSAlertSecondButtonReturn, store.isPersistent);
-        if (confirmed && self.browser) [self clear:confirmed site:site store:store];
+        if (confirmed && self.browser) [self clear:confirmed site:site grouped:grouped store:store];
         else [self finish];
     }];
 }
@@ -254,14 +289,17 @@ VEIN_FEATURE(VeinClearData)
     self.nextButton.title = reset ? @"Reset Site…" : @"Clear Selected…";
 }
 
-- (void)presentSites:(NSArray *)sites permissionError:(BOOL)error store:(WKWebsiteDataStore *)store {
+- (void)presentSites:(NSDictionary *)sites permissionError:(BOOL)error store:(WKWebsiteDataStore *)store {
     NSAlert *alert = [NSAlert new];
     alert.messageText = @"Clear Browsing Data";
     alert.informativeText = @"Choose data to clear for all time, or select one site to reset its data and permissions. Browsing history includes recovery and recently closed tabs.";
     self.scope = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
     self.scope.accessibilityLabel = @"Site";
     [self.scope addItemWithTitle:@"All sites"];
-    [self.scope addItemsWithTitles:sites];
+    for (NSString *host in [sites.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+        [self.scope addItemWithTitle:host];
+        self.scope.lastItem.representedObject = sites[host];
+    }
     self.scope.target = self;
     self.scope.action = @selector(updateSelection:);
     NSStackView *stack = [NSStackView stackViewWithViews:@[self.scope]];
@@ -296,10 +334,13 @@ VEIN_FEATURE(VeinClearData)
 
 - (void)showClearData:(id)sender {
     WKWebsiteDataStore *store = self.browser.webView.configuration.websiteDataStore;
-    if (!store.isPersistent || self.restoreFocus) return;
+    if (![self validateMenuItem:sender]) return;
     self.restoreFocus = VeinCaptureFocus(self.browser);
     [store fetchDataRecordsOfTypes:DataTypes(Storage | Cache) completionHandler:^(NSArray *records) {
-        if (!self.browser) return;
+        if (!self.browser || self.browser.window.attachedSheet) {
+            [self finish];
+            return;
+        }
         NSSet *origins = PermissionOrigins();
         [self presentSites:Sites(records, origins) permissionError:!origins store:store];
     }];

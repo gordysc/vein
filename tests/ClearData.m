@@ -78,6 +78,11 @@ static void Clear(VeinBrowser *browser, NSArray *categories, NSString *site, BOO
     NSWindow *window = browser.window;
     WAIT(Find(window.attachedSheet.contentView, NSPopUpButton.class, nil) != nil);
     NSWindow *chooser = window.attachedSheet;
+    if (!site && !categories.count) {
+        Click(chooser, @"Cancel");
+        WAIT(!window.attachedSheet && [feature validateMenuItem:[NSMenuItem new]]);
+        return;
+    }
     for (NSString *name in categories) Click(chooser, name);
     if (site) {
         NSPopUpButton *popup = Find(chooser.contentView, NSPopUpButton.class, nil);
@@ -92,10 +97,21 @@ static void Clear(VeinBrowser *browser, NSArray *categories, NSString *site, BOO
         CHECK(Find(confirmation.contentView, NSTextField.class, @"sign you out"));
     }
     if (site) CHECK(Find(confirmation.contentView, NSTextField.class, site));
+    __block BOOL protected = NO;
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    id observer = [center addObserverForName:NSWindowWillBeginSheetNotification object:window
+        queue:nil usingBlock:^(NSNotification *note) {
+            if ([feature windowShouldClose]) return;
+            CHECK([NSApp.delegate applicationShouldTerminate:NSApp] == NSTerminateCancel);
+            protected = YES;
+        }];
     Click(confirmation, cancel ? @"Cancel" : site ? @"Reset Site" : @"Clear Data");
     if (!cancel) {
         WAIT(window.attachedSheet != confirmation);
-        WAIT(window.attachedSheet != nil);
+        WAIT(Find(window.attachedSheet.contentView, NSButton.class, @"OK") != nil);
+        // Permissions-only changes are synchronous and may finish before AppKit presents a sheet.
+        if (site || ![categories isEqual:@[@"Site permissions"]]) CHECK(protected);
+        CHECK([feature windowShouldClose]);
         NSView *result = window.attachedSheet.contentView;
         if (failure) {
             CHECK(Find(result, NSTextField.class, @"still needs attention"));
@@ -106,6 +122,7 @@ static void Clear(VeinBrowser *browser, NSArray *categories, NSString *site, BOO
         }
         Click(window.attachedSheet, @"OK");
     }
+    [center removeObserver:observer];
     WAIT(!window.attachedSheet);
     WAIT([feature validateMenuItem:[NSMenuItem new]]);
 }
@@ -155,7 +172,9 @@ void VeinTest(VeinBrowser *browser) {
         }
         WAIT(session.canReopenClosedTab && Record(@"session.snapshot") && [Record(@"history.visits") count] >= 3);
         NSArray *history = Record(@"history.visits");
+        CHECK([[history valueForKey:@"url"] containsObject:[first stringByAppendingString:@"#VeinHistoryTrace21"]]);
 
+        Clear(browser, @[], nil, YES, nil);
         Clear(browser, @[@"Browsing history", @"Site permissions"], nil, YES, nil);
         CHECK([Record(permissions) isEqual:both] && [Record(@"history.visits") isEqual:history]);
         CHECK(session.canReopenClosedTab);
@@ -167,6 +186,8 @@ void VeinTest(VeinBrowser *browser) {
         // A failed profile write must not prevent independent cache deletion.
         CHECK(chmod(directory.fileSystemRepresentation, 0500) == 0);
         Clear(browser, @[@"Site permissions", @"Cached images and files"], nil, NO, @"Site permissions");
+        Clear(browser, @[@"Browsing history"], nil, NO, @"Session recovery");
+        CHECK([Record(@"history.visits") isEqual:history] && session.canReopenClosedTab);
         CHECK(chmod(directory.fileSystemRepresentation, 0700) == 0);
         CHECK(([Record(permissions) isEqual:@{right: grant}]));
         Visit(view, [second stringByAppendingString:@"check"]);
@@ -175,6 +196,17 @@ void VeinTest(VeinBrowser *browser) {
 
         Clear(browser, @[@"Browsing history"], nil, NO, nil);
         CHECK(!Record(@"history.visits") && !Record(@"session.snapshot") && !session.canReopenClosedTab);
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+        if (@available(macOS 26.0, *)) {
+            __block BOOL checked = NO;
+            [view.configuration.websiteDataStore fetchDataRecordsOfTypes:
+                [NSSet setWithObject:WKWebsiteDataTypeScreenTime] completionHandler:^(NSArray *records) {
+                    CHECK(!records.count);
+                    checked = YES;
+                }];
+            WAIT(checked);
+        }
+#endif
     } else {
         CHECK([Record(bookmarks) isEqual:bookmark]);
         CHECK([[NSString stringWithContentsOfFile:file encoding:NSUTF8StringEncoding error:NULL] isEqual:@"keep"]);
@@ -188,13 +220,28 @@ void VeinTest(VeinBrowser *browser) {
             CheckSession(view, YES);
             Clear(browser, @[@"Site permissions"], nil, NO, nil);
             CheckSession(view, YES);
-            Clear(browser, @[@"Cookies and site storage"], nil, NO, nil);
+            CHECK([NSClassFromString(@"VeinProfile") setObject:JS(view, @"window.version")
+                forKey:@"test.cacheVersion" error:NULL]);
+            Clear(browser, @[@"Cookies and site storage", @"Cached images and files"], nil, NO, nil);
             CHECK([Record(@"history.visits") count] >= 2);
         } else {
             CHECK([phase isEqual:@"verify"] && [Record(permissions) count] == 0);
             CHECK([Record(@"history.visits") count] >= 2);
             Visit(view, second);
             CheckSession(view, NO);
+            CHECK(![JS(view, @"window.version") isEqual:Record(@"test.cacheVersion")]);
+
+            // A grant without WebKit data is scoped to one host. WebKit
+            // domains include related grants, even on other ports.
+            NSDictionary *grants = @{@"https://team.invalid": grant,
+                                     @"https://chat.team.invalid": grant,
+                                     @"https://meet.localhost:8443": grant};
+            CHECK([NSClassFromString(@"VeinProfile") setObject:grants forKey:permissions error:NULL]);
+            Clear(browser, @[], @"team.invalid", NO, nil);
+            CHECK(!Record(permissions)[@"https://team.invalid"] && [Record(permissions) count] == 2);
+            JS(view, @"document.cookie='session=reset; Max-Age=3600'");
+            Clear(browser, @[], @"localhost", NO, nil);
+            CHECK(([Record(permissions) isEqual:@{@"https://chat.team.invalid": grant}]));
         }
     }
     VeinTestPass(browser);

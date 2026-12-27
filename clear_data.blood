@@ -1,7 +1,8 @@
+// Decide which browsing records a confirmed deletion can affect.
 namespace vein
 
-// Bits shared with VeinClearCategory. Reset always leaves visits alone.
-// Recovery is coupled to visits even if the visit list is already empty.
+/// Bits shared with VeinClearCategory. Reset always leaves visits alone.
+/// Recovery is coupled to visits even if the visit list is already empty.
 @export("vein_clear_plan")
 pub fn clear_plan(selected: u8, reset_site: bool, confirmed: bool, persistent: bool) -> u8 {
     if !confirmed || !persistent { return 0 }
@@ -16,8 +17,8 @@ pub fn clear_plan(selected: u8, reset_site: bool, confirmed: bool, persistent: b
     selected
 }
 
-// WebKit supplies the site boundary. Compare canonical hosts on a whole
-// label, never by substring (otherexample.org is not part of example.org).
+/// WebKit supplies the site boundary. Compare canonical hosts on a whole
+/// label, never by substring (otherexample.org is not part of example.org).
 @export("vein_clear_site_matches")
 pub fn clear_site_matches(host: [u8], site: [u8]) -> bool {
     if site.len() == 0 || host.len() < site.len() { return false }
