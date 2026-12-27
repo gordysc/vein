@@ -26,7 +26,6 @@ send keystrokes to other apps.
 | Zoom in or out in this tab | Command-plus or Command-minus |
 | Reset this tab to 100% | Command-0 |
 | Show Downloads | Command-Option-L |
-| Settings… | Command-Comma |
 | Close the window | Command-Shift-W |
 
 Find searches visible text in the main HTML document. It ignores case
