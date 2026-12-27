@@ -29,7 +29,7 @@ with tempfile.TemporaryDirectory() as directory, serve(Pages) as url:
     subprocess.run(["bash", "tests/support/run-app.sh", sys.argv[1], "tests/TabSearchTest.m"],
                    env=dict(os.environ, VEIN_TEST_HOME=directory, VEIN_FIXTURE_URL=url,
                             VEIN_TEST_TIMEOUT="75"), check=True)
-    expected = [f"/page-{n}" for n in range(30)] + ["/private-a", "/private-b", "/changed"]
+    expected = [f"/page-{n}" for n in range(30)] + ["/private-a", "/private-b", "/private-c", "/changed"]
     if Pages.requests != Counter(expected):
         sys.exit("Unexpected tab search request count")
     check_artifacts(["tab-query-79", "private-query-79"], [home], optional_dirs=app_dirs(home))

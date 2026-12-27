@@ -123,6 +123,7 @@ VEIN_FEATURE(VeinTabSearch)
     VeinTabResult *previous = self.selection;
     NSMutableArray *matches = [NSMutableArray array];
     NSMutableSet *observed = [NSMutableSet set];
+    NSInteger oldRow = _table.selectedRow;
     NSInteger selected = -1;
     NSUInteger number = 0;
     for (VeinBrowser *browser in self.windows) {
@@ -157,17 +158,24 @@ VEIN_FEATURE(VeinTabSearch)
     _results = matches;
     [_table reloadData];
     if (selected < 0) [_table deselectAll:nil];
-    else [self selectRow:selected];
+    else {
+        [self selectRow:selected];
+        if (newQuery || selected != oldRow) [_table scrollRowToVisible:selected];
+    }
     _refreshing = NO;
-    [self updateSelection];
+    // Background title churn must not interrupt a user reading the list.
+    [self updateSelection:newQuery || (previous && selected < 0 && _sheet.keyWindow)];
 }
 
 - (void)selectRow:(NSInteger)row {
     [_table selectRowIndexes:[NSIndexSet indexSetWithIndex:row] byExtendingSelection:NO];
-    [_table scrollRowToVisible:row];
 }
 
-- (void)updateSelection {
+- (void)sheetBecameKey:(NSNotification *)note {
+    [self updateSelection:YES];
+}
+
+- (void)updateSelection:(BOOL)announce {
     VeinTabResult *result = self.selection;
     _button.enabled = result != nil;
     NSString *message;
@@ -178,7 +186,7 @@ VEIN_FEATURE(VeinTabSearch)
     } else {
         message = _status.stringValue = _results.count ? @"Choose a tab" : @"No matching tabs";
     }
-    if ((NSApp.keyWindow && NSApp.keyWindow != _sheet) || [_announcement isEqual:message]) return;
+    if (!announce || !_sheet.sheetParent || [_announcement isEqual:message]) return;
     _announcement = message;
     NSAccessibilityPostNotificationWithUserInfo(_sheet, NSAccessibilityAnnouncementRequestedNotification,
         @{NSAccessibilityAnnouncementKey: message, NSAccessibilityPriorityKey: @(NSAccessibilityPriorityMedium)});
@@ -195,8 +203,16 @@ VEIN_FEATURE(VeinTabSearch)
     return result.source;
 }
 
+- (NSString *)tableView:(NSTableView *)table toolTipForCell:(NSCell *)cell rect:(NSRectPointer)rect
+            tableColumn:(NSTableColumn *)column row:(NSInteger)row mouseLocation:(NSPoint)point {
+    if (row < 0 || row >= (NSInteger)_results.count) return nil;
+    VeinTabResult *result = _results[row];
+    if ([column.identifier isEqual:@"Location"]) return result.browser.window.title;
+    return [self tableView:table objectValueForTableColumn:column row:row];
+}
+
 - (void)tableViewSelectionDidChange:(NSNotification *)note {
-    if (!_refreshing) [self updateSelection];
+    if (!_refreshing) [self updateSelection:YES];
 }
 
 - (void)controlTextDidChange:(NSNotification *)note {
@@ -209,7 +225,10 @@ VEIN_FEATURE(VeinTabSearch)
     else if (command == @selector(moveDown:) || command == @selector(moveUp:)) {
         NSInteger last = (NSInteger)_results.count - 1;
         NSInteger next = _table.selectedRow + (command == @selector(moveDown:) ? 1 : -1);
-        if (last >= 0) [self selectRow:MAX(0, MIN(next, last))];
+        if (last >= 0) {
+            [self selectRow:MAX(0, MIN(next, last))];
+            [_table scrollRowToVisible:_table.selectedRow];
+        }
     } else return NO;
     return YES;
 }
@@ -244,6 +263,8 @@ VEIN_FEATURE(VeinTabSearch)
     dispatch_block_t restore = VeinCaptureFocus(_browser);
     [self buildSheet];
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    [center addObserver:self selector:@selector(sheetBecameKey:) name:NSWindowDidBecomeKeyNotification
+                 object:_sheet];
     for (NSString *name in @[VeinOpenBrowsersDidChangeNotification, VeinTabsDidChangeNotification]) {
         [center addObserver:self selector:@selector(changed:) name:name object:nil];
     }
@@ -279,6 +300,7 @@ VEIN_FEATURE(VeinTabSearch)
     _sheet.title = @"Search Tabs";
     _sheet.preventsApplicationTerminationWhenModal = NO;
     _sheet.restorable = NO;
+    _sheet.autorecalculatesKeyViewLoop = YES;
     _query = [VeinTextField textFieldWithString:@""];
     _query.placeholderString = @"Search by title or address";
     _query.accessibilityLabel = @"Search tabs";

@@ -37,23 +37,29 @@ static void Activate(VeinBrowser *browser) {
     }
 }
 
+static NSString *announcement;
+
 static NSWindow *Open(VeinBrowser *browser) {
     NSWindow *window = browser.window;
     Activate(browser);
     NSMenuItem *item = [NSApp.windowsMenu itemWithTitle:@"Search Tabs…"];
     CHECK(item && [item.keyEquivalent isEqual:@"A"]);
+    announcement = nil;
     CHECK([NSApp.mainMenu performKeyEquivalent:Key(window, @"A", NSEventModifierFlagCommand |
                                                     NSEventModifierFlagShift, 0)]);
     WAIT(window.attachedSheet);
     NSWindow *sheet = window.attachedSheet;
     NSTextField *query = Find(sheet.contentView, NSTextField.class, @"Search tabs");
     WAIT(query.currentEditor);
+    // A background launch may have no key window, as in the menu harness.
+    if (!sheet.keyWindow) {
+        [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidBecomeKeyNotification object:sheet];
+    }
     CHECK(!query.stringValue.length && Find(sheet.contentView, NSTableView.class, @"Open tabs"));
     return sheet;
 }
 
 // Capture the AppKit announcement request without needing VoiceOver or audio.
-static NSString *announcement;
 static void Record(id element, NSString *name, NSDictionary *info) {
     if ([name isEqual:NSAccessibilityAnnouncementRequestedNotification] && [element isKindOfClass:NSPanel.class]) {
         announcement = info[NSAccessibilityAnnouncementKey];
@@ -115,15 +121,26 @@ static void Escape(VeinBrowser *browser) {
 }
 
 static void CheckPrivate(VeinBrowser *browser) {
+    NSURLRequest *request = [NSURLRequest requestWithURL:URL(@"private-c")];
+    WKWebView *target = [Tabs(browser) openRequest:request background:YES];
+    WAIT(!target.loading && [target.title isEqual:@"Shared heading"]);
+    WKBackForwardListItem *item = target.backForwardList.currentItem;
+    NSArray *before = Visits();
     NSWindow *sheet = Open(browser);
     NSTableView *table = Filter(sheet, @"heading");
-    CHECK(table.numberOfRows == 1 && [Cell(table, 0, 2) hasSuffix:@"/private-a"]);
+    CHECK(table.numberOfRows == 2 && [Cell(table, 0, 2) hasSuffix:@"/private-a"]);
+    CHECK([Cell(table, 1, 2) hasSuffix:@"/private-c"]);
     Filter(sheet, @"private-b");
     CHECK(!table.numberOfRows);
     Filter(sheet, @"page-");
     CHECK(!table.numberOfRows);
     Filter(sheet, @"private-query-79");
     Escape(browser);
+    sheet = Open(browser);
+    Arrow(sheet, YES);
+    [sheet sendEvent:Key(sheet, @"\r", 0, 36)];
+    WAIT(!browser.window.attachedSheet && browser.webView == target && browser.window.firstResponder == target);
+    CHECK(target.backForwardList.currentItem == item && [before isEqual:Visits()]);
 }
 
 static void CheckKeyboard(VeinBrowser *browser, VeinBrowser *other) {
@@ -136,6 +153,7 @@ static void CheckKeyboard(VeinBrowser *browser, VeinBrowser *other) {
     NSWindow *sheet = Open(browser);
     NSTableView *table = Find(sheet.contentView, NSTableView.class, @"Open tabs");
     CHECK(table.numberOfRows == 30 && table.selectedRow == 0);
+    CHECK([announcement containsString:@"1 of 30"] && [announcement containsString:Cell(table, 0, 2)]);
     CHECK([Cell(table, 0, 0) containsString:@"This Window"]);
     CHECK([Cell(table, 15, 0) containsString:@"Window 2"]);
     for (int i = 0; i < 30; i++) {
@@ -155,6 +173,8 @@ static void CheckKeyboard(VeinBrowser *browser, VeinBrowser *other) {
     CHECK([announcement containsString:Cell(table, 1, 2)]);
     Arrow(sheet, NO);
     CHECK(table.selectedRow == 0 && [announcement containsString:@"1 of 30"]);
+    [sheet sendEvent:Key(sheet, @"\t", 0, 48)];
+    CHECK(sheet.firstResponder == table);
     Escape(browser);
     WAIT(address.currentEditor);
     CHECK([address.currentEditor.string isEqual:@"draft"] && browser.webView == original);
@@ -212,6 +232,15 @@ static void CheckChanges(VeinBrowser *browser, VeinBrowser *other) {
     [other.window close];
     WAIT(!table.numberOfRows && table.selectedRow == -1);
     Escape(browser);
+
+    // Close the target during dismissal, before the queued switch.
+    WKWebView *original = browser.webView;
+    sheet = Open(browser);
+    Filter(sheet, @"page-14");
+    [sheet sendEvent:Key(sheet, @"\r", 0, 36)];
+    [tabs closeWebViewWithoutConfirmation:tabs.webViews.lastObject];
+    WAIT(!browser.window.attachedSheet);
+    CHECK(browser.webView == original);
 }
 
 // Supply a saved address without making a request or loading a placeholder.
