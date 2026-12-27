@@ -1,0 +1,32 @@
+namespace vein
+
+// Each top-level WebKit commit can produce one visit on successful finish.
+// Reloads and back/forward navigations have their own commits.
+@export("vein_history_record")
+pub fn history_record(persistent: bool, finished_commit: bool, web_url: bool, credentials: bool) -> bool {
+    persistent && finished_commit && web_url && !credentials
+}
+
+// Foundation supplies case-folded UTF-8 for the current locale.
+@export("vein_history_matches")
+pub fn history_matches(title: [u8], url: [u8], query: [u8]) -> bool {
+    query.len() == 0 ||
+        std.bytes.find(title, 0, title.len(), query) < title.len() ||
+        std.bytes.find(url, 0, url.len(), query) < url.len()
+}
+
+test "history only accepts finished, persistent web visits without URL credentials" {
+    assert history_record(true, true, true, false)
+    assert !history_record(false, true, true, false)
+    assert !history_record(true, false, true, false)
+    assert !history_record(true, true, false, false)
+    assert !history_record(true, true, true, true)
+}
+
+test "history matches a substring in either field and shows all visits for an empty query" {
+    assert history_matches("news archive", "https://example.test/page", "arch")
+    assert history_matches("news archive", "https://example.test/page", "test/page")
+    assert history_matches("", "https://example.test", "")
+    assert !history_matches("news", "https://example.test", "archive")
+    assert !history_matches("news", "https://example.test", "shttp")
+}
