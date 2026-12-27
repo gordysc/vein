@@ -69,6 +69,8 @@ class Pages(BaseHTTPRequestHandler):
             page = """<title>Clean title</title><script>history.replaceState({}, '', '/clean')</script>"""
         elif self.path == "/untitled":
             page = '<a href="/link">Next</a>'
+        elif self.path == "/edit":
+            page = """<input autofocus onfocus="document.title='Editing'" oninput="location='/away'">"""
         elif self.path == "/long-title":
             page = "<title>" + "z" * 511 + "🌸x</title>"
         elif self.path == "/article":

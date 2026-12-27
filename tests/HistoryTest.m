@@ -183,6 +183,43 @@ static void CheckClearDuringLoad(VeinBrowser *browser) {
     [browser closeWebView:other];
 }
 
+static void CheckLeavePrompt(VeinBrowser *browser) {
+    WKWebView *view = browser.webView;
+    NSWindow *window = browser.window;
+    [view loadRequest:[NSURLRequest requestWithURL:URL(@"edit")]];
+    [window makeFirstResponder:view];
+    WAIT(!view.loading && Visits().count == 4 && [view.title isEqual:@"Editing"]);
+    [window sendEvent:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
+        timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber context:nil
+        characters:@"x" charactersIgnoringModifiers:@"x" isARepeat:NO keyCode:7]];
+    WAIT(Find(window.attachedSheet.contentView, NSButton.class, @"Leave"));
+    Click(window.attachedSheet.contentView, @"Cancel");
+    WAIT(!window.attachedSheet && !view.loading);
+
+    // Menu and sheet actions need not send mouse or key events to the
+    // browser window. Each explicit Open should still be able to ask again.
+    NSMenu *menu = [NSApp.mainMenu itemWithTitle:@"History"].submenu;
+    for (NSString *choice in @[@"Cancel", @"Leave"]) {
+        [menu update];
+        [menu performActionForItemAtIndex:[menu indexOfItemWithTitle:@"Show All History"]];
+        NSView *content = window.attachedSheet.contentView;
+        Search(Find(content, NSSearchField.class, nil), @"/background");
+        NSTableView *table = Find(content, NSTableView.class, nil);
+        CHECK(table.numberOfRows == 1);
+        [table selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
+        Click(content, @"Open");
+        WAIT(Find(window.attachedSheet.contentView, NSButton.class, @"Leave"));
+        Click(window.attachedSheet.contentView, choice);
+        WAIT(!window.attachedSheet);
+        if ([choice isEqual:@"Cancel"]) {
+            [view evaluateJavaScript:@"document.title = document.querySelector('input').value" completionHandler:nil];
+            WAIT(!view.loading && [view.title isEqual:@"x"]);
+            CHECK(Visits().count == 4);
+        }
+    }
+    WAIT(!view.loading && Visits().count == 5 && [view.URL isEqual:URL(@"background")]);
+}
+
 void VeinTest(VeinBrowser *browser) {
     WKWebView *view = browser.webView;
     WAIT(!view.loading && [browser isStartPage:view.URL]);
@@ -192,12 +229,13 @@ void VeinTest(VeinBrowser *browser) {
         WAIT(!view.loading && Visits().count == 3 && [Visits().lastObject[@"title"] isEqual:@"Café 3"]);
         CHECK([view.URL isEqual:URL(@"article")]);
         WAIT(!browser.addressField.currentEditor && [browser.addressField.stringValue isEqual:view.URL.absoluteString]);
+        CheckLeavePrompt(browser);
 
         Class history = NSClassFromString(@"VeinHistory");
         [[browser featureOfClass:history] showHistory:nil];
         NSView *content = browser.window.attachedSheet.contentView;
         NSTableView *table = Find(content, NSTableView.class, nil);
-        CHECK(table.numberOfRows == 3);
+        CHECK(table.numberOfRows == 5);
         CHECK([history clearHistoryWithError:NULL]);
         CHECK(table.numberOfRows == 0 && !Visits());
         CHECK([NSClassFromString(@"VeinProfile") objectForKey:@"bookmarks.items.v1" error:NULL]);

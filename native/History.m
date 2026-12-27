@@ -420,9 +420,16 @@ VEIN_FEATURE(VeinHistory)
         self.visits = nil;
         self.results = nil;
         if (url) {
-            VeinNavigation *navigation = [self.browser featureOfClass:VeinNavigation.class];
-            if ([navigation openURL:url]) [self.browser.window makeFirstResponder:self.browser.webView];
-            else restoreFocus();
+            // Let AppKit detach the sheet before requesting another leave
+            // prompt. A menu action may have bypassed the window's event monitor.
+            WKWebView *view = self.browser.webView;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (!view || view != self.browser.webView) return;
+                [self.browser prepareForNavigationCommand];
+                VeinNavigation *navigation = [self.browser featureOfClass:VeinNavigation.class];
+                if ([navigation openURL:url]) [self.browser.window makeFirstResponder:view];
+                else restoreFocus();
+            });
         } else {
             restoreFocus();
         }
