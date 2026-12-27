@@ -13,6 +13,8 @@ enum { VeinBookmarkMaxDepth = 32 };
 
 // Foundation + URL policy only. Does not load the destination.
 NSURL *_Nullable VeinBookmarkDestination(NSString *_Nullable text);
+// Fast canonical URL string matching VeinBookmarkDestination(text).absoluteString.
+NSString *_Nullable VeinBookmarkDestinationString(NSString *_Nullable text);
 
 // Main thread. A missing collection is empty. An unreadable one returns nil.
 // Pass the original snapshot back unchanged to commit an edit or import.
