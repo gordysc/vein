@@ -132,7 +132,10 @@ VEIN_FEATURE(VeinSession)
 }
 
 - (BOOL)canReopenClosedTab {
-    return _closed.count && _browser.webView.configuration.websiteDataStore.isPersistent;
+    NSWindow *window = _browser.window;
+    NSWindow *key = NSApp.keyWindow;
+    return _closed.count && !window.attachedSheet && !window.miniaturized &&
+           (!key || key == window) && _browser.webView.configuration.websiteDataStore.isPersistent;
 }
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
@@ -249,7 +252,9 @@ VEIN_FEATURE(VeinSession)
     if ([_pending objectForKey:view] == navigation) [_pending removeObjectForKey:view];
     NSString *text = [_provisional objectForKey:navigation];
     [_provisional removeObjectForKey:navigation];
-    if (text.length && view.configuration.websiteDataStore.isPersistent && [text isEqual:view.URL.absoluteString]) {
+    // A subsequent request may already own view.URL when this commit arrives.
+    NSURL *committed = view.backForwardList.currentItem.URL;
+    if (text.length && view.configuration.websiteDataStore.isPersistent && [text isEqual:committed.absoluteString]) {
         [_committedLoads setObject:navigation forKey:view];
         [_committed setObject:text forKey:view];
     } else {

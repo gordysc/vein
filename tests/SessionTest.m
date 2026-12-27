@@ -370,6 +370,21 @@ void VeinTest(VeinBrowser *browser) {
             modifierFlags:NSEventModifierFlagCommand | NSEventModifierFlagShift
             timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:browser.window.windowNumber
             context:nil characters:@"T" charactersIgnoringModifiers:@"T" isARepeat:NO keyCode:17];
+        NSWindow *sheet = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 160, 80)
+            styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+        [browser.window beginSheet:sheet completionHandler:nil];
+        WAIT(browser.window.attachedSheet == sheet);
+        [NSApp.mainMenu performKeyEquivalent:shortcut];
+        CHECK(tabs.webViews.count == 1 && !session.canReopenClosedTab);
+        [browser.window endSheet:sheet];
+        WAIT(!browser.window.attachedSheet);
+        [browser.window miniaturize:nil];
+        WAIT(browser.window.miniaturized);
+        [NSApp.mainMenu performKeyEquivalent:shortcut];
+        CHECK(tabs.webViews.count == 1);
+        [browser.window deminiaturize:nil];
+        WAIT(!browser.window.miniaturized);
+        [browser.window makeKeyAndOrderFront:nil];
         CHECK([NSApp.mainMenu performKeyEquivalent:shortcut]);
         WAIT(Loaded(browser.webView, @"/two"));
         [session reopenClosedTab:nil];
