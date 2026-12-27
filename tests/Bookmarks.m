@@ -230,7 +230,7 @@ static void Shortcut(VeinBrowser *browser, NSString *text, unsigned short code, 
 }
 
 static void CheckConcurrentEdits(VeinBrowser *browser) {
-    VeinBrowser *other = [VeinBrowser openWindowWithPrivateDataStore:nil];
+    VeinBrowser *other = [VeinBrowser openRegularWindow];
     VeinBookmarks *manager = [other featureOfClass:NSClassFromString(@"VeinBookmarks")];
     [manager showBookmarks:nil];
     Search(browser, @"Travel", 1);
@@ -257,6 +257,21 @@ static void CheckConcurrentEdits(VeinBrowser *browser) {
     Check([Bookmarks() isEqual:updated] && Shows(Sheet(browser), @"Bookmarks changed"));
     Click(browser, @"Cancel");
 
+    // The selected destination can change even if the page is unchanged.
+    Search(browser, @"Another page", 1);
+    Click(browser, @"Edit…");
+    NSPopUpButton *picker = DestinationPicker(browser);
+    [picker selectItemWithTitle:@"Travel › New title"];
+    Check([picker.selectedItem.representedObject isEqual:updated.lastObject[@"id"]]);
+    Click(other, @"Edit…");
+    SetTitle(other, @"Renamed destination");
+    Click(other, @"Save");
+    updated = Bookmarks();
+    Check([updated.lastObject[@"title"] isEqual:@"Renamed destination"]);
+    Click(browser, @"Save");
+    Check([Bookmarks() isEqual:updated] && Shows(Sheet(browser), @"Bookmarks changed"));
+    Click(browser, @"Cancel");
+
     // Changes to different records should both survive.
     Search(browser, @"Another page", 1);
     Click(browser, @"Edit…");
@@ -269,15 +284,30 @@ static void CheckConcurrentEdits(VeinBrowser *browser) {
     Check([Bookmarks()[4][@"title"] isEqual:@"First window"]);
     Check([Bookmarks()[1][@"title"] isEqual:@"Second window"]);
 
-    // Even a replacement with identical fields must not inherit selection.
-    Search(browser, @"New title", 1);
-    Search(other, @"New title", 1);
+    // Cancelling creation must not reselect a row edited in another window.
+    Search(browser, @"destination", 1);
+    Search(other, @"destination", 1);
+    Click(browser, @"New Folder…");
+    Click(other, @"Edit…");
+    SetTitle(other, @"Final destination");
+    Click(other, @"Save");
+    Click(browser, @"Cancel");
     NSTableView *table = Find(Sheet(browser), NSTableView.class, @"Bookmarks");
+    Check(table.numberOfRows == 1 && table.selectedRow == -1);
+    Click(browser, @"New Folder…");
+    Click(browser, @"Cancel");
+    table = Find(Sheet(browser), NSTableView.class, @"Bookmarks");
+    Check(table.selectedRow == -1);
+    Check(![(NSButton *)Find(Sheet(browser), NSButton.class, @"Remove") isEnabled]);
+
+    // Even a replacement with identical fields must not inherit selection.
+    Search(browser, @"Final destination", 1);
     Check(table.selectedRow == 0);
     Click(other, @"Remove");
     Click(other, @"Remove Folder");
     Click(other, @"New Folder…");
-    SetTitle(other, @"New title");
+    [DestinationPicker(other) selectItemWithTitle:@"Travel"];
+    SetTitle(other, @"Final destination");
     Click(other, @"Save");
     Check(table.numberOfRows == 1 && table.selectedRow == -1);
     Check(![(NSButton *)Find(Sheet(browser), NSButton.class, @"Remove") isEnabled]);
@@ -314,10 +344,25 @@ static void CheckFolders(VeinBrowser *browser, VeinBookmarks *feature, NSString 
     Search(browser, @"", 2);
     Check([Bookmarks() isEqual:legacy]);
     Check(Find(Sheet(browser), NSButton.class, @"New Folder…"));
+    Search(browser, @"/p0/", 2);
+    NSTableView *list = Find(Sheet(browser), NSTableView.class, @"Bookmarks");
+    [list selectRowIndexes:[NSIndexSet indexSetWithIndex:1] byExtendingSelection:NO];
+    Click(browser, @"New Folder…");
+    Click(browser, @"Cancel");
+    list = Find(Sheet(browser), NSTableView.class, @"Bookmarks");
+    NSSearchField *filter = Find(Sheet(browser), NSSearchField.class, @"Search bookmarks");
+    BOOL restored = list.selectedRow == 1 && [filter.stringValue isEqual:@"/p0/"];
+    if (!restored) fprintf(stderr, "Cancel did not restore the selected search result\n");
+    Check([Bookmarks() isEqual:legacy]);
     Click(browser, @"New Folder…");
     NSTextField *title = Find(Sheet(browser), NSTextField.class, @"Title");
     title.stringValue = @"Travel";
     Click(browser, @"Save");
+    list = Find(Sheet(browser), NSTableView.class, @"Bookmarks");
+    filter = Find(Sheet(browser), NSSearchField.class, @"Search bookmarks");
+    BOOL revealed = !filter.stringValue.length && list.numberOfRows == 3 && list.selectedRow == 2;
+    if (!revealed) fprintf(stderr, "Created folder hidden or unselected\n");
+    Check(restored && revealed);
     NSArray *saved = Bookmarks();
     Check(saved.count == 3 && [saved[2][@"title"] isEqual:@"Travel"] && !saved[2][@"url"]);
     for (NSUInteger i = 0; i < legacy.count; i++) {
