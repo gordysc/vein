@@ -185,6 +185,18 @@ static void CheckOverflow(VeinBrowser *browser, VeinTabs *tabs) {
     DragToEdge(button, NO);
     CHECK([tabs.webViews isEqual:original]);
     CHECK(browser.webView == first && [tabs accessoriesForWebView:first] == accessories);
+    // A drag past the boundary must stop at the last pinned slot.
+    [tabs setPinned:YES forWebView:first];
+    [tabs setPinned:YES forWebView:original[1]];
+    start = [button convertPoint:NSMakePoint(40, 10) toView:nil];
+    drop = NSMakePoint(start.x + 3 * NSWidth(tab.bounds), start.y);
+    [NSApp postEvent:Mouse(window, NSEventTypeLeftMouseUp, drop) atStart:YES];
+    [NSApp postEvent:Mouse(window, NSEventTypeLeftMouseDragged, drop) atStart:YES];
+    [button mouseDown:Mouse(window, NSEventTypeLeftMouseDown, start)];
+    CHECK(tabs.webViews[1] == first && tabs.webViews.firstObject == original[1]);
+    [tabs setPinned:NO forWebView:original[1]];
+    [tabs setPinned:NO forWebView:first];
+    CHECK([tabs.webViews isEqual:original]);
     CancelDrag(browser, tabs);
     DropBackground(browser, tabs);
     for (WKWebView *view in original) if (view != first) [tabs closeWebViewWithoutConfirmation:view];

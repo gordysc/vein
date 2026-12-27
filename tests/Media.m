@@ -124,6 +124,12 @@ void VeinTest(VeinBrowser *browser) {
     check(evaluate(view, @"!window.webkit?.messageHandlers?.veinMedia"),
           @"isolated media bridge");
     WKWebView *other = [tabs openRequest:nil background:NO];
+    NSRect frame = browser.window.frame;
+    [browser.window setContentSize:browser.window.contentMinSize];
+    [tabs setPinned:YES forWebView:view];
+    [browser.window.contentView layoutSubtreeIfNeeded];
+    check([tabs accessoriesForWebView:view] == strip && !NSIsEmptyRect(speaker.visibleRect),
+          @"pinned tab keeps its speaker in a narrow window");
     [speaker performClick:nil];
     until(@"mute background tab", ^BOOL{
         return evaluate(view, @"sound.muted && !sound.paused") && [speaker.accessibilityLabel isEqual:@"Unmute Tab"];
@@ -133,6 +139,9 @@ void VeinTest(VeinBrowser *browser) {
     check([tabs moveWebView:view toBrowser:destination], @"move background player");
     check(speaker.window == destination.window && destination.webView == view &&
           [speaker.accessibilityLabel isEqual:@"Unmute Tab"], @"speaker follows muted player");
+    [[destination featureOfClass:VeinTabs.class] setPinned:NO forWebView:view];
+    check(!speaker.hidden && [speaker.accessibilityLabel isEqual:@"Unmute Tab"], @"unpin preserves mute");
+    [browser.window setFrame:frame display:YES];
     evaluate(view, @"sound.muted = false; true");
     until(@"keep tab muted on page volume changes", ^BOOL{ return evaluate(view, @"sound.muted"); });
     [speaker performClick:nil];
