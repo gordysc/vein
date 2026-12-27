@@ -83,9 +83,17 @@ A separate disposable build with #8 verified the error group's accessible
 name and role, and that F6 reached a visible recovery button and returned
 to the address field. All nine recovery steps passed.
 
-The tab test simulates a drag. The editing test uses a disposable
-pasteboard. A manual drag while the tab strip scrolls and a check of
-**Copy Link** on the macOS clipboard are still pending.
+The tab test uses synthetic events to drag past both edges, drop in a
+scrolled strip and cancel with Escape while another tab closes. The
+editing test uses a disposable pasteboard. A check of **Copy Link** on
+the macOS clipboard is still pending.
+
+The physical pointer walkthrough is pending at both 1× and 2× display
+scales. On an isolated desktop, narrow the window and open seven tabs.
+Hold a tab at each edge until the strip stops scrolling. Check that the
+grabbed spot follows the pointer, then drop in the first, middle and last
+positions. Repeat with Escape and check the order, focus and page state.
+Try **Move Tab Left** and **Move Tab Right** from the tab menu as well.
 
 Manual keyboard traversal, Command-W in a separate key panel, spoken
 VoiceOver output including failure announcements, and system-wide text
