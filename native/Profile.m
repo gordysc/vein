@@ -5,6 +5,7 @@
 
 extern uint64_t vein_profile_version(void);
 extern bool vein_profile_can_open(bool missing, bool alreadyOpen, uint64_t version);
+extern bool vein_profile_can_migrate(bool alreadyOpen, uint64_t version);
 
 // One process owns the profile, including the corresponding WebKit store.
 // Lock a separate file because atomic writes replace the plist's inode.
@@ -21,23 +22,29 @@ static NSError *profileError(NSString *message) {
                           userInfo:@{NSLocalizedDescriptionKey: message}];
 }
 
-static BOOL commit(NSDictionary *profile, NSError **error) {
+static BOOL commit(NSDictionary *profile, BOOL migrating, NSError **error) {
     if (![NSPropertyListSerialization propertyList:profile isValidForFormat:NSPropertyListBinaryFormat_v1_0]) {
         if (error) *error = profileError(@"Vein cannot save this type of record.");
         return NO;
     }
     NSData *data = [NSPropertyListSerialization dataWithPropertyList:profile
                        format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
-    // Never keep old browsing records after a successful deletion. The
-    // primary is authoritative and remains intact if replacement fails.
-    if (data && (unlink(recovery.fileSystemRepresentation) == 0 || errno == ENOENT) &&
-        [data writeToURL:file options:NSDataWritingAtomic error:nil]) {
+    // Migration only changes the envelope. Keep the V1 mirror until the
+    // primary is replaced. Ordinary writes may delete browsing records,
+    // so they must remove the old mirror first.
+    NSError *failure = nil;
+    if (data && (migrating || unlink(recovery.fileSystemRepresentation) == 0 || errno == ENOENT) &&
+        [data writeToURL:file options:NSDataWritingAtomic error:&failure]) {
         // A full disk can prevent this extra copy, even after a successful
         // commit. Only offer it when it exists.
         [data writeToURL:recovery options:NSDataWritingAtomic error:nil];
         return YES;
     }
-    if (error) *error = profileError(@"Vein could not save the profile. Check available space and permissions.");
+    if (error) {
+        BOOL full = [failure.domain isEqual:NSCocoaErrorDomain] && failure.code == NSFileWriteOutOfSpaceError;
+        *error = profileError(full ? @"Vein could not save the profile. Free up disk space and try again." :
+                              @"Vein could not save the profile. Check available space and permissions.");
+    }
     return NO;
 }
 
@@ -50,7 +57,7 @@ static NSDictionary *readProfile(NSError **error) {
         NSUUID *fresh = NSUUID.UUID;
         NSDictionary *profile = @{@"version": @(vein_profile_version()),
                                   @"store": fresh.UUIDString, @"records": @{}};
-        if (!commit(profile, error)) return nil;
+        if (!commit(profile, NO, error)) return nil;
         identifier = fresh;
         return profile;
     }
@@ -67,8 +74,18 @@ static NSDictionary *readProfile(NSError **error) {
         // WebKit rejects the all-zero identifier. Never switch stores mid-session.
         BOOL validStore = saved && ![saved.UUIDString isEqual:@"00000000-0000-0000-0000-000000000000"] &&
                           (!identifier || [identifier isEqual:saved]);
-        if (validStore && [profile[@"records"] isKindOfClass:NSDictionary.class] &&
-            integer && vein_profile_can_open(false, identifier != nil, [version unsignedLongLongValue])) {
+        if (validStore && [profile[@"records"] isKindOfClass:NSDictionary.class] && integer) {
+            uint64_t schema = [version unsignedLongLongValue];
+            if (vein_profile_can_migrate(identifier != nil, schema)) {
+                NSMutableDictionary *updated = [profile mutableCopy];
+                updated[@"version"] = @(vein_profile_version());
+                if (!commit(updated, YES, error)) return nil;
+                profile = updated;
+            } else if (!vein_profile_can_open(false, identifier != nil, schema)) {
+                if (error) *error = profileError(@"Vein cannot use this profile version. "
+                                                 "Quit Vein and reopen it with a compatible version.");
+                return nil;
+            }
             identifier = saved;
             return profile;
         }
@@ -145,7 +162,7 @@ VEIN_FEATURE(VeinProfile)
     NSMutableDictionary *records = [profile[@"records"] mutableCopy];
     records[key] = value;
     profile[@"records"] = records;
-    return commit(profile, error);
+    return commit(profile, NO, error);
 }
 
 - (instancetype)initWithBrowser:(VeinBrowser *)browser {
