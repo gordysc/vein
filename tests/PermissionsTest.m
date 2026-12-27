@@ -54,10 +54,18 @@
 @interface PermissionBrowser : NSObject
 @property(nonatomic) PermissionWindow *window;
 @property(nonatomic) NSStackView *trailingControls;
+@property(nonatomic) NSTextField *addressField;
 @property(nonatomic) PermissionView *webView;
 @property(nonatomic) NSArray *features;
 @end
 @implementation PermissionBrowser
+- (id)featureOfClass:(Class)type {
+    for (id feature in self.features) {
+        if ([feature isKindOfClass:type]) return feature;
+    }
+    return nil;
+}
+- (void)focusAddress { [self.window makeFirstResponder:self.addressField]; }
 @end
 
 static AVAuthorizationStatus video = AVAuthorizationStatusAuthorized;
@@ -136,6 +144,8 @@ void VeinTest(VeinBrowser *browser) {
         styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
     host.window.releasedWhenClosed = NO;
     [host.window orderFront:nil];
+    host.addressField = [NSTextField textFieldWithString:@""];
+    [host.window.contentView addSubview:host.addressField];
     host.trailingControls = [NSStackView new];
     permissions = [[simulation alloc] initWithBrowser:(id)host];
     contexts = [[NSClassFromString(@"VeinContexts") alloc] initWithBrowser:(id)host];
