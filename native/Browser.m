@@ -204,6 +204,9 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
         if ([feature respondsToSelector:@selector(windowWillClose)]) [feature windowWillClose];
     }
     for (WKWebView *view in _views.allObjects) [self closeWebView:view];
+    for (id<VeinFeature> feature in _features) {
+        if ([feature respondsToSelector:@selector(didCloseAllWebViews)]) [feature didCloseAllWebViews];
+    }
     [openWindows removeObject:self];
 }
 

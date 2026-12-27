@@ -176,10 +176,19 @@ static void testRestart(VeinBrowser *normal) {
     waitUntil(^BOOL{ return !normal.webView.loading && [normal.webView.URL isEqual:site(@"normal")]; });
     VeinTabs *tabs = [normal featureOfClass:NSClassFromString(@"VeinTabs")];
     CHECK(tabs.webViews.count == 1);
-    VeinBrowser *fresh = newPrivateWindow();
-    visit(fresh.webView, @"vein-private-22-visit/restart");
-    checkState(fresh.webView, @"guest", @"empty");
-    [fresh.window close];
+    // Neither the server nor the page seeds credentials on this launch.
+    checkState(normal.webView, @"normal", @"normal");
+    __weak VeinBrowser *closedBrowser;
+    __weak WKWebView *closedView;
+    @autoreleasepool {
+        VeinBrowser *fresh = newPrivateWindow();
+        closedBrowser = fresh;
+        closedView = fresh.webView;
+        visit(fresh.webView, @"vein-private-22-visit/restart");
+        checkState(fresh.webView, @"guest", @"empty");
+        [fresh.window close];
+    }
+    waitUntil(^BOOL{ return !closedBrowser && !closedView; });
     VeinTestPass(normal);
 }
 

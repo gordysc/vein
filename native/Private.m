@@ -55,13 +55,14 @@ VEIN_FEATURE(VeinPrivate)
     alert.informativeText =
         @"Private windows share a temporary session separate from your normal logins. "
          "Closing the last one clears its cookies, site storage, cache and permissions. "
-         "Vein keeps these visits out of history, closed tabs, session recovery and the downloads list.\n\n"
-         "Files you save and bookmarks you add stay on disk. Websites can still see your IP address "
+         "Vein keeps these visits out of history, closed tabs and session recovery.\n\n"
+         "Downloads appear only in their private window until it closes. "
+         "Files you save and bookmarks you add stay on disk.\n\nWebsites can still see your IP address "
          "and what you do on their sites. Signing in can identify you.";
     [alert beginSheetModalForWindow:_browser.window completionHandler:nil];
 }
 
-- (void)windowWillClose {
+- (void)didCloseAllWebViews {
     if (!_browser.privateBrowsing) return;
     _browser = nil;
     BOOL discard = vein_private_session(privateWindows, false) == DiscardSession;

@@ -51,6 +51,8 @@ NS_ASSUME_NONNULL_BEGIN
 // If returning NSTerminateLater, reply to NSApp once for the entire app.
 - (NSApplicationTerminateReply)applicationShouldTerminate;
 - (void)windowWillClose;
+// After the window has detached and stopped every web view.
+- (void)didCloseAllWebViews;
 @end
 
 // Use inside @implementation. Registration order is unspecified.

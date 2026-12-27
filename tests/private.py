@@ -11,6 +11,8 @@ from fixtures.serve import serve
 
 
 class Site(BaseHTTPRequestHandler):
+    restarted = False
+
     def do_GET(self):
         login = "guest"
         for cookie in self.headers.get("Cookie", "").split("; "):
@@ -42,16 +44,18 @@ class Site(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Type", "text/html; charset=utf-8")
-        if self.path in ("/normal", "/vein-private-22-visit/login"):
+        seed_storage = ""
+        if not self.restarted and self.path in ("/normal", "/vein-private-22-visit/login"):
             value = "vein-private-22-login" if private else "normal"
-            self.send_header("Set-Cookie", f"session={value}; HttpOnly; Path=/; SameSite=Lax")
+            self.send_header("Set-Cookie", f"session={value}; HttpOnly; Path=/; SameSite=Lax; Max-Age=3600")
+            storage = "vein-private-22-storage" if private else "normal"
+            seed_storage = f"localStorage.test = '{storage}';"
         self.end_headers()
         title = "vein-private-22-title" if private else self.path[1:]
         self.wfile.write(f"""<!doctype html><title>{title}</title>
             <script>
             const login = '{login}';
-            if (location.pathname === '/normal') localStorage.test = 'normal';
-            if (location.pathname.endsWith('/login')) localStorage.test = 'vein-private-22-storage';
+            {seed_storage}
             </script>""".encode())
 
 
@@ -70,4 +74,5 @@ with serve(Site) as url:
     assert "vein-private-22" not in str(records)
     assert [item["url"] for item in records["bookmarks.items.v1"]] == [url + "saved"]
     assert (Path(env["VEIN_TEST_HOME"]) / "saved.txt").read_bytes() == b"saved file"
+    Site.restarted = True
     subprocess.run(command, check=True, env=dict(env, VEIN_PRIVATE_RESTART="1"))
