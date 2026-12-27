@@ -4,6 +4,7 @@
 #import "Profile.h"
 #import <AVFoundation/AVFoundation.h>
 #import <objc/runtime.h>
+#import <sys/stat.h>
 
 #define CHECK(ok) do { if (!(ok)) { fprintf(stderr, "Permission check failed at %d\n", __LINE__); exit(1); } } while (0)
 
@@ -14,9 +15,11 @@
 @property(nonatomic) WKWebViewConfiguration *configuration;
 @property(nonatomic) WKMediaCaptureState cameraCaptureState;
 @property(nonatomic) WKMediaCaptureState microphoneCaptureState;
+@property(nonatomic) BOOL delayCameraStop;
 @end
 @implementation PermissionView
 - (void)setCameraCaptureState:(WKMediaCaptureState)state completionHandler:(dispatch_block_t)done {
+    if (self.delayCameraStop && state == WKMediaCaptureStateNone) return;
     self.cameraCaptureState = state;
     if (done) done();
 }
@@ -38,13 +41,18 @@
 @end
 
 @interface PermissionWindow : NSWindow
+@property(nonatomic) NSError *presentedError;
 @end
 @implementation PermissionWindow
 - (BOOL)isKeyWindow { return YES; }
+- (BOOL)presentError:(NSError *)error {
+    self.presentedError = error;
+    return YES;
+}
 @end
 
 @interface PermissionBrowser : NSObject
-@property(nonatomic) NSWindow *window;
+@property(nonatomic) PermissionWindow *window;
 @property(nonatomic) NSStackView *trailingControls;
 @property(nonatomic) PermissionView *webView;
 @property(nonatomic) NSArray *features;
@@ -105,11 +113,11 @@ static PermissionView *Tab(NSString *address, BOOL persistent) {
     return tab;
 }
 
-static NSPopUpButton *ChoicesIn(NSView *view) {
-    if ([view isKindOfClass:NSPopUpButton.class]) return (id)view;
+static id ControlIn(NSView *view, Class type, NSString *title) {
+    if ([view isKindOfClass:type] && (!title || [[(NSButton *)view title] isEqual:title])) return view;
     for (NSView *child in view.subviews) {
-        NSPopUpButton *list = ChoicesIn(child);
-        if (list) return list;
+        id control = ControlIn(child, type, title);
+        if (control) return control;
     }
     return nil;
 }
@@ -188,9 +196,23 @@ void VeinTest(VeinBrowser *browser) {
     [stop performClick:nil];
     CHECK(stop.hidden && a.cameraCaptureState == WKMediaCaptureStateNone);
     Request(a, camera, YES); Expect(WKPermissionDecisionDeny);
+    WKNavigation *old = (id)[NSObject new];
+    NSError *cancelled = [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorCancelled userInfo:nil];
+    [permissions webView:(id)a didStartProvisionalNavigation:old];
+    [permissions webView:(id)a didFailProvisionalNavigation:old withError:cancelled];
+    Request(a, camera, YES); Expect(WKPermissionDecisionDeny);
     a.cameraCaptureState = WKMediaCaptureStateActive;
     CHECK(stop.hidden && a.cameraCaptureState == WKMediaCaptureStateNone);
     [permissions webView:(id)a didCommitNavigation:nil];
+    Request(a, camera, YES); Expect(WKPermissionDecisionGrant);
+    a.cameraCaptureState = WKMediaCaptureStateActive;
+    a.delayCameraStop = YES;
+    [permissions willHideWebView:(id)a];
+    CHECK(stop.hidden);
+    [permissions didShowWebView:(id)a];
+    CHECK(!stop.hidden && a.cameraCaptureState == WKMediaCaptureStateActive);
+    a.delayCameraStop = NO;
+    a.cameraCaptureState = WKMediaCaptureStateNone;
     Request(a, camera, YES); Expect(WKPermissionDecisionGrant);
     a.cameraCaptureState = WKMediaCaptureStateActive;
     [permissions willHideWebView:(id)a];
@@ -199,9 +221,7 @@ void VeinTest(VeinBrowser *browser) {
     Request(a, camera, YES); Expect(WKPermissionDecisionDeny);
     prompt = Request(b, camera, YES);
     CHECK([prompt.informativeText containsString:second]);
-    WKNavigation *old = (id)[NSObject new];
     WKNavigation *latest = (id)[NSObject new];
-    NSError *cancelled = [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorCancelled userInfo:nil];
     [permissions webView:(id)b didStartProvisionalNavigation:old];
     Expect(WKPermissionDecisionDeny);
     [permissions webView:(id)b didStartProvisionalNavigation:latest];
@@ -236,7 +256,7 @@ void VeinTest(VeinBrowser *browser) {
     host.webView = a;
     [permissions showPermissions:nil];
     NSWindow *sheet = host.window.attachedSheet;
-    NSPopUpButton *list = ChoicesIn(sheet.contentView);
+    NSPopUpButton *list = ControlIn(sheet.contentView, NSPopUpButton.class, nil);
     CHECK(list.numberOfItems == 2 && [list.selectedItem.title containsString:first]);
     CHECK([list.selectedItem.title containsString:@"Allow camera"]);
     [host.window endSheet:sheet returnCode:NSAlertSecondButtonReturn];
@@ -255,7 +275,26 @@ void VeinTest(VeinBrowser *browser) {
     Class profile = NSClassFromString(@"VeinProfile");
     CHECK([profile setObject:@"invalid" forKey:@"permissions.media" error:NULL]);
     Request(a, camera, YES); Expect(WKPermissionDecisionDeny);
-    CHECK([api resetOrigins:nil error:NULL]);
+    [permissions showPermissions:nil];
+    NSButton *forget = ControlIn(host.window.attachedSheet.contentView, NSButton.class, @"Forget All");
+    CHECK(forget);
+    [forget performClick:nil];
+    end = [NSDate dateWithTimeIntervalSinceNow:3];
+    while (host.window.attachedSheet || ![api decisionsWithError:NULL]) {
+        CHECK(end.timeIntervalSinceNow > 0);
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    }
+    // Force an atomic write failure while keeping the disposable profile readable.
+    NSString *home = NSProcessInfo.processInfo.environment[@"CFFIXED_USER_HOME"];
+    NSString *directory = [home stringByAppendingPathComponent:@"Library/Application Support/Vein"];
+    prompt = Request(a, camera, YES);
+    CHECK(prompt.showsSuppressionButton);
+    prompt.suppressionButton.state = NSControlStateValueOn;
+    CHECK(chmod(directory.fileSystemRepresentation, 0500) == 0);
+    [host.window endSheet:prompt.window returnCode:NSAlertSecondButtonReturn];
+    Expect(WKPermissionDecisionDeny);
+    CHECK(chmod(directory.fileSystemRepresentation, 0700) == 0);
+    CHECK(host.window.presentedError && ![api decisionsWithError:NULL].count);
     CHECK(Request(a, mic, YES));
     [permissions webViewWebContentProcessDidTerminate:(id)a];
     Expect(WKPermissionDecisionDeny);

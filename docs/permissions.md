@@ -19,7 +19,8 @@ uncommitted pages, origin mismatches and overlapping prompts.
 - **Vein → Site Permissions…** lists each saved choice. Select one and
   choose **Forget Selected**. This stops capture and dismisses pending
   requests for that origin in normal windows, keeping other saved choices.
-  The next request for the forgotten device requires a new decision.
+  Vein asks again on the next eligible request. If you pressed **Stop**,
+  the current page stays blocked until a new document loads.
 - The toolbar shows **Stop camera**, **Stop microphone** or **Stop camera
   and microphone** for active or muted capture. Stopping ends capture in
   this tab and blocks those devices until the next document commits, even

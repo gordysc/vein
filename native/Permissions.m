@@ -181,7 +181,7 @@ invalid:
         }
     }
     if (list.numberOfItems) {
-        alert.informativeText = @"Forgetting a choice stops capture for that site. Vein will ask again.";
+        alert.informativeText = @"Forgetting a choice stops capture for that site. If you pressed Stop, the current page stays blocked until you reload or navigate.";
         alert.accessoryView = list;
         [alert addButtonWithTitle:@"Forget Selected"];
     } else if (error) {
