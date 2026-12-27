@@ -2,7 +2,7 @@
 // A highlight leaves the page's selection, text and event handlers intact.
 const cleanup = Symbol.for('vein.find.cleanup');
 globalThis[cleanup]?.();
-if (!query || !document.body) return 0;
+if (!query.trim() || !document.body) return 0;
 
 const literal = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // HTML commonly folds indentation and line breaks into a single space.
@@ -66,6 +66,7 @@ if (match) {
         delete globalThis[cleanup];
     };
     addEventListener('pagehide', globalThis[cleanup]);
+    if (!scrollToMatch) return count;
 
     // Centre the range itself, from the innermost pane outwards. A long
     // paragraph or pre can span a pane while its match is entirely hidden.
@@ -77,10 +78,12 @@ if (match) {
     }
     for (let el = match.startContainer.parentElement; el && el !== document.scrollingElement;
          el = el.parentElement) {
-        if (el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight) continue;
-        const box = el.getBoundingClientRect();
-        reveal(el, box.left + el.clientLeft + el.clientWidth / 2,
-                   box.top + el.clientTop + el.clientHeight / 2);
+        if (el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight) {
+            const box = el.getBoundingClientRect();
+            reveal(el, box.left + el.clientLeft + el.clientWidth / 2,
+                       box.top + el.clientTop + el.clientHeight / 2);
+        }
+        if (getComputedStyle(el).position === 'fixed') return count;
     }
     reveal(window, innerWidth / 2, innerHeight / 2);
 }

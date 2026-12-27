@@ -82,6 +82,9 @@ void VeinTest(VeinBrowser *browser) {
     // search run in the page world. No external site or shared pasteboard.
     Page(first, @"document.querySelectorAll('style').forEach(s => s.remove());"
                 "document.body.innerHTML = '<p>Needle   nee<b>dle</b></p><p hidden>needle</p>"
+                "<details><summary>Closed</summary><p>needle</p></details>"
+                "<div style=\"content-visibility:hidden\"><p>needle</p></div>"
+                "<p style=\"position:fixed;top:10px\">Pinned</p>"
                 "<p style=\"margin-top:200vh\">NEEDLE</p><p>a.b axb</p>"
                 "<div style=\"width:3em\"><a>alpha</a> <a>beta</a></div>"
                 "<div id=\"pane\" style=\"width:180px;height:100px;overflow:auto\">"
@@ -112,6 +115,12 @@ void VeinTest(VeinBrowser *browser) {
                        " && p.top >= 0 && p.bottom <= innerHeight") boolValue]);
     Type(browser, @"' + [absent]");
     CheckMatch(browser, @"No matches", @"");
+    Type(browser, @"   ");
+    CheckMatch(browser, @"No matches", @"");
+    NSNumber *before = Page(first, @"scrollY");
+    Type(browser, @"Pinned");
+    CheckMatch(browser, @"1 of 1", @"Pinned");
+    Check([Page(first, @"scrollY") isEqual:before]);
     Type(browser, @"a.b");
     CheckMatch(browser, @"1 of 1", @"a.b");
     Type(browser, @"need");
@@ -171,12 +180,23 @@ void VeinTest(VeinBrowser *browser) {
     Key(window, @"f", 3, cmd);
     Type(browser, @"Next");
     CheckMatch(browser, @"1 of 1", @"Next");
-    Page(first, @"history.pushState({}, '', '/other'); true");
-    Check(WaitFor(^BOOL { return !Field(browser.topRows, @"Find on Page"); }));
-    Check(!Highlight(first).length);
-    Key(window, @"f", 3, cmd);
-    Type(browser, @"Next");
-    CheckMatch(browser, @"1 of 1", @"Next");
+    // Scroll tracking must not send the remaining keystrokes into the page.
+    Page(first, @"const passage = document.createElement('p'); passage.textContent = 'Passage';"
+                "passage.style.marginTop = '220vh'; document.body.append(passage);"
+                "window.onscroll = () => { if (scrollY > 0) history.replaceState({}, '', '/passage'); }; true");
+    Type(browser, @"Pass");
+    Check(WaitFor(^BOOL { return [first.URL.path isEqual:@"/passage"]; }));
+    CheckMatch(browser, @"1 of 1", @"Pass");
+    NSTextField *field = Field(browser.topRows, @"Find on Page");
+    Check([field.stringValue isEqual:@"Pass"] && field.currentEditor == window.firstResponder);
+    [field.currentEditor insertText:@"age"];
+    CheckMatch(browser, @"1 of 1", @"Passage");
+    Page(first, @"window.onscroll = null; passage.textContent = 'New route';"
+                "history.pushState({}, '', '/other'); true");
+    CheckMatch(browser, @"No matches", @"");
+    Check([field.stringValue isEqual:@"Passage"] && field.currentEditor == window.firstResponder);
+    Type(browser, @"New route");
+    CheckMatch(browser, @"1 of 1", @"New route");
     [window makeFirstResponder:first];
     Key(window, @"\e", 53, 0);
     Check(WaitFor(^BOOL { return !Field(browser.topRows, @"Find on Page"); }));

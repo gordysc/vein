@@ -4,6 +4,10 @@
 int64_t vein_find_position(int64_t total, int64_t moves);
 int32_t vein_page_zoom(int32_t percent, int32_t direction);
 
+typedef NS_ENUM(NSUInteger, FindRequest) {
+    FindIdle, FindRefresh, FindReveal
+};
+
 @interface VeinFind : NSObject <VeinNavigationObserver, NSTextFieldDelegate, NSMenuItemValidation>
 @end
 
@@ -18,6 +22,7 @@ int32_t vein_page_zoom(int32_t percent, int32_t direction);
     __weak WKWebView *_searchedView;
     NSUInteger _generation;
     BOOL _searching;
+    FindRequest _pending;
     int64_t _total;
     int64_t _moves;
 }
@@ -106,11 +111,13 @@ VEIN_FEATURE(VeinFind)
     [_query selectText:nil];
 }
 
-// History API changes can replace the page's text without a WebKit load.
+// A route can replace the text, or simply track our own scroll. Refresh
+// without changing focus or scrolling again. Loads close Find separately.
 - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
                        change:(NSDictionary *)change context:(void *)context {
     if (object == _searchedView && [keyPath isEqual:@"URL"]) {
-        if (![change[NSKeyValueChangeOldKey] isEqual:_searchedView.URL]) [self hideFindForView:_searchedView];
+        if (_query.stringValue.length && ![change[NSKeyValueChangeOldKey] isEqual:_searchedView.URL])
+            [self search:FindRefresh];
     } else {
         [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
     }
@@ -120,11 +127,14 @@ VEIN_FEATURE(VeinFind)
     if (!view || view != _searchedView) return;
     ++_generation;
     _searching = NO;
+    _pending = FindIdle;
     [view removeObserver:self forKeyPath:@"URL"];
     [view evaluateJavaScript:@"globalThis[Symbol.for('vein.find.cleanup')]?.()"
                      inFrame:nil inContentWorld:_world completionHandler:nil];
     _searchedView = nil;
-    if (_query.currentEditor) [_browser.window makeFirstResponder:view];
+    NSResponder *first = _browser.window.firstResponder;
+    if (_query.currentEditor || ([first isKindOfClass:NSView.class] && [(NSView *)first isDescendantOf:_bar]))
+        [_browser.window makeFirstResponder:view];
     [_bar removeFromSuperview];
     _query.stringValue = @"";
     _status.stringValue = @"";
@@ -146,11 +156,15 @@ VEIN_FEATURE(VeinFind)
 }
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)view { [self hideFindForView:view]; }
 
-- (void)search {
+- (void)search:(FindRequest)request {
     WKWebView *view = _searchedView;
-    // One scan per session at a time. Its callback picks up the latest
-    // query and move count, so key repeats cannot queue a scan per event.
-    if (!view || _searching) return;
+    if (!view) return;
+    // Keep at most one pending scan. A user action takes precedence over
+    // a passive URL refresh, even if both arrive during the same scan.
+    if (_searching) {
+        _pending = MAX(_pending, request);
+        return;
+    }
     NSUInteger generation = _generation;
     NSString *query = _query.stringValue;
     int64_t position = vein_find_position(_total ?: 1, _moves);
@@ -162,12 +176,15 @@ VEIN_FEATURE(VeinFind)
     // WebKit's findString: only reports a boolean. Count and highlight
     // together in an isolated world, passing the literal as data.
     _searching = YES;
-    [view callAsyncJavaScript:_script arguments:@{@"query": query, @"position": @(position)}
+    NSDictionary *arguments = @{@"query": query, @"position": @(position), @"scrollToMatch": @(request == FindReveal)};
+    [view callAsyncJavaScript:_script arguments:arguments
         inFrame:nil inContentWorld:_world completionHandler:^(id result, NSError *error) {
         if (generation != self->_generation || view != self->_searchedView) return;
         self->_searching = NO;
-        if (![query isEqual:self->_query.stringValue]) {
-            [self search];
+        if (self->_pending != FindIdle) {
+            FindRequest pending = self->_pending;
+            self->_pending = FindIdle;
+            [self search:pending];
             return;
         }
         if (error) {
@@ -184,7 +201,7 @@ VEIN_FEATURE(VeinFind)
         int64_t target = vein_find_position(self->_total, self->_moves);
         if (target != position) {
             self->_moves = target - 1;
-            [self search];
+            [self search:request];
             return;
         }
         self->_status.stringValue = [NSString stringWithFormat:@"%lld of %lld", position, self->_total];
@@ -193,11 +210,11 @@ VEIN_FEATURE(VeinFind)
 
 - (void)controlTextDidChange:(NSNotification *)notification {
     _total = _moves = 0;
-    [self search];
+    [self search:FindReveal];
 }
 
-- (void)previous:(id)sender { --_moves; [self search]; }
-- (void)next:(id)sender { ++_moves; [self search]; }
+- (void)previous:(id)sender { --_moves; [self search:FindReveal]; }
+- (void)next:(id)sender { ++_moves; [self search:FindReveal]; }
 
 - (BOOL)control:(NSControl *)control textView:(NSTextView *)editor doCommandBySelector:(SEL)command {
     if (command == @selector(cancelOperation:)) {

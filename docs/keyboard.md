@@ -21,7 +21,8 @@ events within Vein. It does not send keystrokes to other apps.
 | Reset this tab to 100% | Command-0 |
 | Close the window | Command-Shift-W |
 
-Find searches visible text in the main HTML document. It skips embedded
+Find searches visible text in the main HTML document. It ignores case
+and treats straight and curly quotes as distinct. It skips embedded
 frames, shadow trees, form values and PDFs. The page can inspect the
 highlighted range through its CSS highlight registry. Zoom uses 10-point
 steps from 50% to 200%.
