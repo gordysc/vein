@@ -318,5 +318,14 @@ void VeinTest(VeinBrowser *browser) {
     WAIT(Find(second.window.attachedSheet.contentView, @"Leave", YES));
     Choose(second.window, @"Cancel");
     CHECK([Evaluate(other, @"document.querySelector('input').value") isEqual:@"x"]);
+    // Retry via an accessibility action dispatches no mouse or key event.
+    // Ask again before leaving the unsaved edit after a failed request.
+    [second prepareForNavigationCommand];
+    CHECK([other loadRequest:[NSURLRequest requestWithURL:history]]);
+    Choose(second.window, @"Leave");
+    WAIT(other.hidden && Find(other.superview, @"Retry", YES));
+    [(NSButton *)Find(other.superview, @"Retry", YES) performClick:nil];
+    Choose(second.window, @"Cancel");
+    CHECK([Evaluate(other, @"document.querySelector('input').value") isEqual:@"x"]);
     RequestQuit(second.window, YES);
 }

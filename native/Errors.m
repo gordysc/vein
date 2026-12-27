@@ -273,6 +273,7 @@ VEIN_FEATURE(VeinErrors)
     WKWebView *view = self.browser.webView;
     VeinLoad *load = [self recoveryForView:view];
     if (!load.title || load.retry == BackOnly) return;
+    [self.browser prepareForNavigationCommand];
     if (load.retry == RevisitItem) {
         [view goToBackForwardListItem:load.selected];
         return;
@@ -296,6 +297,8 @@ VEIN_FEATURE(VeinErrors)
 - (void)back:(NSButton *)sender {
     WKWebView *view = self.browser.webView;
     VeinLoad *load = [self recoveryForView:view];
+    if (!load.offerBack) return;
+    [self.browser prepareForNavigationCommand];
     if (!load.previous.live) {
         [self.browser loadStartPage:view];
     } else if (load.previous.item != view.backForwardList.currentItem) {
