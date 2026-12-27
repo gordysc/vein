@@ -223,6 +223,14 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
     }
 }
 
+- (BOOL)allowsClose {
+    for (id<VeinFeature> feature in _features) {
+        if (![feature respondsToSelector:@selector(confirmQuit:)] &&
+            [feature respondsToSelector:@selector(windowShouldClose)] && ![feature windowShouldClose]) return NO;
+    }
+    return YES;
+}
+
 - (void)closeWebView:(WKWebView *)view {
     if (![_views containsObject:view]) return;
     [_views removeObject:view];
@@ -233,19 +241,9 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
     [view stopLoading];
 }
 
-- (BOOL)allowsClose {
-    for (id<VeinFeature> feature in _features) {
-        if (![feature respondsToSelector:@selector(confirmQuit:)] &&
-            [feature respondsToSelector:@selector(windowShouldClose)] && ![feature windowShouldClose]) return NO;
-    }
-    return YES;
-}
-
 - (BOOL)windowShouldClose:(NSWindow *)sender {
-    if (!self.allowsClose) return NO;
     for (id<VeinFeature> feature in _features) {
-        if ([feature respondsToSelector:@selector(confirmQuit:)] &&
-            [feature respondsToSelector:@selector(windowShouldClose)] && ![feature windowShouldClose]) return NO;
+        if ([feature respondsToSelector:@selector(windowShouldClose)] && ![feature windowShouldClose]) return NO;
     }
     return [VeinTransfers confirmClosing:@[self] quitting:NO reply:^(BOOL allow) {
         // performClose: would ask about the same edits a second time.
