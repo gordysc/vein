@@ -171,9 +171,14 @@ device never started, use **Stop camera** or **Stop microphone** in
 the toolbar to cancel the pending request. You can then move the tab
 without leaving the page.
 
-Pins stay together at the left. Drag within a group or Control-click and
-choose **Move Tab Left** or **Move Tab Right**. Unpinning places the tab
-first among ordinary tabs. To close a pin, use **File → Close Pinned Tab**
+### Reorder tabs
+
+Pins stay together at the left. Drag within the pinned or unpinned group.
+Hold the tab at either edge of the strip to scroll, then release it where
+you want it. Press Escape during the drag to cancel. To move one place,
+Control-click the tab and choose **Move Tab Left** or **Move Tab Right**.
+
+Unpinning places the tab first among ordinary tabs. To close a pin, use **File → Close Pinned Tab**
 (**Command-W**). Moving a pin to another window keeps it pinned. Reopening
 a closed pin from History opens an ordinary tab. Bookmark pages you want
 to keep independently of recovery.
