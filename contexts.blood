@@ -1,0 +1,65 @@
+namespace vein.contexts
+
+// WebKit checks activation with automatic window opening disabled. Its
+// "Other" action includes legitimate sign-in popups and native menu actions.
+@export("vein_context_allow_popup")
+pub fn allow_popup(active: bool, busy: bool, web: bool, blank: bool) -> bool {
+    active && !busy && (web || blank)
+}
+
+// Share one interruption budget between scripts and application requests.
+// Only trusted interaction in the page replenishes it, never a redirect.
+@export("vein_context_allow_prompt")
+pub fn allow_prompt(active: bool, busy: bool, spent: bool) -> bool {
+    active && !busy && !spent
+}
+
+// Only hand off recognized communication schemes from web origins. In
+// particular, having an installed handler doesn't make a scheme safe.
+@export("vein_context_external")
+pub fn external(scheme: [u8], web_origin: bool) -> bool {
+    if !web_origin { return false }
+    let n = scheme.len()
+    scheme.eq_ignore_ascii_case(0, n, "mailto") ||
+    scheme.eq_ignore_ascii_case(0, n, "tel") ||
+    scheme.eq_ignore_ascii_case(0, n, "sms") ||
+    scheme.eq_ignore_ascii_case(0, n, "facetime") ||
+    scheme.eq_ignore_ascii_case(0, n, "facetime-audio")
+}
+
+@export("vein_context_confirm_leave")
+pub fn confirm_leave(edited: bool, submitting: bool, fragment: bool) -> bool {
+    edited && !submitting && !fragment
+}
+
+test "new contexts require WebKit approval in the active unobstructed tab" {
+    assert allow_popup(true, false, true, false)
+    assert allow_popup(true, false, false, true)
+    assert !allow_popup(true, false, false, false)
+    assert !allow_popup(false, false, true, false)
+    assert !allow_popup(true, true, true, false)
+}
+
+test "suppress repeated, overlapping and background dialogs" {
+    assert allow_prompt(true, false, false)
+    assert !allow_prompt(true, false, true)
+    assert !allow_prompt(true, true, false)
+    assert !allow_prompt(false, false, false)
+}
+
+test "reject unsupported protocols and opaque requesters" {
+    assert external("MAILTO", true)
+    assert external("tel", true)
+    assert !external("sms", false)
+    assert !external("file", true)
+    assert !external("javascript", true)
+    assert !external("vein-unsupported", true)
+    assert !external("mailto-extra", true)
+}
+
+test "allow form submission and same-document links without discarding edits" {
+    assert confirm_leave(true, false, false)
+    assert !confirm_leave(false, false, false)
+    assert !confirm_leave(true, true, false)
+    assert !confirm_leave(true, false, true)
+}
