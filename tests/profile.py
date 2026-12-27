@@ -8,14 +8,13 @@ import re
 import subprocess
 import sys
 import tempfile
-import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+from urllib.parse import urlsplit
+
+from fixtures.serve import serve
 
 
 class Session(BaseHTTPRequestHandler):
-    def log_message(self, *args):
-        pass
-
     def do_GET(self):
         signed_in = "session=fixture" in self.headers.get("Cookie", "")
         self.send_response(200)
@@ -82,11 +81,5 @@ def exercise(root, port):
     launch(b, "empty")
 
 
-with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Session) as server:
-    thread = threading.Thread(target=server.serve_forever)
-    thread.start()
-    try:
-        exercise(Path(tmp), server.server_port)
-    finally:
-        server.shutdown()
-        thread.join()
+with tempfile.TemporaryDirectory() as tmp, serve(Session) as url:
+    exercise(Path(tmp), urlsplit(url).port)
