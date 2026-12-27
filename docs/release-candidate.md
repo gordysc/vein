@@ -152,8 +152,8 @@ release check requires the published V1 package and its verified digest.
    on that tree in isolated local guests. Check the full-suite timing
    target (#67) and the tab workload limits (#72) against their baselines.
    Retain the V2 journey results (#83) separately from manual package checks.
-3. On macOS 15 and the current supported release, use separate clean and
-   upgrade environments. Follow the clean installation check without
+3. With the signed distribution ZIP, use separate clean and upgrade
+   environments on each macOS version. Follow the clean installation check without
    developer tools. In the upgrade account, seed the published V1 with
    synthetic bookmarks, visits, a recoverable regular session and Search
    Off. Quit, preserve a disposable backup and replace the app. Verify the
@@ -166,6 +166,8 @@ release check requires the published V1 package and its verified digest.
 
 ## Release decision
 
+- For V2, require passing installation and upgrade records for both
+  macOS 15 and the current supported release, all for the same ZIP.
 - Reconcile every other issue in the target milestone. Link closure evidence
   or the maintainer's explicit scope decision for each. Link green required
   checks on the exact commit. A branch name or an earlier run is insufficient.

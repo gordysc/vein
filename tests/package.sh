@@ -84,7 +84,7 @@ grep -Fq "$(cut -d ' ' -f 1 "build/$archive.sha256")" "$record"
 grep -Fq "$(sw_vers -buildVersion)" "$record"
 grep -Fq "$(plutil -extract CFBundleVersion raw /System/Library/Frameworks/WebKit.framework/Resources/Info.plist)" "$record"
 grep -Fq 'HOLD' "$record"
-if grep -Fq 'Published V1 upgrade' "$record"; then exit 1; fi
+if grep -Eq 'Published V1 upgrade|Source tree' "$record"; then exit 1; fi
 for check in 'Clean install' 'Quick start' 'Sign-in' Tabs Bookmark Download \
     'Signed camera and microphone checks (site permissions builds)'; do
     grep -Fq "| $check | Pending |" "$record"
@@ -155,14 +155,19 @@ git tag v1.2.4
     candidate "$revision"
     grep -Fxq -- "- Source tree: $tree" "$record"
     grep -Fq 'HOLD' "$record"
-    for check in 'Published V1 upgrade' 'Local suite and browsing journeys' \
-        'Performance budgets' 'VoiceOver and keyboard' 'V2 privacy checks'; do
+    for check in 'Source tree matches tested tree' 'Published V1 upgrade' \
+        'Clean install and upgrade on this macOS version' 'Local suite and browsing journeys' \
+        'Performance budgets' 'VoiceOver and keyboard' 'V2 privacy checks' 'V2 switching guide'; do
         grep -Fq "| $check | Pending |" "$record"
     done
     plutil -replace VeinSourceTree -string invalid "$contents/Info.plist"
     codesign --force --sign - "$app" 2>/dev/null
     repack
-    reject_record "$revision" 'source tree'
+    reject_record "$revision" 'invalid source tree'
+    plutil -remove VeinSourceTree "$contents/Info.plist"
+    codesign --force --sign - "$app" 2>/dev/null
+    repack
+    reject_record "$revision" 'missing source tree'
 )
 
 mkdir "$sandbox/bin"

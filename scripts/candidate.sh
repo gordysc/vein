@@ -79,7 +79,7 @@ if [[ $version == 2.* ]]; then
     cat <<'REPORT'
 | Source tree matches tested tree | Pending | |
 | Published V1 upgrade | Pending | |
-| macOS 15 and current supported release | Pending | |
+| Clean install and upgrade on this macOS version | Pending | |
 | Local suite and browsing journeys | Pending | |
 | Performance budgets | Pending | |
 | VoiceOver and keyboard | Pending | |
