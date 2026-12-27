@@ -5,6 +5,50 @@ static NSMutableArray<Class<VeinFeature>> *featureClasses;
 static NSMutableArray<VeinBrowser *> *openWindows;
 NSNotificationName const VeinOpenBrowsersDidChangeNotification = @"VeinOpenBrowsersDidChange";
 
+void VeinMoveRecord(NSMapTable *from, NSMapTable *to, id key) {
+    id value = [from objectForKey:key];
+    if (!value) return;
+    [to setObject:value forKey:key];
+    [from removeObjectForKey:key];
+}
+
+@implementation VeinScriptHandler {
+    Class _feature;
+}
+
+- (instancetype)initWithFeatureClass:(Class)feature {
+    if ((self = [super init])) _feature = feature;
+    return self;
+}
+
+- (id)receiver:(WKScriptMessage *)message {
+    VeinWebView *view = (VeinWebView *)message.webView;
+    return [view.browser featureOfClass:_feature];
+}
+
+- (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
+    [[self receiver:message] userContentController:controller didReceiveScriptMessage:message];
+}
+
+- (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message
+                 replyHandler:(void (^)(id, NSString *))reply {
+    id<WKScriptMessageHandlerWithReply> receiver = [self receiver:message];
+    if (receiver) [receiver userContentController:controller didReceiveScriptMessage:message replyHandler:reply];
+    else reply(nil, nil);
+}
+@end
+
+// Direct -close bypasses windowShouldClose:. A synchronous observer of
+// selection or strip changes must not tear down either half of a move.
+@interface VeinWindow : NSWindow
+@property(nonatomic) BOOL transferring;
+@end
+@implementation VeinWindow
+- (void)close {
+    if (!self.transferring) [super close];
+}
+@end
+
 static void WindowsChanged(void) {
     [NSNotificationCenter.defaultCenter postNotificationName:VeinOpenBrowsersDidChangeNotification object:nil];
 }
@@ -58,6 +102,8 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
         [openWindows removeObjectIdenticalTo:self];
         [openWindows insertObject:self atIndex:0];
         WindowsChanged();
+        // A list observer can close a destination while it is opening.
+        if (![openWindows containsObject:self]) return;
     }
     [super showWindow:sender];
 }
@@ -79,7 +125,7 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
 }
 
 - (instancetype)initWithPrivateDataStore:(WKWebsiteDataStore *)store {
-    NSWindow *window = [[NSWindow alloc]
+    NSWindow *window = [[VeinWindow alloc]
         initWithContentRect:NSMakeRect(0, 0, 1080, 720)
                   styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                             NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
@@ -183,7 +229,8 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
     if (_privateDataStore && configuration.websiteDataStore != _privateDataStore) {
         configuration.websiteDataStore = _privateDataStore;
     }
-    WKWebView *view = [[VeinWebView alloc] initWithFrame:_page.bounds configuration:configuration];
+    VeinWebView *view = [[VeinWebView alloc] initWithFrame:_page.bounds configuration:configuration];
+    view.browser = self;
     view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     [_views addObject:view];
     for (id<VeinFeature> feature in _features) {
@@ -228,6 +275,7 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
 - (void)closeWebView:(WKWebView *)view {
     if (![_views containsObject:view]) return;
     [_views removeObject:view];
+    ((VeinWebView *)view).browser = nil;
     if (view == _webView) [self hideWebView];
     for (id<VeinFeature> feature in _features) {
         if ([feature respondsToSelector:@selector(willCloseWebView:)]) [feature willCloseWebView:view];
@@ -235,7 +283,39 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
     [view stopLoading];
 }
 
+- (BOOL)canTransferWebView:(WKWebView *)view {
+    if (self.privateBrowsing || ![openWindows containsObject:self] || ![_views containsObject:view] ||
+        ((VeinWindow *)self.window).transferring || self.window.attachedSheet ||
+        view.fullscreenState != WKFullscreenStateNotInFullscreen) return NO;
+    for (id<VeinFeature> feature in _features) {
+        if ([feature respondsToSelector:@selector(canTransferWebView:)] && ![feature canTransferWebView:view]) return NO;
+    }
+    return YES;
+}
+
+- (BOOL)transferWebView:(WKWebView *)view toBrowser:(VeinBrowser *)destination
+             updateTabs:(dispatch_block_t)update {
+    if (destination == self || ![self canTransferWebView:view] ||
+        ![destination canTransferWebView:destination.webView]) return NO;
+    VeinWindow *source = (VeinWindow *)self.window;
+    VeinWindow *target = (VeinWindow *)destination.window;
+    source.transferring = target.transferring = YES;
+    if (view == _webView) [self hideWebView];
+    [_views removeObject:view];
+    [destination->_views addObject:view];
+    ((VeinWebView *)view).browser = destination;
+    for (id<VeinFeature> feature in _features) {
+        if ([feature respondsToSelector:@selector(transferWebView:toFeature:)]) {
+            [feature transferWebView:view toFeature:[destination featureOfClass:feature.class]];
+        }
+    }
+    update();
+    source.transferring = target.transferring = NO;
+    return YES;
+}
+
 - (BOOL)windowShouldClose:(NSWindow *)sender {
+    if (((VeinWindow *)sender).transferring) return NO;
     for (id<VeinFeature> feature in _features) {
         if ([feature respondsToSelector:@selector(windowShouldClose)] && ![feature windowShouldClose]) return NO;
     }

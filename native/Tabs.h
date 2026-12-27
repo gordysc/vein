@@ -26,6 +26,9 @@ NS_ASSUME_NONNULL_BEGIN
 // final zero-based position. Moving a tab preserves the selected view.
 - (void)selectWebView:(WKWebView *)view;
 - (void)moveWebView:(WKWebView *)view toIndex:(NSUInteger)index;
+// Select the same live view in another regular window. Nil creates one.
+// Returns NO if either end is unavailable or a prompt/capture owns the view.
+- (BOOL)moveWebView:(WKWebView *)view toBrowser:(nullable VeinBrowser *)destination;
 - (void)closeWebView:(WKWebView *)view;
 // For a popup that WebKit has already closed.
 - (void)closeWebViewWithoutConfirmation:(WKWebView *)view;

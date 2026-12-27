@@ -1,5 +1,9 @@
 #import "Tabs.h"
+#import "Editing.h"
 #import "Trust.h"
+#import <objc/runtime.h>
+
+static char ClosingObserver;
 
 extern uint8_t vein_media_audio(bool muted, bool audible, bool toggle);
 extern uint8_t vein_media_presentation(bool presenting, bool selected, bool webSite, bool dismiss);
@@ -100,7 +104,8 @@ VEIN_FEATURE(VeinMedia)
     });
     if (!source) return;
     WKUserContentController *controller = configuration.userContentController;
-    [controller addScriptMessageHandlerWithReply:self contentWorld:mediaWorld() name:@"veinMedia"];
+    VeinScriptHandler *handler = [[VeinScriptHandler alloc] initWithFeatureClass:self.class];
+    [controller addScriptMessageHandlerWithReply:handler contentWorld:mediaWorld() name:@"veinMedia"];
     [controller addUserScript:[[WKUserScript alloc] initWithSource:source
         injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO inContentWorld:mediaWorld()]];
 }
@@ -108,6 +113,12 @@ VEIN_FEATURE(VeinMedia)
 - (void)configureWebView:(WKWebView *)view {
     [_tabs setObject:[VeinMediaTab new] forKey:view];
     [view addObserver:self forKeyPath:@"fullscreenState" options:0 context:NULL];
+}
+
+- (void)transferWebView:(WKWebView *)view toFeature:(VeinMedia *)destination {
+    [view removeObserver:self forKeyPath:@"fullscreenState"];
+    VeinMoveRecord(_tabs, destination.tabs, view);
+    [view addObserver:destination forKeyPath:@"fullscreenState" options:0 context:NULL];
 }
 
 - (void)didShowWebView:(WKWebView *)view {
@@ -252,6 +263,8 @@ VEIN_FEATURE(VeinMedia)
     // or restore an old view after the user has already switched tabs.
     dispatch_async(dispatch_get_main_queue(), ^{
         if (view.fullscreenState != WKFullscreenStateNotInFullscreen) return;
+        VeinBrowser *owner = ((VeinWebView *)view).browser;
+        if (owner && owner != self.browser) return;
         NSView *container = [self.tabs objectForKey:view].container;
         if (!container || view != self.browser.webView) {
             [view removeFromSuperview];
@@ -260,6 +273,8 @@ VEIN_FEATURE(VeinMedia)
             [container addSubview:view positioned:NSWindowBelow relativeTo:nil];
         }
     });
+    // The dispatched cleanup now retains us through the last callback.
+    objc_setAssociatedObject(view, &ClosingObserver, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 - (void)webView:(WKWebView *)view didStartProvisionalNavigation:(WKNavigation *)navigation {
@@ -289,6 +304,9 @@ VEIN_FEATURE(VeinMedia)
     if (view.fullscreenState == WKFullscreenStateNotInFullscreen) {
         [view removeObserver:self forKeyPath:@"fullscreenState"];
     } else {
+        // A window can go away before WebKit finishes exiting. Keep the
+        // observer alive with this view until the last state notification.
+        objc_setAssociatedObject(view, &ClosingObserver, self, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [tab.presentation orderOut:nil];
     }
     [view setAllMediaPlaybackSuspended:YES completionHandler:nil];

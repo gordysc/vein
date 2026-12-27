@@ -1,4 +1,5 @@
 #import "Session.h"
+#import "Editing.h"
 #import "Links.h"
 #import "Menus.h"
 #import "Profile.h"
@@ -196,13 +197,32 @@ VEIN_FEATURE(VeinSession)
                         change:(NSDictionary *)change context:(void *)context {
     if ([keyPath isEqual:@"estimatedProgress"] && ![_committedLoads objectForKey:object]) return;
     // Wait for WebKit to finish updating the back-forward list.
-    dispatch_async(dispatch_get_main_queue(), ^{ [self refreshDestination:object]; });
+    VeinWebView *view = object;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        VeinSession *session = [view.browser featureOfClass:VeinSession.class];
+        [session refreshDestination:view];
+    });
 }
 
-- (void)willCloseWebView:(WKWebView *)view {
+- (void)stopObserving:(WKWebView *)view {
     for (NSString *key in @[@"URL", @"loading", @"estimatedProgress"]) {
         [view removeObserver:self forKeyPath:key];
     }
+}
+
+- (void)transferWebView:(WKWebView *)view toFeature:(VeinSession *)destination {
+    [self stopObserving:view];
+    WKNavigation *navigation = [_pending objectForKey:view];
+    if (navigation) VeinMoveRecord(_provisional, destination->_provisional, navigation);
+    VeinMoveRecord(_pending, destination->_pending, view);
+    VeinMoveRecord(_allowed, destination->_allowed, view);
+    VeinMoveRecord(_committedLoads, destination->_committedLoads, view);
+    VeinMoveRecord(_committed, destination->_committed, view);
+    [destination configureWebView:view];
+}
+
+- (void)willCloseWebView:(WKWebView *)view {
+    [self stopObserving:view];
     // Back and Forward can move the history cursor before commit. Keep the
     // pending guard in place until we have captured the closed destination.
     [self refreshDestination:view];
@@ -246,9 +266,11 @@ VEIN_FEATURE(VeinSession)
     [_provisional removeObjectForKey:navigation];
     // WebKit resets the history cursor after returning from this callback.
     dispatch_async(dispatch_get_main_queue(), ^{
-        if ([self->_pending objectForKey:view] != navigation) return;
-        [self->_pending removeObjectForKey:view];
-        [self refreshDestination:view];
+        VeinBrowser *owner = ((VeinWebView *)view).browser;
+        VeinSession *session = [owner featureOfClass:VeinSession.class];
+        if (!session || [session->_pending objectForKey:view] != navigation) return;
+        [session->_pending removeObjectForKey:view];
+        [session refreshDestination:view];
     });
 }
 
