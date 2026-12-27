@@ -171,9 +171,15 @@ VEIN_FEATURE(VeinTrust)
         decide(WKNavigationActionPolicyAllow);
         return;
     }
+    for (id<VeinNavigationObserver> observer in [self observersFor:@selector(webView:willDecideNavigationAction:)]) {
+        [observer webView:view willDecideNavigationAction:action];
+    }
     void (^complete)(BOOL) = ^(BOOL allow) {
         if (!allow || ![self->_sites objectForKey:view]) {
             decide(WKNavigationActionPolicyCancel);
+            for (id<VeinNavigationObserver> observer in [self observersFor:@selector(webView:didCancelNavigationAction:)]) {
+                [observer webView:view didCancelNavigationAction:action];
+            }
             return;
         }
         for (id<VeinNavigationObserver> observer in [self observersFor:@selector(webView:willAllowNavigationAction:)]) {

@@ -61,6 +61,7 @@ static void *NavigationContext = &NavigationContext;
 @property(nonatomic) WKNavigation *loadingDocument;
 @property(nonatomic) WKBackForwardListItem *item;
 @property(nonatomic) NSURL *beforeTraversal;
+@property(nonatomic) WKNavigationAction *decidingTraversal;
 @property(nonatomic) BOOL failed;
 @end
 
@@ -202,7 +203,7 @@ VEIN_FEATURE(VeinNavigation)
     WKBackForwardListItem *item = view.backForwardList.currentItem;
     BOOL mayBeSameDocument = address.loadingDocument && [view.URL isEqual:item.URL] &&
         SameOrigin(view.URL, address.committed);
-    if (!view.loading || mayBeSameDocument) {
+    if (!address.decidingTraversal && (!view.loading || mayBeSameDocument)) {
         // WebKit can advance both URL and currentItem before deciding
         // whether the traversal needs a new document. Remember the URL
         // we would otherwise lose while following pushState and hashes.
@@ -263,7 +264,7 @@ VEIN_FEATURE(VeinNavigation)
     [self.addresses setObject:[VeinAddress new] forKey:view];
 }
 
-- (void)webView:(WKWebView *)view willAllowNavigationAction:(WKNavigationAction *)action {
+- (void)webView:(WKWebView *)view willDecideNavigationAction:(WKNavigationAction *)action {
     if (action.navigationType != WKNavigationTypeBackForward) return;
     VeinAddress *address = [self.addresses objectForKey:view];
     if (!address.loadingDocument) return;
@@ -273,6 +274,22 @@ VEIN_FEATURE(VeinNavigation)
         [address.item.URL isEqual:action.request.URL]) {
         address.committed = address.beforeTraversal;
     }
+    address.decidingTraversal = action;
+    if (view == self.observedView) [self sync];
+}
+
+- (void)webView:(WKWebView *)view didCancelNavigationAction:(WKNavigationAction *)action {
+    VeinAddress *address = [self.addresses objectForKey:view];
+    if (address.decidingTraversal != action) return;
+    // Resume same-document URL tracking even if subresources are still loading.
+    address.decidingTraversal = nil;
+    if (view == self.observedView) [self scheduleSync];
+}
+
+- (void)webView:(WKWebView *)view willAllowNavigationAction:(WKNavigationAction *)action {
+    VeinAddress *address = [self.addresses objectForKey:view];
+    if (address.decidingTraversal != action) return;
+    address.decidingTraversal = nil;
     address.loadingDocument = nil;
     if (view == self.observedView) [self scheduleSync];
 }
@@ -292,6 +309,7 @@ VEIN_FEATURE(VeinNavigation)
     address.loadingDocument = navigation;
     address.item = view.backForwardList.currentItem;
     address.beforeTraversal = nil;
+    address.decidingTraversal = nil;
     if (address.request == navigation) address.request = nil;
     if (view == self.observedView) [self scheduleSync];
 }
