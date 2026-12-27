@@ -1,9 +1,12 @@
-# Verify a Vein V1 candidate
+# Verify a Vein release candidate
 
 **HOLD publication until Developer ID signing and notarization are available.**
 A local ZIP can exercise the checklist on its build Mac. Never distribute it.
 Leave the release tag, uploads, public issue report and release decision to
 an authorized maintainer. Keep evidence local during the hold.
+
+For V2, use the same installation and browsing checks and complete
+[the V2 upgrade checks](#verify-a-v2-upgrade) before the release decision.
 
 ## Check the verification tools
 
@@ -133,16 +136,45 @@ Stop the fixture servers and discard the test environments. Never publish
 raw logs, paths, account details, queries or security findings. Follow
 [CONTRIBUTING](../CONTRIBUTING.md) for private reporting.
 
+## Verify a V2 upgrade
+
+Use a separate record for each desktop and ZIP. Keep the release on hold
+until [V1 is published](https://github.com/gordysc/vein/issues/30).
+A synthetic V1 profile can exercise migration during development. The
+release check requires the published V1 package and its verified digest.
+
+1. On the build Mac, run `git show -s --format='%H %T' HEAD` at the clean
+   reviewed revision. Compare both IDs to the V2 candidate report and the
+   [local test record](ci.md#before-merging). The script reads the tree ID
+   from the signed bundle and checks its format. Only mark the tree row
+   passed after comparing it with the independently recorded test result.
+2. Record `make test/all` and three consecutive `make test/journeys` runs
+   on that tree in isolated local guests. Check the full-suite timing
+   target (#67) and the tab workload limits (#72) against their baselines.
+   Retain the V2 journey results (#83) separately from manual package checks.
+3. On macOS 15 and the current supported release, use separate clean and
+   upgrade environments. Follow the clean installation check without
+   developer tools. In the upgrade account, seed the published V1 with
+   synthetic bookmarks, visits, a recoverable regular session and Search
+   Off. Quit, preserve a disposable backup and replace the app. Verify the
+   candidate before launch. Check that the choices and records survive
+   two launches, new edits persist and no private tabs return.
+4. On the same distribution ZIP, record the keyboard and VoiceOver
+   walkthrough (#84), privacy checks (#85) and switching guide (#86).
+   Record Developer ID, notarization, stapling and Gatekeeper results.
+   Keep unsupported or unperformed steps pending.
+
 ## Release decision
 
-- Reconcile every other V1 issue, including #26–#29. Link closure evidence
+- Reconcile every other issue in the target milestone. Link closure evidence
   or the maintainer's explicit scope decision for each. Link green required
   checks on the exact commit. A branch name or an earlier run is insufficient.
 - Keep the decision on hold for any missing evidence, mismatch, failed or
   blocked prepublication check. Require Developer ID, notarization, stapling
   and distribution assessment evidence for the exact tested distribution
   ZIP. Record the maintainer decision and date with the sanitized results
-  in [#30](https://github.com/gordysc/vein/issues/30) once authorized.
+  in [#30 for V1](https://github.com/gordysc/vein/issues/30) or
+  [#87 for V2](https://github.com/gordysc/vein/issues/87) once authorized.
 - After approval, publish the matching version tag and GitHub release with
   changes, macOS 15+ arm64 support, install and upgrade instructions, known
   limitations, the tested ZIP and its SHA-256 file. Preserve the tested bytes.

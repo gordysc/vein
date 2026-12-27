@@ -84,6 +84,7 @@ grep -Fq "$(cut -d ' ' -f 1 "build/$archive.sha256")" "$record"
 grep -Fq "$(sw_vers -buildVersion)" "$record"
 grep -Fq "$(plutil -extract CFBundleVersion raw /System/Library/Frameworks/WebKit.framework/Resources/Info.plist)" "$record"
 grep -Fq 'HOLD' "$record"
+if grep -Fq 'Published V1 upgrade' "$record"; then exit 1; fi
 for check in 'Clean install' 'Quick start' 'Sign-in' Tabs Bookmark Download \
     'Signed camera and microphone checks (site permissions builds)'; do
     grep -Fq "| $check | Pending |" "$record"
@@ -140,6 +141,30 @@ git rm -q --ignore-unmatch native/Permissions.m
 git add Makefile
 git commit -qm 'reuse test build without media permissions'
 git tag v1.2.4
+
+# Verify V2 evidence without requiring Git on the installation desktop.
+(
+    git tag v2.0.0
+    scripts/package.sh v2.0.0
+    revision=$(git rev-parse HEAD)
+    tree=$(git rev-parse 'HEAD^{tree}')
+    archive=Vein-2.0.0-macos-arm64-local.zip
+    ditto -x -k "build/$archive" "$sandbox/v2"
+    app="$sandbox/v2/Vein.app"
+    contents="$app/Contents"
+    candidate "$revision"
+    grep -Fxq -- "- Source tree: $tree" "$record"
+    grep -Fq 'HOLD' "$record"
+    for check in 'Published V1 upgrade' 'Local suite and browsing journeys' \
+        'Performance budgets' 'VoiceOver and keyboard' 'V2 privacy checks'; do
+        grep -Fq "| $check | Pending |" "$record"
+    done
+    plutil -replace VeinSourceTree -string invalid "$contents/Info.plist"
+    codesign --force --sign - "$app" 2>/dev/null
+    repack
+    reject_record "$revision" 'source tree'
+)
+
 mkdir "$sandbox/bin"
 for tool in codesign xcrun syspolicy_check; do
     ln -s "$PWD/tests/support/package-tool.sh" "$sandbox/bin/$tool"
