@@ -35,15 +35,23 @@ static NSInteger IndexForURL(NSArray<Bookmark> *rows, NSURL *url, NSString *pare
     return -1;
 }
 
+// Bound repeated path text for large trees. Keep the original title for
+// search and editing, and avoid cutting a UTF-16 surrogate pair in half.
+static NSString *ShortLabel(NSString *text) {
+    if (text.length <= 120) return text;
+    NSUInteger end = CFStringIsSurrogateHighCharacter([text characterAtIndex:119]) ? 119 : 120;
+    return [[text substringToIndex:end] stringByAppendingString:@"…"];
+}
+
 // Only validated trees reach this walk (at most 32 levels). Disambiguate
 // display paths even for literal names like "Top Level" or "Trips (2)".
 // A move or deletion always targets IDs, never these labels.
 static void AddPaths(NSDictionary *children, NSString *parent, NSMutableDictionary *paths,
                      NSMutableDictionary *used) {
-    NSString *prefix = parent.length ? [paths[parent] stringByAppendingString:@" › "] : @"";
+    NSString *prefix = parent.length ? [ShortLabel(paths[parent]) stringByAppendingString:@" › "] : @"";
     for (Bookmark folder in children[parent]) {
         NSString *key = folder[@"id"];
-        NSString *base = [prefix stringByAppendingString:folder[@"title"]];
+        NSString *base = [prefix stringByAppendingString:ShortLabel(folder[@"title"])];
         NSString *path = base;
         NSUInteger ordinal = [used[base] unsignedIntegerValue];
         while (used[path]) path = [NSString stringWithFormat:@"%@ (%lu)", base, (unsigned long)++ordinal];
@@ -251,7 +259,7 @@ VEIN_FEATURE(VeinBookmarks)
         _url.lineBreakMode = NSLineBreakByTruncatingMiddle;
         [fields addObject:@[[NSTextField labelWithString:@"URL"], _url]];
     }
-    _destination = [NSPopUpButton new];
+    _destination = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
     _destination.accessibilityLabel = @"Destination folder";
     [_destination.widthAnchor constraintEqualToConstant:410].active = YES;
     FillFolders(_destination, _snapshot, FolderPaths(_snapshot), row[@"parent"] ?: _folder,
@@ -358,7 +366,7 @@ VEIN_FEATURE(VeinBookmarks)
 }
 
 - (void)presentList:(NSString *)query selecting:(Bookmark)bookmark {
-    _location = [NSPopUpButton new];
+    _location = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
     _location.accessibilityLabel = @"Current folder";
     _location.target = self;
     _location.action = @selector(changeFolder:);
@@ -445,7 +453,7 @@ VEIN_FEATURE(VeinBookmarks)
     NSString *value = item[column.identifier];
     if ([column.identifier isEqual:@"title"] && !item[@"url"]) {
         NSString *parent = item[@"parent"];
-        NSUInteger start = parent.length ? [_paths[parent] length] + [@" › " length] : 0;
+        NSUInteger start = parent.length ? ShortLabel(_paths[parent]).length + [@" › " length] : 0;
         value = [_paths[item[@"id"]] substringFromIndex:start];
     }
     if ([column.identifier isEqual:@"parent"]) value = _paths[item[@"parent"]];

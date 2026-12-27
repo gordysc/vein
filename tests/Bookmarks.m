@@ -294,9 +294,9 @@ static void CheckInvalidMoves(NSArray *rows) {
 }
 
 static void CheckFolders(VeinBrowser *browser, VeinBookmarks *feature, NSString *page) {
-    NSArray *legacy = @[@{@"title": Title, @"url": page},
+    NSArray *legacy = @[@{@"title": @"Zürich", @"url": page},
                         @{@"title": @"Second", @"url": [page stringByAppendingString:@"#two"]}];
-    Check([NSClassFromString(@"VeinProfile") setObject:legacy forKey:Key error:NULL]);
+    Check([Bookmarks() isEqual:legacy]);
     [feature showBookmarks:nil];
     Search(browser, @"", 2);
     Check([Bookmarks() isEqual:legacy]);
@@ -375,7 +375,7 @@ static void CheckFolders(VeinBrowser *browser, VeinBookmarks *feature, NSString 
 
 static void CheckFolderRelaunch(VeinBrowser *browser, VeinBookmarks *feature, NSString *page) {
     NSArray *rows = Bookmarks();
-    Check(rows.count == 5 && [rows[0][@"title"] isEqual:Title] && [rows[0][@"url"] isEqual:page]);
+    Check(rows.count == 5 && [rows[0][@"title"] isEqual:@"Zürich"] && [rows[0][@"url"] isEqual:page]);
     Check([rows[1][@"title"] isEqual:@"Moved page"] && [rows[1][@"parent"] isEqual:rows[3][@"id"]]);
     Check([rows[3][@"title"] isEqual:@"京都"] && [rows[3][@"parent"] isEqual:rows[2][@"id"]]);
     Check([rows[4][@"parent"] isEqual:rows[3][@"id"]]);
@@ -415,6 +415,16 @@ static void CheckFolderRelaunch(VeinBrowser *browser, VeinBookmarks *feature, NS
     Click(browser, @"Remove Folder");
     Check([Bookmarks() isEqual:@[rows[0]]]);
     Check(Find(browser.trailingControls, NSButton.class, @"Bookmark This Page…"));
+    // Keep long titles intact while bounding repeated parent text in pickers.
+    NSString *prefix = [@"" stringByPaddingToLength:119 withString:@"a" startingAtIndex:0];
+    NSString *name = [prefix stringByAppendingString:@"🌸 long title"];
+    Click(browser, @"New Folder…");
+    SetTitle(browser, name);
+    Click(browser, @"Save");
+    Check([Bookmarks()[1][@"title"] isEqual:name]);
+    Click(browser, @"New Folder…");
+    Check([[DestinationPicker(browser) itemTitleAtIndex:1] isEqual:[prefix stringByAppendingString:@"…"]]);
+    Click(browser, @"Cancel");
     Click(browser, @"Done");
 }
 
