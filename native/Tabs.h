@@ -1,0 +1,34 @@
+#import "Browser.h"
+
+NS_ASSUME_NONNULL_BEGIN
+
+// One tab per live web view. Get this feature with -featureOfClass:.
+// browser.webView is the selection. Observe didShowWebView: for selection
+// and willCloseWebView: for individual tab teardown.
+@interface VeinTabs : NSObject <VeinFeature>
+// Snapshot in strip order, including the selected tab.
+@property(nonatomic, readonly, copy) NSArray<WKWebView *> *webViews;
+
+// A nil request opens the start page. A foreground start page focuses
+// the address field. A background tab leaves selection and focus alone.
+- (WKWebView *)openRequest:(nullable NSURLRequest *)request background:(BOOL)background;
+
+// For WKUIDelegate. Returns a configured, unloaded tab for WebKit to load.
+- (WKWebView *)openWithConfiguration:(WKWebViewConfiguration *)configuration
+                          background:(BOOL)background;
+
+// Unknown views and out-of-bounds destinations are ignored. Index is the
+// final zero-based position. Moving a tab preserves the selected view.
+- (void)selectWebView:(WKWebView *)view;
+- (void)moveWebView:(WKWebView *)view toIndex:(NSUInteger)index;
+- (void)closeWebView:(WKWebView *)view;
+
+// Optional trailing controls for each tab, available after insertion.
+// Listen for VeinTabsDidChangeNotification to discover new tabs.
+- (nullable NSStackView *)accessoriesForWebView:(WKWebView *)view;
+@end
+
+// Object is the VeinTabs instance. Posted after insertion, move or close.
+FOUNDATION_EXPORT NSNotificationName const VeinTabsDidChangeNotification;
+
+NS_ASSUME_NONNULL_END
