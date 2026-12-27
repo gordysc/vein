@@ -12,7 +12,7 @@ Search the open issues first. If one fits, add a comment there.
 
 **Caution:** issues are public. Remove host names, user names, account IDs, private paths, passwords and keys from your text, logs and screenshots.
 
-If you find a security problem, do not write the details into an issue. Open an issue that asks for a private contact.
+If you find a security problem, do not write the details into an issue. Follow the [private contact instructions](SECURITY.md#report-a-problem).
 
 ## Pull requests are closed
 

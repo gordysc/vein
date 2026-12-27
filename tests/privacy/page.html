@@ -1,0 +1,62 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Privacy fixture</title>
+<h1>Privacy fixture</h1>
+<p id="boundary">Waiting for both frames</p>
+<p id="storage">Checking storage</p>
+<button id="seed" disabled>Store marker</button>
+<p><a href="/">Check without writing</a> · <a href="OTHER_ORIGIN/">Second origin</a></p>
+<p><a href="vein://fixture">Internal scheme</a> · <a href="mailto:">External prompt (cancel)</a></p>
+<script>
+  const other = 'OTHER_ORIGIN';
+  const marker = location.pathname.slice(1);
+  const seed = document.querySelector('#seed');
+  const storage = document.querySelector('#storage');
+  const boundary = document.querySelector('#boundary');
+  function checkStorage() {
+    const value = localStorage.getItem('fixture');
+    const cookie = document.cookie.split('; ').find(item => item.startsWith('fixture='));
+    storage.textContent = !value && !cookie ? 'Empty' :
+      marker && value === marker && cookie === 'fixture=' + marker ? 'Stored' :
+      value ? 'Local data present' : 'Cookie only';
+  }
+  checkStorage();
+  if (marker) {
+    document.title = marker;
+    seed.disabled = false;
+    seed.onclick = () => {
+      localStorage.setItem('fixture', marker);
+      document.cookie = 'fixture=' + marker + '; Max-Age=3600; Path=/; SameSite=Lax';
+      checkStorage();
+    };
+  }
+
+  if (location.origin === other) {
+    boundary.textContent = 'Second origin';
+  } else {
+    const same = document.createElement('iframe');
+    const cross = document.createElement('iframe');
+    const ready = new Set();
+    const handlers = window.webkit?.messageHandlers;
+    let exposed = !!(handlers?.veinForm || handlers?.veinMedia);
+    addEventListener('message', event => {
+      if (event.data?.ready !== true) return;
+      if (event.origin === location.origin && event.source === same.contentWindow) ready.add(same);
+      else if (event.origin === other && event.source === cross.contentWindow) ready.add(cross);
+      else return;
+      exposed ||= event.data.exposed;
+      if (ready.size !== 2) return;
+      boundary.textContent = 'Check failed';
+      if (exposed || same.contentWindow.document.title !== 'Fixture frame') return;
+      try {
+        void cross.contentWindow.document;
+      } catch (error) {
+        if (error.name === 'SecurityError') boundary.textContent = 'Separated';
+      }
+    });
+    same.src = '/frame';
+    cross.src = other + '/frame';
+    same.hidden = cross.hidden = true;
+    document.body.append(same, cross);
+  }
+</script>

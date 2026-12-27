@@ -8,6 +8,7 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 from fixtures.serve import serve
+from privacy.check_artifacts import check_launch
 
 
 class Site(BaseHTTPRequestHandler):
@@ -62,17 +63,16 @@ class Site(BaseHTTPRequestHandler):
 with serve(Site) as url:
     command = ["bash", "tests/support/run-app.sh", sys.argv[1], "tests/Private.m"]
     env = dict(os.environ, VEIN_FIXTURE_URL=url)
-    first = subprocess.run(command, env=env, stderr=subprocess.PIPE)
-    # The launcher wraps the target and reports the signal as a test failure.
-    if not first.returncode or b"Vein test failed (exit -9)" not in first.stderr:
-        sys.stderr.buffer.write(first.stderr)
-        sys.exit("Private test did not reach the forced restart")
-    profile = Path(env["VEIN_TEST_HOME"]) / "Library/Application Support/Vein/profile.plist"
+    home = Path(env["VEIN_TEST_HOME"])
+    first = subprocess.run(command, env=env, capture_output=True)
+    check_launch(first, home, ["vein-private-22"], "Private interruption", interrupted=True)
+    profile = home / "Library/Application Support/Vein/profile.plist"
     records = plistlib.loads(profile.read_bytes())["records"]
     assert [item["url"] for item in records["history.visits"]] == [url + "normal"]
     assert records["session.snapshot"]["tabs"] == [url + "normal"]
     assert "vein-private-22" not in str(records)
     assert [item["url"] for item in records["bookmarks.items.v1"]] == [url + "saved"]
-    assert (Path(env["VEIN_TEST_HOME"]) / "saved.txt").read_bytes() == b"saved file"
+    assert (home / "saved.txt").read_bytes() == b"saved file"
     Site.restarted = True
-    subprocess.run(command, check=True, env=dict(env, VEIN_PRIVATE_RESTART="1"))
+    second = subprocess.run(command, env=dict(env, VEIN_PRIVATE_RESTART="1"), capture_output=True)
+    check_launch(second, home, ["vein-private-22"], "Private restart")
