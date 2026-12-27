@@ -7,12 +7,13 @@ Package {
         macos: Link {
             c_sources: [
                 "native/App.m"
+                "native/Links.m"
                 "native/Browser.m"
                 "native/Profile.m"
                 "native/Trust.m"
                 "native/Navigation.m"
                 "native/Tabs.m"
-                "native/Links.m"
+                "native/Contexts.m"
             ]
             c_flags: ["-fobjc-arc"]
             frameworks: ["AppKit", "WebKit", "Foundation"]
