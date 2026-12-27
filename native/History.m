@@ -100,7 +100,7 @@ static NSData *Fold(NSString *text) {
     return [folded dataUsingEncoding:NSUTF8StringEncoding];
 }
 
-@interface VeinHistory () <NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate>
+@interface VeinHistory () <NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate, NSMenuItemValidation>
 @property(nonatomic, weak) VeinBrowser *browser;
 @property(nonatomic) NSMapTable<WKWebView *, VeinHistoryPage *> *pages;
 @property(nonatomic) NSPanel *sheet;
@@ -337,13 +337,24 @@ VEIN_FEATURE(VeinHistory)
     [self.sheet.sheetParent endSheet:self.sheet returnCode:NSModalResponseCancel];
 }
 
+- (BOOL)canShowHistory {
+    NSWindow *window = self.browser.window;
+    return window && !window.miniaturized && !window.attachedSheet && !self.sheet &&
+           (!NSApp.keyWindow || NSApp.keyWindow == window);
+}
+
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    return self.canShowHistory;
+}
+
 - (void)showHistory:(id)sender {
-    if (self.sheet || self.browser.window.attachedSheet) return;
+    if (!self.canShowHistory) return;
     dispatch_block_t restoreFocus = VeinCaptureFocus(self.browser);
     self.sheet = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 760, 440)
                                            styleMask:NSWindowStyleMaskTitled
                                              backing:NSBackingStoreBuffered defer:NO];
     self.sheet.title = @"History";
+    self.sheet.preventsApplicationTerminationWhenModal = NO;
     self.search = [NSSearchField new];
     self.search.placeholderString = @"Search titles and URLs";
     self.search.accessibilityLabel = @"Search history";

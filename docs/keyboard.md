@@ -13,6 +13,7 @@ events within Vein. It does not send keystrokes to other apps.
 | Select one of the first eight tabs | Command-1 through Command-8 |
 | Select the last tab | Command-9 |
 | Back or Forward | Command-[ or Command-] |
+| Show All History | Command-Y |
 | Reload or stop a load | Command-R or Command-period |
 | Close the window | Command-Shift-W |
 

@@ -47,7 +47,11 @@ static void CheckSheet(VeinBrowser *browser, BOOL restart) {
 
     NSMenu *menu = [NSApp.mainMenu itemWithTitle:@"History"].submenu;
     NSMenuItem *item = [menu itemWithTitle:@"Show All History"];
-    CHECK(item && [NSApp sendAction:item.action to:item.target from:item]);
+    [menu update];
+    CHECK(item.enabled && [item.keyEquivalent isEqual:@"y"]);
+    CHECK([NSApp sendAction:item.action to:item.target from:item]);
+    [menu update];
+    CHECK(!item.enabled && !browser.window.attachedSheet.preventsApplicationTerminationWhenModal);
     NSView *content = browser.window.attachedSheet.contentView;
     NSTableView *table = Find(content, NSTableView.class, nil);
     NSSearchField *search = Find(content, NSSearchField.class, nil);
@@ -200,6 +204,16 @@ void VeinTest(VeinBrowser *browser) {
         Click(content, @"Done");
     } else {
         CHECK(!Visits().count);
+        NSMenu *menu = [NSApp.mainMenu itemWithTitle:@"History"].submenu;
+        NSMenuItem *item = [menu itemWithTitle:@"Show All History"];
+        [browser.window miniaturize:nil];
+        WAIT(browser.window.miniaturized);
+        [menu update];
+        CHECK(item && !item.enabled);
+        [NSApp sendAction:item.action to:item.target from:item];
+        CHECK(!browser.window.attachedSheet);
+        [browser.window deminiaturize:nil];
+        WAIT(!browser.window.miniaturized);
         CheckRetentionAndTitles(view);
         CheckReplacements(view);
         CheckLateTitleAfterDeletion(browser);
