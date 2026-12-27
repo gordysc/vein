@@ -62,6 +62,9 @@ extern NSNotificationName const VeinOpenBrowsersDidChangeNotification;
 - (void)windowWillClose;
 // After the window has detached and stopped every web view.
 - (void)didCloseAllWebViews;
+// Pure lookup. Never load a tab or post notifications here. Announce
+// independent changes separately with VeinTabsDidChangeNotification.
+- (nullable NSURL *)deferredURLForWebView:(WKWebView *)view;
 @end
 
 // Use inside @implementation. Registration order is unspecified.

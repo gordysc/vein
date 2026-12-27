@@ -24,6 +24,7 @@ Package {
                 "native/Contexts.m"
                 "native/Session.m"
                 "native/Menus.m"
+                "native/TabSearch.m"
                 "native/Permissions.m"
                 "native/Find.m"
                 "native/Transfers.m"
