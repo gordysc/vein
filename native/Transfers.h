@@ -6,6 +6,10 @@ NS_ASSUME_NONNULL_BEGIN
 // but the window keeps its WKDownloads and their controls.
 @interface VeinTransfers : NSObject <VeinNavigationObserver, WKUIDelegate>
 - (void)showDownloads:(nullable id)sender;
+// Ask last, after form and feature decisions. Approval never stops a transfer.
+// Only window teardown or application termination commits the cancellation.
++ (NSApplicationTerminateReply)confirmClosing:(NSArray<VeinBrowser *> *)browsers
+                                    quitting:(BOOL)quitting reply:(void (^)(BOOL))reply;
 @end
 
 NS_ASSUME_NONNULL_END

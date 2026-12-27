@@ -80,6 +80,7 @@ static void DiscardStaging(NSURL *directory) {
 @property(nonatomic, weak) WKWebView *uploadView;
 @property(nonatomic) NSSavePanel *picker;
 @property(nonatomic) NSMutableArray<VeinTransfer *> *items;
+@property(nonatomic) BOOL confirmingClose;
 @property(nonatomic) NSHashTable<WKWebView *> *prompted;
 @property(nonatomic) NSStackView *shelf;
 @property(nonatomic) NSStackView *rows;
@@ -206,6 +207,58 @@ VEIN_FEATURE(VeinTransfers)
 
 - (void)quit:(NSNotification *)notification {
     [self windowWillClose];
+}
+
+- (BOOL)windowShouldClose {
+    // Also veto Quit while a window-level decision is outstanding, even
+    // if the last download has finished since the sheet was presented.
+    return !self.confirmingClose;
+}
+
++ (NSSet *)pendingDownloads:(NSArray<VeinBrowser *> *)browsers {
+    NSMutableSet *pending = [NSMutableSet set];
+    for (VeinBrowser *browser in browsers) {
+        VeinTransfers *transfers = [browser featureOfClass:self];
+        for (VeinTransfer *item in transfers.items) {
+            // A retry can be waiting for WebKit to provide its WKDownload.
+            // Received bytes awaiting Save As are still at risk, too.
+            if (item.state == VeinDownloading) [pending addObject:item.retryView ?: item.download];
+        }
+    }
+    return pending;
+}
+
++ (NSApplicationTerminateReply)confirmClosing:(NSArray<VeinBrowser *> *)browsers
+                                    quitting:(BOOL)quitting reply:(void (^)(BOOL))reply {
+    NSSet *pending = [self pendingDownloads:browsers];
+    if (!pending.count) return NSTerminateNow;
+    VeinBrowser *owner = browsers.firstObject;
+    VeinTransfers *transfers = [owner featureOfClass:self];
+    NSWindow *window = owner.window;
+    if (window.attachedSheet || transfers.confirmingClose) return NSTerminateCancel;
+
+    // A single generic Quit warning covers every window without moving
+    // private names, paths or origins into another window.
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = @"Cancel unfinished downloads?";
+    alert.informativeText = quitting
+        ? @"Quitting Vein will cancel unfinished downloads in all windows."
+        : @"Closing this window will cancel its unfinished downloads.";
+    [alert addButtonWithTitle:@"Keep Downloading"];
+    [alert addButtonWithTitle:quitting ? @"Cancel Downloads and Quit" : @"Cancel Downloads and Close"];
+    transfers.confirmingClose = YES;
+    [window makeKeyAndOrderFront:nil];
+    [alert beginSheetModalForWindow:window completionHandler:^(NSModalResponse response) {
+        [NSRunLoop.mainRunLoop performInModes:@[NSRunLoopCommonModes] block:^{
+            transfers.confirmingClose = NO;
+            // A late download must not inherit an earlier approval.
+            NSArray *current = quitting ? VeinBrowser.openBrowsers : @[owner];
+            BOOL approved = response == NSAlertSecondButtonReturn && owner.webView &&
+                [[self pendingDownloads:current] isSubsetOfSet:pending];
+            reply(approved);
+        }];
+    }];
+    return NSTerminateLater;
 }
 
 - (void)willHideWebView:(WKWebView *)view {

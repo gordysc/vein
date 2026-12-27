@@ -2,6 +2,7 @@
 #import "Links.h"
 #import "Profile.h"
 #import "Session.h"
+#import "Transfers.h"
 
 @interface VeinApp : NSObject <NSApplicationDelegate>
 @property(nonatomic) BOOL finishing;
@@ -51,6 +52,17 @@ static NSMenu *addMenu(NSString *title) {
     return NSTerminateLater;
 }
 
+- (void)replyToQuit:(BOOL)allow {
+    if (allow && [self finishQuit] == NSTerminateLater) return;
+    [NSApp replyToApplicationShouldTerminate:allow];
+}
+
+- (NSApplicationTerminateReply)checkDownloads {
+    return [VeinTransfers confirmClosing:VeinBrowser.openBrowsers quitting:YES reply:^(BOOL allow) {
+        [self replyToQuit:allow];
+    }];
+}
+
 - (NSApplicationTerminateReply)checkQuit:(NSApplication *)sender {
     // Quit bypasses NSWindowDelegate's windowShouldClose:. Honor synchronous
     // vetoes first, then let one feature handle any app-wide confirmation.
@@ -64,11 +76,16 @@ static NSMenu *addMenu(NSString *title) {
             }
         }
     }
-    if (!confirmation) return NSTerminateNow;
-    return [confirmation confirmQuit:^(BOOL allow) {
-        if (allow && [self finishQuit] == NSTerminateLater) return;
-        [NSApp replyToApplicationShouldTerminate:allow];
+    if (!confirmation) return [self checkDownloads];
+    NSApplicationTerminateReply decision = [confirmation confirmQuit:^(BOOL allow) {
+        // Let the edit sheet detach before presenting another sheet, even
+        // inside AppKit's modal termination loop.
+        [NSRunLoop.mainRunLoop performInModes:@[NSRunLoopCommonModes] block:^{
+            NSApplicationTerminateReply next = allow ? [self checkDownloads] : NSTerminateCancel;
+            if (next != NSTerminateLater) [self replyToQuit:next == NSTerminateNow];
+        }];
     }];
+    return decision == NSTerminateNow ? [self checkDownloads] : decision;
 }
 
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {

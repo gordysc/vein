@@ -382,10 +382,7 @@ void VeinTest(VeinBrowser *browser) {
     }
     method_setImplementation(gesture, oldGesture);
 
-    // Exercise actual application termination, bypassing the window close path.
-    choose = ^(__unused NSString *name, void (^done)(NSURL *)) { done([folder URLByAppendingPathComponent:@"quit.bin"]); };
-    [tabs openRequest:[NSURLRequest requestWithURL:[base URLByAppendingPathComponent:@"slow"]] background:NO];
-    Await(items.count == 22 && !Clean() && [[[items.lastObject valueForKey:@"download"] progress] completedUnitCount] > 0);
+    // Failed, cancelled and completed rows alone never need a warning.
     VeinTestMarkPassed();
     [NSApp terminate:nil];
 }

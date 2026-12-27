@@ -1,5 +1,6 @@
 #import "Browser.h"
 #import "Editing.h"
+#import "Transfers.h"
 
 static NSMutableArray<Class<VeinFeature>> *featureClasses;
 static NSMutableArray<VeinBrowser *> *openWindows;
@@ -236,7 +237,10 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
     for (id<VeinFeature> feature in _features) {
         if ([feature respondsToSelector:@selector(windowShouldClose)] && ![feature windowShouldClose]) return NO;
     }
-    return YES;
+    return [VeinTransfers confirmClosing:@[self] quitting:NO reply:^(BOOL allow) {
+        // performClose: would ask about the same edits a second time.
+        if (allow) [sender close];
+    }] == NSTerminateNow;
 }
 
 - (void)windowWillClose:(NSNotification *)notification {

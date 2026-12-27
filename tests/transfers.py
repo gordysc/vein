@@ -5,7 +5,9 @@ import subprocess
 import sys
 import tempfile
 import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+
+from fixtures.serve import serve
 
 PAGE = b"""<!doctype html><title>Files</title>
 <a href=/duplicate style="display:block;height:70px">Download</a>
@@ -15,15 +17,12 @@ DATA = bytes(range(256)) * 1024
 
 
 class Transfers(BaseHTTPRequestHandler):
-    def log_message(self, *args):
-        pass
-
     def do_GET(self):
         if self.path == "/changed":
             # The URL was a web page when it was first recorded in History.
             self.path = "/duplicate" if getattr(self.server, "visited", False) else "/"
             self.server.visited = True
-        if self.path not in ("/", "/retry", "/slow", "/duplicate", "/new"):
+        if self.path not in ("/", "/retry", "/slow", "/finish", "/duplicate", "/new"):
             self.send_error(404)
             return
         page = self.path == "/"
@@ -40,6 +39,12 @@ class Transfers(BaseHTTPRequestHandler):
         if self.path == "/retry" and not interrupted.is_set():
             interrupted.set()
             self.wfile.write(body[:65536])
+        elif self.path == "/finish":
+            self.wfile.write(body[:65536])
+            while not finished.wait(0.02):
+                if (folder / "release").exists():
+                    self.wfile.write(body[65536:])
+                    break
         elif self.path == "/slow":
             self.wfile.write(body[:65536])
             finished.wait(30)
@@ -49,17 +54,17 @@ class Transfers(BaseHTTPRequestHandler):
 
 interrupted = threading.Event()
 finished = threading.Event()
-with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Transfers) as server:
-    url = f"http://127.0.0.1:{server.server_port}/"
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+with tempfile.TemporaryDirectory() as tmp, serve(Transfers) as url, serve(Transfers) as private:
+    folder = Path(tmp) / "test-files"
     try:
-        env = dict(os.environ, VEIN_TRANSFER_URL=url, VEIN_TRANSFER_TMP=tmp)
+        env = dict(os.environ, VEIN_TRANSFER_URL=url, VEIN_TRANSFER_TMP=tmp, VEIN_PRIVATE_URL=private)
         result = subprocess.call(sys.argv[1:], env=env)
         if result:
             sys.exit(result)
-        folder = Path(tmp) / "test-files"
-        if any(folder.rglob(".vein-*")) or (folder / "quit.bin").exists():
+        partials = ("quit.bin", "private.bin", "close.bin")
+        if any(folder.rglob(".vein-*")) or any((folder / name).exists() for name in partials):
             sys.exit("Quit left a partial download")
+        if (folder / "release").exists() and (folder / "finish.bin").read_bytes() != DATA:
+            sys.exit("Close disturbed a completed download")
     finally:
         finished.set()
-        server.shutdown()
