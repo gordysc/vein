@@ -36,6 +36,9 @@ The smoke script builds in a temporary directory, checks arm64 and the Mach-O
 minimum of 15.0 and runs with a temporary home. macOS can still write
 WebKit preferences outside that directory. The script uses a unique executable
 name and removes its new preferences domain and temporary directory on exit.
+WebKit helper processes can leave small per-run caches in the macOS user
+cache and temporary directories. The script leaves those to macOS.
+
 The proof ran on macOS 27.3 arm64. Execution on macOS 15 remains unverified.
 
 A small window opens briefly. Expect exit status 0 and
