@@ -50,6 +50,7 @@ static void *NavigationContext = &NavigationContext;
 @property(nonatomic) NSURL *committed;
 @property(nonatomic) NSURL *submitted;
 @property(nonatomic) WKNavigation *request;
+@property(nonatomic) WKNavigation *loadingDocument;
 @property(nonatomic) BOOL failed;
 @end
 
@@ -181,9 +182,14 @@ VEIN_FEATURE(VeinNavigation)
     // Check focus after all failure observers have run. A recovery panel
     // takes precedence over selecting the address for correction.
     BOOL correct = address.request && address.failed && !view.hidden;
+    // After an interrupted traversal the history list can still point
+    // at the failed target. URL follows the document that stayed visible.
+    // During a load, wait for commit before following same-document changes.
+    if (!view.loading || (address.loadingDocument && [view.URL isEqual:view.backForwardList.currentItem.URL])) {
+        address.committed = view.URL;
+    }
     if (!view.loading) {
-        // Includes pushState, replaceState and fragment changes.
-        address.committed = view.backForwardList.currentItem.URL;
+        address.loadingDocument = nil;
         address.request = nil;
     }
     NSURL *url = (address.request || correct) ? address.submitted : address.committed;
@@ -219,6 +225,7 @@ VEIN_FEATURE(VeinNavigation)
 
 - (void)webView:(WKWebView *)view didStartProvisionalNavigation:(WKNavigation *)navigation {
     VeinAddress *address = [self.addresses objectForKey:view];
+    address.loadingDocument = nil;
     if (address.request != navigation) address.request = nil;
 }
 
@@ -226,8 +233,14 @@ VEIN_FEATURE(VeinNavigation)
     VeinAddress *address = [self.addresses objectForKey:view];
     VeinTrust *trust = [self.browser featureOfClass:VeinTrust.class];
     address.committed = [trust committedURLForWebView:view];
+    address.loadingDocument = navigation;
     if (address.request == navigation) address.request = nil;
     if (view == self.observedView) [self scheduleSync];
+}
+
+- (void)webView:(WKWebView *)view didFinishNavigation:(WKNavigation *)navigation {
+    VeinAddress *address = [self.addresses objectForKey:view];
+    if (address.loadingDocument == navigation) address.loadingDocument = nil;
 }
 
 - (void)webView:(WKWebView *)view didFailProvisionalNavigation:(WKNavigation *)navigation

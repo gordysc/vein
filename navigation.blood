@@ -22,6 +22,7 @@ pub fn address_kind(input: [u8]) -> u8 {
         if c == '@' || c == '\\' { return 0 }
         end += 1
     }
+    if input[0] == '#' && input.count_byte(' ') > 0 { return 3 }
     if end == 0 || input.starts_with("~/") { return 0 }
     let authority = input[..end]
 
@@ -36,7 +37,7 @@ pub fn address_kind(input: [u8]) -> u8 {
     if colon == end && !local && end < input.len() {
         if input[end] == ' ' {
             if host.len() >= 6 && host.eq_ignore_ascii_case(host.len() - 6, host.len(), ".local") { return 0 }
-            if dots == 3 {
+            if dots == 3 && host.len() > dots {
                 for byte in host {
                     if byte != '.' && (byte < '0' || byte > '9') { return 3 }
                 }
@@ -49,6 +50,15 @@ pub fn address_kind(input: [u8]) -> u8 {
     if input[0] == '.' { return 0 }
     if authority[0] == '[' { return 2 }
     if colon < end {
+        // Times and ratios in prose cannot be schemes. Keep alphabetic
+        // prefixes such as "javascript: ..." out of search.
+        if end < input.len() && input[end] == ' ' && colon > 0 && colon + 1 < end &&
+           authority.count_byte(':') == 1 && !dotted {
+            for byte in authority {
+                if byte != ':' && (byte < '0' || byte > '9') { return 0 }
+            }
+            return 3
+        }
         // Avoid interpreting an opaque scheme such as tel:123 as a host.
         if !local && !dotted { return 0 }
         if colon + 1 == end { return 0 }
@@ -82,7 +92,8 @@ test "addresses default to HTTPS and never become search terms" {
 
 test "punctuation in a phrase does not turn words into a host" {
     for phrase in ["a/b testing", "km/h to mph", "node.js tutorial", "3.5 inch floppy",
-                   "st. louis weather", ".net tutorial", "[solved] crash"] {
+                   "st. louis weather", ".net tutorial", "[solved] crash", "16:9 resolution",
+                   "12:30 pm est", "#1 song", "... what"] {
         assert address_kind(phrase) == 3
     }
 }
