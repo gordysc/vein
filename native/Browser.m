@@ -45,12 +45,14 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
     }
     _features = [features copy];
     [self showWebView:[self newWebView]];
+    window.initialFirstResponder = _webView;
     for (id<VeinFeature> feature in _features) {
         if ([feature respondsToSelector:@selector(openInitialPage)] && [feature openInitialPage]) {
             return self;
         }
     }
     [self loadStartPage:_webView];
+    window.initialFirstResponder = _addressField;
     return self;
 }
 
