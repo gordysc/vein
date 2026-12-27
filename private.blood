@@ -1,0 +1,20 @@
+namespace vein
+
+// Count only private windows, before the event. A tab or a popup doesn't
+// own a session. Closing a normal window must never end a private session.
+// 0 = leave the store alone, 1 = start a session, 2 = discard the session.
+@export("vein_private_session")
+pub fn private_session(windows: u64, opening: bool) -> u8 {
+    if opening && windows == 0 { return 1 }
+    if !opening && windows == 1 { return 2 }
+    0
+}
+
+test "private windows share one session from the first open to the last close" {
+    assert private_session(0, true) == 1
+    assert private_session(1, true) == 0
+    assert private_session(2, false) == 0
+    assert private_session(1, false) == 2
+    assert private_session(0, false) == 0
+    assert private_session(0, true) == 1
+}
