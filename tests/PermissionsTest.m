@@ -284,6 +284,10 @@ void VeinTest(VeinBrowser *browser) {
     NSPopUpButton *list = ControlIn(sheet.contentView, NSPopUpButton.class, nil);
     CHECK(list.numberOfItems == 2 && [list.selectedItem.title containsString:first]);
     CHECK([list.selectedItem.title containsString:@"Allow camera"]);
+    VeinPermissions *other = [browser featureOfClass:api];
+    [other showPermissions:nil];
+    NSPopUpButton *mirror = ControlIn(browser.window.attachedSheet.contentView, NSPopUpButton.class, nil);
+    CHECK(mirror.numberOfItems == 2);
     [host.window endSheet:sheet returnCode:NSAlertSecondButtonReturn];
     NSDate *end = [NSDate dateWithTimeIntervalSinceNow:3];
     while (host.window.attachedSheet || [api decisionsWithError:NULL][first].count == 2) {
@@ -291,8 +295,13 @@ void VeinTest(VeinBrowser *browser) {
         [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
     }
     CHECK([api decisionsWithError:NULL][first][@"microphone"]);
+    CHECK(mirror.numberOfItems == 1 && [mirror.lastItem.title containsString:@"microphone"]);
+    CHECK(!mirror.selectedItem && ![(NSButton *)ControlIn(browser.window.attachedSheet.contentView,
+                                                         NSButton.class, @"Forget Selected") isEnabled]);
     CHECK(Request(a, camera, YES));
     CHECK([api resetOrigins:nil error:NULL] && ![api decisionsWithError:NULL].count);
+    CHECK(!mirror.numberOfItems);
+    [browser.window endSheet:browser.window.attachedSheet];
     Expect(WKPermissionDecisionDeny);
     CHECK(Request(a, camera, YES));
     [permissions willHideWebView:(id)a];
