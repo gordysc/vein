@@ -44,6 +44,29 @@ if grep -q 'private' log; then exit 1; fi
 
 cat >Makefile <<'MAKE'
 test:
+	@echo 'Running tests/bookmarks.sh'
+	@echo 'Bookmark stage reopen'
+	@echo 'Bookmark timeout at line 124' >&2
+	@echo 'Bookmark check failed at line 93' >&2
+	@echo 'Bookmark stage private'
+	@echo 'Bookmark stage save /private/example'
+	@echo 'Bookmark timeout at line 125 /private/example' >&2
+	@echo 'Bookmark check failed at line 123456789' >&2
+	@echo 'Running tests/window.sh'
+	@echo 'Bookmark stage deleted'
+	@echo 'Bookmark check failed at line 81' >&2
+	@exit 1
+MAKE
+
+if bash "$check" >log 2>&1; then exit 1; fi
+grep -Fxq 'Bookmark stage reopen' log
+grep -Fxq 'Bookmark timeout at line 124' log
+grep -Fxq 'Bookmark check failed at line 93' log
+test "$(grep -c '^Bookmark ' log)" -eq 3
+if grep -q 'private' log; then exit 1; fi
+
+cat >Makefile <<'MAKE'
+test:
 	@echo 'Running tests/profile.sh'
 	@echo 'Profile failure signin second timeout' >&2
 	@echo 'Profile failure signin private timeout' >&2
