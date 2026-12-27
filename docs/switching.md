@@ -19,7 +19,7 @@ V1 cannot read the upgraded file. The recovery file changes as you browse.
    the pages still open, quit all copies of Vein using **Command-Q**.
 2. [Back up the entire V1 profile](quick-start.md#keep-a-way-back-to-v1).
    Check the copy contains `profile.plist`. Keep the backup untouched
-   and keep the V1 app available.
+   and save the verified V1 ZIP or a separate copy of the entire V1 app.
 3. [Install V2](#install-vein-v2) in the same Mac account. Leave the
    original profile and WebKit data in place. Open V2 and check your
    bookmarks in **Top Level**, history, search choice (including **Search
@@ -143,7 +143,9 @@ The UTF-8 HTML file contains the whole bookmark collection in folder
 order. It excludes history, cookies, permissions and session recovery.
 **Keep your original bookmarks and profile backup.** A successful export
 can exceed Vein's [import limits](#if-the-upgrade-fails), including the
-16 MiB file limit. Check the copy in a fresh profile before relying on it.
+16 MiB file limit. Try importing the copy in a separate Mac account
+with an empty Vein profile before relying on it. Leave your usual
+profile in place.
 
 ## Work with windows and tabs
 
@@ -207,8 +209,9 @@ Command-Q while the windows are open**. Closing a window removes it from
 recovery, even the last one. A normal quit with the setting off starts
 fresh next time.
 
-After an unexpected exit, **Restore Tabs** reopens the saved layout.
-**Start Fresh** discards it. Vein saves recovery data while browsing even
+After an unexpected exit, choose **Restore Tabs** to reopen the saved
+layout. **Take care before pressing Return.** The default button,
+**Start Fresh**, discards the layout. Vein saves recovery data while browsing even
 with automatic reopening off. It can restore up to 128 eligible regular
 addresses across all windows, including eligible pins. See
 [which tabs return](recovery.md#which-tabs-return) if you have more.
@@ -287,6 +290,8 @@ before removing sign-ins, offline data or permissions.
   replacing an existing file. For a write error, check free space or
   try another writable folder.
 
-For installation and reporting help, see [Troubleshooting](quick-start.md#troubleshooting).
+The [known limits](quick-start.md#known-limits) on Find, site access,
+media and update checks still apply. For installation and reporting
+help, see [Troubleshooting](quick-start.md#troubleshooting).
 Keep private data out of reports. For keyboard access, see the
 [V2 walkthrough](keyboard.md#v2-keyboard-and-voiceover).

@@ -312,7 +312,8 @@ identifier. The recovery copy changes as you browse.
    enter `~/Library/Application Support/`.
 2. Copy the entire `Vein` folder to a secure, private location outside
    Application Support. Check that the copy contains `profile.plist`.
-   Keep this copy untouched and keep the V1 app available.
+   Keep this copy untouched. Save the verified V1 ZIP or copy the
+   entire V1 app to a separate folder before replacing it.
 3. To go back, quit Vein. Move the current `Vein` folder aside. Copy
    the saved V1 folder back into Application Support under the name
    `Vein`. Open V1 and check your bookmarks and settings. Do not combine

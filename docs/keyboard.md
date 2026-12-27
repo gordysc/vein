@@ -255,17 +255,14 @@ one duplicate and one skipped link.
    and absence of private tabs. Without activating a background pin,
    check **Window → Tabs** for its number, **Pinned**, host and
    **(Not loaded)**. The tab button should announce **Pinned**, **Not
-   loaded** and the full saved address. Include a saved loopback test
-   host long enough to clip the trailing **(Not loaded)** in the strip.
-   Before selecting it, check that VoiceOver still reads **Not loaded**
-   before the full address, both pinned and unpinned. Record any
-   clipping and whether the tooltip reveals the state. Open **Search Tabs…** and
+   loaded** and the full saved address. Open **Search Tabs…** and
    highlight the same result. Check that **Not loaded** appears and
    is announced. Press Escape and verify the tab stays unloaded. Repeat
    with Return and check that loading feedback replaces the deferred
    state, followed by the title and site.
 3. Repeat the [interruption check](release-candidate.md#exercise-the-integrated-package)
-   with disposable state. Listen for the consequence of **Start Fresh**.
+   with disposable state. Check that **Start Fresh** is the default
+   before pressing Return. Listen for the consequence of that choice.
    Choose **Restore Tabs** and verify focus. Repeat the interruption and
    choose **Start Fresh** to discard the layout. These are separate
    decisions. Neither button pauses recovery for later.
@@ -274,6 +271,40 @@ one duplicate and one skipped link.
    all sites. Cancel the confirmation and check the records remain.
    Then clear the data. Without navigating again, quit and confirm that
    cleared tabs and pins do not return.
+
+### Long hostnames in restored tabs
+
+Use a separate disposable guest account with Vein closed and no existing
+profile. Start the transfer fixture in this guest. In a second terminal
+replace `ORIGIN` with its first URL. Create a synthetic session like the
+[deferred restore fixture](../tests/deferred.py). If the profile folder
+already exists, stop and use a fresh account.
+
+```sh
+python3 -B - 'ORIGIN' <<'PY'
+from pathlib import Path
+import plistlib, sys, uuid
+
+origin = sys.argv[1]
+if not origin.startswith("http://127.0.0.1:"):
+    raise SystemExit("Use the local transfer fixture URL")
+host = "http://a-very-long-hostname-that-will-not-fit-in-a-tab.localhost/"
+window = {"selected": 2, "pinned": [0], "tabs": [host + "pin", host + "tab", origin]}
+snapshot = {"version": 2, "clean": True, "windows": [window]}
+records = {"session.restoreOnStartup": True, "session.snapshot": snapshot}
+folder = Path.home() / "Library/Application Support/Vein"
+folder.mkdir()
+with (folder / "profile.plist").open("xb") as output:
+    plistlib.dump({"version": 2, "store": str(uuid.uuid4()), "records": records}, output)
+PY
+```
+
+Launch Vein. Only the third page should load. Leave both long names
+in the background throughout this check so neither needs to resolve.
+With the VoiceOver cursor, inspect both buttons without activating them.
+Check for **Pinned** on the first only and **Not loaded** before each
+full address. Record whether the strip clips the trailing **(Not loaded)**
+and whether the tooltip exposes it. Discard the test account afterward.
 
 ### V2 verification record
 
