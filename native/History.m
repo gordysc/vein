@@ -152,8 +152,12 @@ VEIN_FEATURE(VeinHistory)
 
 - (void)webView:(WKWebView *)view willAllowNavigationAction:(WKNavigationAction *)action {
     VeinHistoryPage *page = [self.pages objectForKey:view];
-    page.redirectCandidate = action.navigationType == WKNavigationTypeOther &&
-        [view.URL isEqual:page.url] && ![action.request.URL isEqual:page.url];
+    // replaceState can rewrite the current item before an automatic
+    // submission or replacement. Compare against the live item. The final
+    // destination may differ even if the first request repeats this URL.
+    BOOL candidate = action.navigationType == WKNavigationTypeOther ||
+                     action.navigationType == WKNavigationTypeFormSubmitted;
+    page.redirectCandidate = candidate && [view.URL isEqual:view.backForwardList.currentItem.URL];
 }
 
 - (void)webView:(WKWebView *)view didStartProvisionalNavigation:(WKNavigation *)navigation {

@@ -44,11 +44,12 @@ pub fn history_url_fits(bytes: u64) -> bool {
     bytes <= 16384
 }
 
-// Only immediate client replacements that reuse the same back/forward
-// item are redirects. Preserve timed navigations and ordinary reloads.
+// Only immediate client replacements that reuse the back/forward item
+// count as redirects. A negative delay means the next load started before
+// the old one finished. Allow 100 ms of scheduling slack for a 1 s refresh.
 @export("vein_history_redirect")
 pub fn history_redirect(automatic: bool, replaced: bool, changed_url: bool, seconds: f64) -> bool {
-    automatic && replaced && changed_url && seconds >= 0.0 && seconds <= 1.0
+    automatic && replaced && changed_url && seconds <= 1.1
 }
 
 test "history keeps the newest thousand visits" {
@@ -59,9 +60,11 @@ test "history keeps the newest thousand visits" {
 }
 
 test "history drops only immediate automatic replacements by another URL" {
+    assert history_redirect(true, true, true, -0.1)
     assert history_redirect(true, true, true, 0.0)
     assert history_redirect(true, true, true, 1.0)
-    assert !history_redirect(true, true, true, 1.1)
+    assert history_redirect(true, true, true, 1.1)
+    assert !history_redirect(true, true, true, 1.2)
     assert !history_redirect(false, true, true, 0.1)
     assert !history_redirect(true, false, true, 0.1)
     assert !history_redirect(true, true, false, 0.1)

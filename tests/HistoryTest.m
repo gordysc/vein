@@ -213,7 +213,8 @@ void VeinTest(VeinBrowser *browser) {
         CHECK([NSClassFromString(@"VeinHistory") clearHistoryWithError:NULL]);
 
         [view loadRequest:[NSURLRequest requestWithURL:URL(@"enter")]];
-        WAIT(Visits().count == 1 && [Visits()[0][@"title"] isEqual:@"Café 1"]);
+        WAIT(!view.loading && [view.title isEqual:@"Café 1"]);
+        CHECK(Visits().count == 1 && [Visits()[0][@"title"] isEqual:@"Café 1"]);
         CHECK([Visits()[0][@"url"] isEqual:URL(@"article").absoluteString]);
         [view reload];
         WAIT(Visits().count == 2 && [Visits()[1][@"title"] isEqual:@"Café 2"]);
