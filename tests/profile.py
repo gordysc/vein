@@ -1,0 +1,88 @@
+"""Exercise profile launches with a real WebKit cookie and a loopback-only session."""
+
+import fcntl
+import os
+from pathlib import Path
+import plistlib
+import subprocess
+import sys
+import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+class Session(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        signed_in = "session=fixture" in self.headers.get("Cookie", "")
+        self.send_response(200)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Type", "text/html")
+        script = ""
+        if self.path == "/signin":
+            self.send_header("Set-Cookie", "session=fixture; Path=/; Max-Age=3600")
+            script = "localStorage.setItem('account', 'fixture');"
+        elif self.path == "/signout":
+            self.send_header("Set-Cookie", "session=; Path=/; Max-Age=0")
+            script = "localStorage.removeItem('account');"
+        self.end_headers()
+        state = "member" if signed_in else "guest"
+        self.wfile.write(f"""<!doctype html><script>
+            {script}
+            const account = localStorage.getItem('account');
+            const cookie = document.cookie.includes('session=fixture');
+            document.title = '{state}' + (cookie && account === 'fixture' ? '-saved' :
+                !cookie && account === null ? '-empty' : '-partial');
+        </script>""".encode())
+
+
+def exercise(root, port):
+    a, b = root / "a", root / "b"
+    a.mkdir()
+    b.mkdir()
+
+    def launch(home, phase):
+        result = subprocess.run(
+            ["bash", "tests/support/run-app.sh", sys.argv[1], "tests/ProfileTest.m"],
+            env=dict(os.environ, VEIN_TEST_HOME=str(home), PROFILE_PHASE=phase,
+                     PROFILE_PORT=str(port)), capture_output=True)
+        output = result.stdout + result.stderr
+        if any(secret in output for secret in (b"session=fixture", b"profile-sentinel", str(home).encode())):
+            sys.exit("Profile test leaked fixture data or a private path")
+        if result.returncode:
+            sys.exit(f"Profile test failed during {phase} ({result.returncode})")
+
+    launch(a, "signin")
+    launch(b, "signin")
+    file = a / "Library/Application Support/Vein/profile.plist"
+    original = file.read_bytes()
+    metadata = plistlib.loads(original)
+    assert metadata["version"] == 1
+    assert metadata["store"] != plistlib.loads((b / file.relative_to(a)).read_bytes())["store"]
+
+    with file.with_suffix(".lock").open() as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        launch(a, "unavailable")
+        assert file.read_bytes() == original
+    for damaged in (plistlib.dumps(dict(metadata, version=99)), original[:12]):
+        file.write_bytes(damaged)
+        launch(a, "unavailable")
+        assert file.read_bytes() == damaged
+    file.write_bytes(original)
+
+    launch(a, "clear")
+    launch(a, "empty")
+    launch(b, "signout")
+    launch(b, "empty")
+
+
+with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Session) as server:
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        exercise(Path(tmp), server.server_port)
+    finally:
+        server.shutdown()
+        thread.join()
