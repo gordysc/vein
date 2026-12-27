@@ -4,9 +4,8 @@
 #import "Navigation.h"
 #import "Profile.h"
 #import "Tabs.h"
-#import "Trust.h"
+#import "BookmarkCollection.h"
 
-extern bool vein_bookmark_destination(const char *, size_t, bool, bool, int64_t);
 extern bool vein_bookmark_matches(const char *, size_t, const char *, size_t, const char *, size_t);
 extern int64_t vein_bookmark_write_index(int64_t, bool, int64_t, int64_t);
 
@@ -15,66 +14,6 @@ static NSNotificationName const Changed = @"VeinBookmarksChanged";
 typedef NSDictionary<NSString *, NSString *> *Bookmark;
 
 #define UTF8(s) (s).UTF8String, [(s) lengthOfBytesUsingEncoding:NSUTF8StringEncoding]
-
-// NSURL's automatic repair of mixed escaped and unescaped input varies
-// between macOS versions. Leave the authority (including IPv6 and IDNA)
-// to Foundation and encode only the resource, preserving existing escapes.
-static NSURL *ParseBookmarkURL(NSString *text) {
-    NSRange scheme = [text rangeOfString:@"://"];
-    if (scheme.location == NSNotFound) return nil;
-    NSUInteger start = NSMaxRange(scheme);
-    NSRange delimiter = [text rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"/?#"]
-                                               options:0 range:NSMakeRange(start, text.length - start)];
-    if (delimiter.location == NSNotFound) return [NSURL URLWithString:text];
-    NSString *resource = [text substringFromIndex:delimiter.location];
-    if (![resource containsString:@"["] && ![resource containsString:@"]"]) {
-        NSURL *url = [NSURL URLWithString:text encodingInvalidCharacters:NO];
-        if (url) return url;
-    }
-    NSURL *origin = [NSURL URLWithString:[text substringToIndex:delimiter.location]];
-    if (!origin) return nil;
-    // Only %HH triplets and the first fragment delimiter are structural.
-    resource = [resource stringByReplacingOccurrencesOfString:@"%(?![0-9a-fA-F]{2})" withString:@"%25"
-                                                     options:NSRegularExpressionSearch range:NSMakeRange(0, resource.length)];
-    NSRange fragment = [resource rangeOfString:@"#"];
-    if (fragment.location != NSNotFound) {
-        NSUInteger after = NSMaxRange(fragment);
-        resource = [resource stringByReplacingOccurrencesOfString:@"#" withString:@"%23"
-                                                         options:0 range:NSMakeRange(after, resource.length - after)];
-    }
-    NSMutableCharacterSet *allowed = [NSCharacterSet.URLQueryAllowedCharacterSet mutableCopy];
-    [allowed addCharactersInString:@"%#"];
-    [allowed removeCharactersInString:@"[]"];
-    NSString *encoded = [resource stringByAddingPercentEncodingWithAllowedCharacters:allowed];
-    if (!encoded) return nil;
-    return [NSURL URLWithString:[origin.absoluteString stringByAppendingString:encoded] encodingInvalidCharacters:NO];
-}
-
-static NSURL *Destination(NSString *text) {
-    if (!text.length ||
-        [text rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound) return nil;
-    // Backslashes can change authority or path boundaries in WebKit.
-    // In a query or fragment they are data.
-    NSRange backslash = [text rangeOfString:@"\\"];
-    if (backslash.location != NSNotFound) {
-        NSCharacterSet *suffix = [NSCharacterSet characterSetWithCharactersInString:@"?#"];
-        if (backslash.location < [text rangeOfCharacterFromSet:suffix].location) return nil;
-        text = [text stringByReplacingOccurrencesOfString:@"\\" withString:@"%5C"];
-    }
-    NSURL *parsed = ParseBookmarkURL(text);
-    if (!parsed) return nil;
-    NSURLComponents *parts = [NSURLComponents componentsWithURL:parsed resolvingAgainstBaseURL:NO];
-    if (!parts.port && parts.rangeOfPort.length) return nil;
-    NSString *scheme = parts.scheme.lowercaseString;
-    if (!vein_bookmark_destination(UTF8(scheme), parts.host.length > 0,
-                                   parts.user || parts.password, parts.port ? parts.port.longLongValue : -1)) return nil;
-    parts.scheme = scheme;
-    parts.host = parts.host.lowercaseString;
-    if (([scheme isEqual:@"http"] && parts.port.integerValue == 80) ||
-        ([scheme isEqual:@"https"] && parts.port.integerValue == 443)) parts.port = nil;
-    if (!parts.percentEncodedPath.length) parts.path = @"/";
-    return [VeinTrust isWebURL:parts.URL] ? parts.URL : nil;
-}
 
 static NSString *Fold(NSString *text) {
     return [text.precomposedStringWithCanonicalMapping
@@ -174,7 +113,7 @@ VEIN_FEATURE(VeinBookmarks)
 }
 
 - (NSURL *)currentURL {
-    return Destination(_navigation.visibleDocumentURL.absoluteString);
+    return VeinBookmarkDestination(_navigation.visibleDocumentURL.absoluteString);
 }
 
 - (void)refreshStar {
@@ -241,7 +180,7 @@ VEIN_FEATURE(VeinBookmarks)
 
 - (void)save:(id)sender {
     NSCharacterSet *spaces = NSCharacterSet.whitespaceAndNewlineCharacterSet;
-    NSURL *url = Destination([_url.stringValue stringByTrimmingCharactersInSet:spaces]);
+    NSURL *url = VeinBookmarkDestination([_url.stringValue stringByTrimmingCharactersInSet:spaces]);
     if (!url) {
         _message.stringValue = @"Enter an HTTP or HTTPS URL without a username or password.";
         [_sheet makeFirstResponder:_url];
@@ -369,12 +308,12 @@ VEIN_FEATURE(VeinBookmarks)
 - (void)updateSelection {
     Bookmark row = [self selected];
     _edit.enabled = _remove.enabled = row != nil;
-    _open.enabled = _newTab.enabled = Destination(row[@"url"]) != nil;
+    _open.enabled = _newTab.enabled = VeinBookmarkDestination(row[@"url"]) != nil;
 }
 
 - (void)openSelected:(id)sender {
     if (sender == _table && _table.clickedRow < 0) return;
-    NSURL *url = Destination([self selected][@"url"]);
+    NSURL *url = VeinBookmarkDestination([self selected][@"url"]);
     if (!url) return;
     BOOL newTab = sender == _newTab;
     __weak VeinBrowser *owner = _browser;
