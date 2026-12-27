@@ -1,6 +1,7 @@
 """Check disposable test artifacts without printing data, paths or markers."""
 
 import argparse
+import plistlib
 import re
 import stat
 import subprocess
@@ -72,11 +73,49 @@ def app_dirs(home):
             yield Path(root) / f"com.apple.WebKit.{helper}+{domain}"
 
 
-def check_launch(result, home, markers, phase, *, clearing=False, interrupted=False):
-    check_artifacts(markers, [], result.stdout, result.stderr)
+def check_recovery(directory, *, cleared):
+    """Require real profile records in both copies before testing deletion."""
+    try:
+        primary = (directory / "profile.plist").read_bytes()
+        backup = (directory / "recovery.plist").read_bytes()
+        records = plistlib.loads(primary)["records"]
+    except (OSError, plistlib.InvalidFileException, ValueError, TypeError, KeyError):
+        raise SystemExit("Cannot verify the profile recovery copy.") from None
+    if primary != backup:
+        raise SystemExit("Profile and recovery copy differ.")
+    if not isinstance(records, dict) or not records.get("bookmarks.items.v1"):
+        raise SystemExit("Missing retained bookmark.")
+    keys = ("history.visits", "session.snapshot")
+    if cleared:
+        if any(key in records for key in keys):
+            raise SystemExit("Cleared records remain in the profile.")
+    elif not all(records.get(key) for key in keys):
+        raise SystemExit("Missing pre-clear records.")
+
+
+def check_export(path, origin):
+    # Compare the entire one-bookmark fixture. Extra attributes, comments
+    # and unmarked profile metadata must fail too.
+    expected = f"""<!DOCTYPE NETSCAPE-Bookmark-file-1>
+<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">
+<TITLE>Bookmarks</TITLE>
+<H1>Bookmarks</H1>
+<DL><p>
+<DT><A HREF="{origin}VeinExport85">VeinExport85</A>
+</DL><p>
+"""
+    try:
+        if not stat.S_ISREG(path.lstat().st_mode) or path.read_bytes() != expected.encode():
+            raise SystemExit("Unexpected bookmark export contents.")
+    except OSError:
+        raise SystemExit("Cannot read the bookmark export.") from None
+
+
+def check_launch(result, home, markers, phase, *, clearing=False, interrupted=False, output_only=()):
+    check_artifacts([*markers, *output_only], [], result.stdout, result.stderr)
     failed = result.returncode != 0
     if interrupted:
-        failed = not (failed and b"Vein test failed (exit -9)" in result.stderr)
+        failed = not (failed and result.stderr.splitlines()[-1:] == [b"Vein test failed (exit -9)"])
     # An aborted clear may still have its initial records. Private data must
     # stay off disk even if the test stops before its intended interruption.
     if not failed:

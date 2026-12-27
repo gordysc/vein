@@ -1,3 +1,4 @@
+import plistlib
 import subprocess
 import sys
 import tempfile
@@ -6,7 +7,7 @@ import uuid
 from pathlib import Path
 from unittest.mock import patch
 
-from check_artifacts import check_artifacts, check_launch
+from check_artifacts import check_artifacts, check_export, check_launch, check_recovery
 
 
 class ArtifactTest(unittest.TestCase):
@@ -96,6 +97,64 @@ class ArtifactTest(unittest.TestCase):
             with patch("check_artifacts.app_dirs", return_value=[]), self.assertRaises(SystemExit) as error:
                 check_launch(result, self.folder, ["VeinPrivate27"], "Private", interrupted=True)
             self.assertEqual(str(error.exception), f"Private failed ({reason})")
+
+    def test_interruption_requires_the_launchers_final_status(self):
+        (self.folder / "profile").write_text("normal")
+        for line in (b"noise Vein test failed (exit -9)", b"Vein test failed (exit -9)\nVein test timed out"):
+            result = subprocess.CompletedProcess([], 1, b"", line)
+            with patch("check_artifacts.app_dirs", return_value=[]), self.assertRaisesRegex(
+                    SystemExit, "^Private failed"):
+                check_launch(result, self.folder, ["VeinPrivate27"], "Private", interrupted=True)
+
+    def test_explicit_export_is_allowed_only_in_its_intended_context(self):
+        export = self.folder / "export.html"
+        origin = "http://127.0.0.1:12345/"
+        body = ('<!DOCTYPE NETSCAPE-Bookmark-file-1>\n'
+                '<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">\n'
+                '<TITLE>Bookmarks</TITLE>\n<H1>Bookmarks</H1>\n<DL><p>\n'
+                '<DT><A HREF="http://127.0.0.1:12345/VeinExport85">VeinExport85</A>\n</DL><p>\n')
+        export.write_text(body)
+        check_export(export, origin)
+        result = subprocess.CompletedProcess([], 0, b"", b"")
+        with patch("check_artifacts.app_dirs", return_value=[]):
+            check_launch(result, self.folder, ["VeinPrivate27"], "Private", output_only=["VeinExport85"])
+        result.stdout = body.encode()
+        with self.assertRaisesRegex(SystemExit, "^Synthetic browsing data found in process output[.]$"):
+            check_launch(result, self.folder, ["VeinPrivate27"], "Private", output_only=["VeinExport85"])
+        for altered in ("", body + "<!-- private -->", body.replace("HREF", 'ID="secret" HREF'),
+                        body.replace("VeinExport85", "VeinPrivate27")):
+            export.write_text(altered)
+            with self.assertRaisesRegex(SystemExit, "^Unexpected bookmark export contents[.]$"):
+                check_export(export, origin)
+
+    def test_recovery_needs_both_a_seed_and_a_clean_mirror(self):
+        primary = self.folder / "profile.plist"
+        mirror = self.folder / "recovery.plist"
+        kept = {"bookmarks.items.v1": [{"title": "Kept"}]}
+        seeded = {**kept, "history.visits": [{"title": "Private title"}],
+                  "session.snapshot": {"tabs": ["Private URL"]}}
+
+        def write(path, records):
+            path.write_bytes(plistlib.dumps({"records": records}, fmt=plistlib.FMT_BINARY))
+
+        write(primary, seeded)
+        with self.assertRaisesRegex(SystemExit, "^Cannot verify the profile recovery copy[.]$"):
+            check_recovery(self.folder, cleared=False)
+        write(mirror, seeded)
+        check_recovery(self.folder, cleared=False)
+        write(primary, kept)
+        with self.assertRaisesRegex(SystemExit, "^Profile and recovery copy differ[.]$"):
+            check_recovery(self.folder, cleared=True)
+        for key in ("history.visits", "session.snapshot"):
+            for path in (primary, mirror):
+                write(path, {**kept, key: seeded[key]})
+            with self.assertRaisesRegex(SystemExit, "^Cleared records remain in the profile[.]$"):
+                check_recovery(self.folder, cleared=True)
+        for path in (primary, mirror):
+            write(path, kept)
+        with self.assertRaisesRegex(SystemExit, "^Missing pre-clear records[.]$"):
+            check_recovery(self.folder, cleared=False)
+        check_recovery(self.folder, cleared=True)
 
     def test_only_the_current_cache_and_temp_directories_are_checked(self):
         (self.folder / "profile").write_text("normal")

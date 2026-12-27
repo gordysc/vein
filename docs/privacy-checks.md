@@ -1,4 +1,8 @@
-# V1 privacy checks
+# Privacy checks
+
+For V2, start with the [additional candidate checks](#v2-candidate-checks).
+
+## V1 privacy checks
 
 **Release decision — hold.** No integrated release candidate has been tested.
 Use [SECURITY.md](../SECURITY.md) for reporting, engine identification and
@@ -172,3 +176,147 @@ reports separately. A clean scan alone cannot prove deletion. Verify coverage
 of each source. Without a representative crash report, leave crash output
 pending. Never upload raw artifacts. Discard the disposable environment
 after recording the results.
+
+## V2 candidate checks
+
+**Hold.** Use this section only with the integrated V2 features. Repeat the
+[candidate walkthrough](#candidate-walkthrough) and
+[evidence inspection](#inspect-evidence-locally) on the same verified
+distribution ZIP as the [upgrade checks](release-candidate.md). Copy the
+V1 table into a fresh private record for each V2 environment. Record each
+boundary separately, including any unverified OS behavior.
+
+Use the build fields above plus the Git tree, clean installation or V1
+upgrade, and clean or interrupted exit. Record only the outcome, test
+method and any missing coverage per row. A failure, missing result or
+changed artifact keeps the candidate on hold. Keep raw evidence and
+security findings private under [SECURITY.md](../SECURITY.md).
+
+| Additional V2 boundary | Required observation | Candidate result |
+| --- | --- | --- |
+| Tab search | Current regular tabs across windows, private results confined to their own window, no retained queries | Pending |
+| Local address matches | Opt-in only, no private matches, stale results unusable after deletion | Pending |
+| Recovery copy | No deleted history or session in either profile copy or after recovery | Pending |
+| Private pins and transfers | No private layout or transfer records after either exit, deliberate saves survive | Pending |
+| Local operations | Preview, matching, search and export make no requests, background restore waits for selection | Pending |
+| Export | Only the expected bookmark and portable HTML structure | Pending |
+| Diagnostics | No browsing or query markers in process output, system logs or crash reports | Pending |
+
+### Local regression coverage
+
+Follow [the local test procedure](ci.md) on the integrated tree. The V2
+`privacy`, `private` and `clear-data` suites run with the focused commands
+above. The private test substitutes file pickers, checks the entire export
+and leaves a private pin and a completed download open across each exit.
+The clearing test holds a result from a second window, checks both profile
+copies and relaunches from the post-clear recovery copy. Include the
+[combined journeys](journeys.md) and feature suites for bookmark HTML,
+tab search, address matches, pins and deferred loading. Record development
+results separately from candidate observations.
+
+### Set up the V2 fixture
+
+Use a disposable, offline test environment with loopback only. Keep the
+unmodified app and the fixture running in the same guest. Use an empty
+bookmark collection for this one-bookmark export comparison. For an
+upgrade run prepare that state in a separate disposable V1 account before
+upgrading. Leave the migration evidence and its original controls intact.
+
+```sh
+mkdir -m 700 "$HOME/VeinFixture" && python3 -B tests/privacy/switching.py "$HOME/VeinFixture"
+```
+
+Keep the server running across relaunches. In the system file panels use
+`~/VeinFixture` in the disposable account. Keep its full path private.
+Append each name below to the printed loopback root, including its trailing
+slash. Choose **Search Off**, enable session restore and start with local
+address matches off. Capture diagnostics from the first launch.
+
+| Name | Use |
+| --- | --- |
+| `VeinRegular85` | Selected regular page |
+| `VeinDeferred85` | Unselected regular page |
+| `VeinClear85` | Visit to delete, never bookmarked |
+| `VeinPrivate85` | Private pin and download source, never bookmarked |
+| `VeinExport85` | Deliberately saved bookmark, title and destination |
+| `VeinQuery85` | Unsubmitted text only |
+
+Press Return in the fixture terminal before and after each operation for
+cumulative counts. Verify the relevant count increases on an explicit load.
+Require no increase during local operations and zero **other** requests.
+The counters see only HTTP at this listener. Check attempted connections,
+DNS and prefetch separately with available guest network diagnostics
+scoped to Vein and its WebKit helpers. Keep the guest offline. Leave
+unobserved traffic pending even when the counters are unchanged.
+
+### Exercise both exit paths
+
+1. Preview `preview.html` from the fixture directory through **Bookmarks →
+   Import Bookmarks…**. Expect one accepted entry. Cancel and verify the
+   collection stays empty. Neither preview nor cancellation should fetch
+   the link, script, image or icon.
+2. Visit the deferred page, then open the regular page in a new foreground
+   tab. In another regular window keep a start tab and visit the page to
+   clear in a second tab. Switch windows and use **Window → Search Tabs…**
+   to find it by title and address.
+   Check that typing in the address field gives no matches until you enable
+   **Show local address matches**. Type, paste, highlight and dismiss the
+   history match without submitting. Try the unsent query in both fields.
+3. In a private window visit the export page and bookmark it without
+   changing the title. Navigate to the private page, choose **Pin Tab**,
+   open another private tab and return to the pin. Choose **Save file**.
+   Save the response in the fixture directory. Check that only this
+   window lists the download. Search from another private window and a
+   regular window. Neither may find the private pin. The first private
+   window must find its pin and exclude regular tabs. Address matching
+   stays off in private windows.
+4. From a regular window choose **Bookmarks → Export Bookmarks…**. Save
+   as `export.html` in the fixture directory. Enter `verify` in the fixture
+   terminal. Require an exact match, including no history, cookie,
+   permission, profile or recovery metadata. Inspect as data only.
+5. Quit with Command-Q while the private windows are open. Inspect disk
+   and diagnostics before relaunch. On restart only the selected regular
+   pages should load. Find the deferred tab without activating it. Verify
+   its count stays fixed until selection, then increases by one. Verify no
+   private windows, pins, history, matches, recent tabs or download entries
+   return. Check that the bookmark, export and file containing `saved file`
+   remain. Repeat with the regular page selected, the deferred tab in the
+   background and fresh private activity. Save a second download under a
+   different name. Interrupt only the test instance.
+   Expect no restored request before **Restore Tabs**. Repeat all checks.
+6. Open a start tab in the second window before closing the marked page
+   so the window stays open. Leave the page unbookmarked. Verify tab search loses
+   the closed page while its history match remains. Highlight that match
+   and clear **Browsing history** for **All sites** from another window.
+   Require successful deletion including recent tabs and session recovery.
+   Check the stale result cannot navigate. Switch windows and repeat both
+   searches. The deleted page must stay absent and the saved bookmark
+   must still match. A live tab can still appear in tab search.
+7. Inspect both profile files immediately and after exit. With the app
+   stopped, preserve the post-clear recovery copy privately. Relaunch
+   normally, then repeat the check on a disposable copy using that exact
+   `recovery.plist` in place of `profile.plist`. Repeat after interrupting
+   immediately after a successful clear. Require no old snapshot, pin,
+   closed tab, match or request for the deleted page. Recheck the retained
+   controls. Never use a backup from before deletion to prove this result.
+   Keep each repetition's evidence separate and seed the marked visit
+   again only when starting a new run.
+
+### Inspect V2 evidence
+
+Follow the scope and scanner limits above. Check for the private and
+unsent markers after every exit. Add the cleared marker only after a
+successful clear. For example, scan a private copy of post-clear app data
+with the following command.
+
+```sh
+python3 -B tests/privacy/check_artifacts.py --marker VeinPrivate85 \
+  --marker VeinQuery85 --marker VeinClear85 "${evidence:?}"
+```
+
+For diagnostics scan for **all six** markers from the first launch,
+including regular, deferred and exported data. Inspect decoded records
+for unexpected fields and private download metadata. Check the deliberate
+bookmark and files separately from transient records. Do not mix the
+fixture inputs or older evidence into an absence scan. Enter `stop` in the
+fixture terminal and discard the guest after recording sanitized results.

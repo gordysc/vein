@@ -1,5 +1,6 @@
 #import "TestApp.h"
 #import "Bookmarks.h"
+#import "Menus.h"
 #import "Navigation.h"
 #import "Permissions.h"
 #import "Private.h"
@@ -79,21 +80,51 @@ static NSArray *downloads(VeinBrowser *browser) {
     return [transfers valueForKey:@"items"];
 }
 
-static void saveFileAndBookmark(VeinBrowser *browser) {
-    visit(browser.webView, @"saved");
+// Replace only the save panel. Exercise the real export command with
+// history, session data and private tabs present in the running app.
+@interface ExportPanel : NSObject
+@property NSString *message;
+@property NSString *nameFieldStringValue;
+@property BOOL extensionHidden;
+@property NSArray *allowedContentTypes;
+@property NSURL *URL;
+@end
+
+@implementation ExportPanel
+- (void)beginSheetModalForWindow:(NSWindow *)window completionHandler:(void (^)(NSModalResponse))done {
+    NSString *home = NSProcessInfo.processInfo.environment[@"VEIN_TEST_HOME"];
+    self.URL = [NSURL fileURLWithPath:[home stringByAppendingPathComponent:@"export.html"]];
+    done(NSModalResponseOK);
+}
+@end
+
+static void exportBookmark(VeinBrowser *browser) {
+    class_replaceMethod(object_getClass(NSSavePanel.class), @selector(savePanel),
+        imp_implementationWithBlock(^id(id cls) { return [ExportPanel new]; }), "@@:");
+    NSMenu *menu = VeinMenu(browser, @"Bookmarks");
+    NSInteger index = [menu indexOfItemWithTitle:@"Export Bookmarks…"];
+    CHECK(index >= 0);
+    [menu performActionForItemAtIndex:index];
+}
+
+static void saveBookmark(VeinBrowser *browser) {
+    visit(browser.webView, @"VeinExport85");
     // Bookmarking reads the committed address after navigation's queued sync.
     VeinNavigation *navigation = [browser featureOfClass:NSClassFromString(@"VeinNavigation")];
-    waitUntil(^BOOL{ return [navigation.visibleDocumentURL isEqual:site(@"saved")]; });
+    waitUntil(^BOOL{ return [navigation.visibleDocumentURL isEqual:site(@"VeinExport85")] &&
+                            [browser.webView.title isEqual:@"VeinExport85"]; });
     VeinBookmarks *bookmarks = [browser featureOfClass:NSClassFromString(@"VeinBookmarks")];
     [bookmarks bookmarkPage:nil];
     NSButton *save = button(browser.window.attachedSheet.contentView, @"Save");
     CHECK(save.enabled);
     [save performClick:nil];
     waitUntil(^BOOL{ return !browser.window.attachedSheet; });
+}
 
+static void saveFile(VeinBrowser *browser, NSString *filename) {
     // Replace only the destination picker. WebKit saves the actual response.
     NSString *home = NSProcessInfo.processInfo.environment[@"VEIN_TEST_HOME"];
-    NSURL *file = [NSURL fileURLWithPath:[home stringByAppendingPathComponent:@"saved.txt"]];
+    NSURL *file = [NSURL fileURLWithPath:[home stringByAppendingPathComponent:filename]];
     class_replaceMethod(NSClassFromString(@"VeinTransfers"), @selector(chooseDestinationForName:source:completion:),
         imp_implementationWithBlock(^(id owner, NSString *name, NSString *source, void (^done)(NSURL *)) {
             CHECK([name isEqual:@"saved.txt"]);
@@ -102,6 +133,15 @@ static void saveFileAndBookmark(VeinBrowser *browser) {
     [browser.webView loadRequest:[NSURLRequest requestWithURL:site(@"vein-private-22-visit/download")]];
     waitUntil(^BOOL{ return [NSFileManager.defaultManager fileExistsAtPath:file.path]; });
     CHECK(downloads(browser).count == 1);
+}
+
+static void leavePrivateActivityOpen(VeinBrowser *browser, NSString *filename) {
+    VeinTabs *tabs = [browser featureOfClass:VeinTabs.class];
+    [tabs setPinned:YES forWebView:browser.webView];
+    WKWebView *other = [tabs openRequest:nil background:NO];
+    visit(other, @"vein-private-22-visit/active");
+    saveFile(browser, filename);
+    CHECK(tabs.webViews.count == 2 && [tabs isPinnedWebView:tabs.webViews.firstObject]);
 }
 
 static void testSession(VeinBrowser *normal) {
@@ -125,7 +165,7 @@ static void testSession(VeinBrowser *normal) {
     WKWebsiteDataStore *store = first.webView.configuration.websiteDataStore;
     visit(first.webView, @"vein-private-22-visit/before");
     CHECK([NSClassFromString(@"VeinProfile") shutdownGrace] == 0);
-    visit(normal.webView, @"normal");
+    visit(normal.webView, @"VeinRegular85");
     CHECK([run(normal.webView, @"return (await fetch('/cached')).text()") isEqual:@"normal"]);
     visit(first.webView, @"vein-private-22-visit");
     CHECK([first.window.title hasPrefix:@"Private"]);
@@ -163,7 +203,8 @@ static void testSession(VeinBrowser *normal) {
     [first.window close];
     visit(second.webView, @"vein-private-22-visit/second");
     checkState(second.webView, login, storage);
-    saveFileAndBookmark(second);
+    saveBookmark(second);
+    saveFile(second, @"saved.txt");
     CHECK(downloads(normal).count == 0);
     [second.window close];
 
@@ -180,16 +221,23 @@ static void testSession(VeinBrowser *normal) {
     VeinSession *normalSession = [normal featureOfClass:NSClassFromString(@"VeinSession")];
     CHECK(normalSession && !normalSession.canReopenClosedTab);
     visit(fresh.webView, @"vein-private-22-visit/login");
+    leavePrivateActivityOpen(fresh, @"interrupted.txt");
+    exportBookmark(fresh);
     raise(SIGKILL);
 }
 
-static void testRestart(VeinBrowser *normal) {
+static void testRestart(VeinBrowser *normal, BOOL interrupted) {
     CHECK(!normal.privateBrowsing);
-    waitUntil(^BOOL{ return button(normal.window.attachedSheet.contentView, @"Restore Tabs") != nil; });
-    [button(normal.window.attachedSheet.contentView, @"Restore Tabs") performClick:nil];
-    waitUntil(^BOOL{ return !normal.webView.loading && [normal.webView.URL isEqual:site(@"normal")]; });
+    if (interrupted) {
+        waitUntil(^BOOL{ return button(normal.window.attachedSheet.contentView, @"Restore Tabs") != nil; });
+        [button(normal.window.attachedSheet.contentView, @"Restore Tabs") performClick:nil];
+    }
+    waitUntil(^BOOL{ return !normal.webView.loading && [normal.webView.URL isEqual:site(@"VeinRegular85")]; });
     VeinTabs *tabs = [normal featureOfClass:NSClassFromString(@"VeinTabs")];
-    CHECK(tabs.webViews.count == 1);
+    CHECK(VeinBrowser.openBrowsers.count == 1 && tabs.webViews.count == 1 && !tabs.pinnedCount);
+    CHECK(!downloads(normal).count);
+    NSArray *saved = [VeinProfile objectForKey:@"bookmarks.items.v1" error:NULL];
+    CHECK(saved.count == 1 && [saved.firstObject[@"url"] isEqual:site(@"VeinExport85").absoluteString]);
     // Neither the server nor the page seeds credentials on this launch.
     checkState(normal.webView, @"normal", @"normal");
     __weak VeinBrowser *closedBrowser;
@@ -200,13 +248,24 @@ static void testRestart(VeinBrowser *normal) {
         closedView = fresh.webView;
         visit(fresh.webView, @"vein-private-22-visit/restart");
         checkState(fresh.webView, @"guest", @"empty");
+        CHECK(!downloads(fresh).count);
         [fresh.window close];
     }
     waitUntil(^BOOL{ return !closedBrowser && !closedView; });
+    if (interrupted) {
+        CHECK([VeinSession setRestoreOnStartup:YES error:NULL]);
+        VeinBrowser *private = newPrivateWindow();
+        visit(private.webView, @"vein-private-22-visit/clean");
+        leavePrivateActivityOpen(private, @"clean.txt");
+        VeinTestMarkPassed();
+        [NSApp terminate:nil];
+        return;
+    }
     VeinTestPass(normal);
 }
 
 void VeinTest(VeinBrowser *browser) {
-    if (getenv("VEIN_PRIVATE_RESTART")) testRestart(browser);
-    else testSession(browser);
+    NSString *phase = NSProcessInfo.processInfo.environment[@"VEIN_PRIVATE_RESTART"];
+    if (!phase) testSession(browser);
+    else testRestart(browser, [phase isEqual:@"interrupted"]);
 }
