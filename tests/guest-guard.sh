@@ -12,5 +12,5 @@ for probe in 'echo 0' 'echo 1; exit 1' 'echo unknown' 'exit 0'; do
     # No arguments or build directory. The guard must run before either is used.
     status=0
     message=$(bash runner 2>&1) || status=$?
-    [[ $status == 1 && "$message" == "Refusing to launch a desktop test outside a VM."* ]]
+    [[ $status == 1 && "$message" == "Refusing to launch a desktop test outside a VM."* ]] || exit 1
 done
