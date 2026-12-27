@@ -84,8 +84,13 @@ VEIN_FEATURE(VeinMedia)
 - (void)configureWebViewConfiguration:(WKWebViewConfiguration *)configuration {
     configuration.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeAll;
     configuration.preferences.elementFullscreenEnabled = YES;
-    NSURL *url = [NSBundle.mainBundle URLForResource:@"Media" withExtension:@"js"];
-    NSString *source = [NSString stringWithContentsOfURL:url encoding:NSUTF8StringEncoding error:nil];
+    static NSString *source;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSURL *url = [NSBundle.mainBundle URLForResource:@"Media" withExtension:@"js"];
+        if (url) source = [NSString stringWithContentsOfURL:url encoding:NSUTF8StringEncoding error:nil];
+    });
+    if (!source) return;
     WKUserContentController *controller = configuration.userContentController;
     [controller addScriptMessageHandlerWithReply:self contentWorld:mediaWorld() name:@"veinMedia"];
     [controller addUserScript:[[WKUserScript alloc] initWithSource:source
@@ -183,7 +188,13 @@ VEIN_FEATURE(VeinMedia)
 
 - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(WKWebView *)view
                         change:(NSDictionary *)change context:(void *)context {
-    [self updatePresentation:view dismiss:[keyPath isEqualToString:@"URL"]];
+    BOOL navigating = [keyPath isEqualToString:@"URL"];
+    [self updatePresentation:view dismiss:navigating];
+    // WebKit may reinsert its view after the browser switched tabs.
+    if (!navigating && view.fullscreenState == WKFullscreenStateNotInFullscreen &&
+        view != _browser.webView && view.window == _browser.window) {
+        [view removeFromSuperview];
+    }
 }
 
 - (void)webView:(WKWebView *)view didStartProvisionalNavigation:(WKNavigation *)navigation {

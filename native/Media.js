@@ -10,6 +10,9 @@
     function update() {
         let audible = false;
         for (const item of document.querySelectorAll("audio, video")) {
+            // A removed element's final pause no longer reaches the window.
+            item.addEventListener("pause", update);
+            item.audioTracks.addEventListener("change", update);
             if (muted && !item.muted) {
                 silenced.add(item);
                 item.muted = true;
@@ -40,7 +43,8 @@
         }, true);
     }
     window.addEventListener("pageshow", update);
-    window.addEventListener("pagehide", () => {
+    window.addEventListener("pagehide", event => {
+        if (!event.isTrusted) return;
         reported = undefined;
         channel.postMessage([id, null]);
     });

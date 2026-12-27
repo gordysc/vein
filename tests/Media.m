@@ -68,11 +68,12 @@ static void restored(WKWebView *view, VeinBrowser *browser) {
     });
 }
 
-static void exercise(VeinBrowser *browser) {
+void VeinTest(VeinBrowser *browser) {
     VeinTabs *tabs = [browser featureOfClass:NSClassFromString(@"VeinTabs")];
     WKWebView *view = browser.webView;
     NSURL *url = [NSURL URLWithString:NSProcessInfo.processInfo.environment[@"VEIN_MEDIA_URL"]];
     check([url.host isEqual:@"127.0.0.1"], @"loopback fixture only");
+    until(@"start page", ^BOOL{ return !view.loading && [browser isStartPage:view.URL]; });
     [view loadRequest:[NSURLRequest requestWithURL:url]];
     until(@"load sample", ^BOOL{ return [view.title isEqualToString:@"Media test"] && !view.loading; });
     until(@"reject autoplay, unsolicited full screen and unsupported format", ^BOOL{
@@ -89,12 +90,17 @@ static void exercise(VeinBrowser *browser) {
         }
         return speaker != nil;
     });
+    check(!NSIsEmptyRect(speaker.visibleRect) && speaker.window == browser.window, @"visible speaker");
+    check(evaluate(view, @"!window.webkit?.messageHandlers?.veinMedia && !window.veinSetMuted"),
+          @"isolated media bridge");
     WKWebView *other = [tabs openRequest:nil background:NO];
     [speaker performClick:nil];
     until(@"mute background tab", ^BOOL{
         return evaluate(view, @"sound.muted && !sound.paused") && [speaker.accessibilityLabel isEqual:@"Unmute Tab"];
     });
     check(browser.webView == other, @"mute without selecting");
+    evaluate(view, @"sound.muted = false; true");
+    until(@"keep tab muted on page volume changes", ^BOOL{ return evaluate(view, @"sound.muted"); });
     [speaker performClick:nil];
     until(@"restore only tab-muted audio", ^BOOL{ return evaluate(view, @"!sound.muted && silent.muted"); });
     [tabs selectWebView:view];
@@ -105,6 +111,7 @@ static void exercise(VeinBrowser *browser) {
     evaluate(view, @"action = () => movie.play(); true");
     activate(view);
     until(@"play video", ^BOOL{ return evaluate(view, @"movie.currentTime > 0 && movie.videoWidth == 64"); });
+    check(speaker.hidden, @"video without an audio track stays quiet");
     evaluate(view, @"movie.pause(); movie.currentTime = 2; true");
     until(@"pause and seek video", ^BOOL{
         return evaluate(view, @"movie.paused && !movie.seeking && movie.currentTime >= 1.9");
@@ -119,21 +126,32 @@ static void exercise(VeinBrowser *browser) {
     [exitButton(view) performClick:nil];
     restored(view, browser);
     enter(view);
+    [tabs selectWebView:other];
+    restored(view, browser);
+    check(!view.window, @"hidden tab remains detached");
+    until(@"document exited", ^BOOL{ return evaluate(view, @"!document.fullscreenElement"); });
+    [tabs selectWebView:view];
+    until(@"visible again", ^BOOL{ return evaluate(view, @"document.visibilityState === 'visible'"); });
+    enter(view);
     [view loadRequest:[NSURLRequest requestWithURL:[url URLByAppendingPathComponent:@"next"]]];
     restored(view, browser);
     until(@"navigate", ^BOOL{ return [view.URL.path isEqual:@"/next"] && !view.loading; });
     activate(view);
     until(@"resume sound on new page", ^BOOL{ return !speaker.hidden && evaluate(view, @"!sound.paused"); });
+    [speaker performClick:nil];
+    until(@"mute before reload", ^BOOL{ return evaluate(view, @"sound.muted"); });
+    [view reload];
+    until(@"keep mute on reload", ^BOOL{
+        return !view.loading && evaluate(view, @"sound.muted && sound.paused");
+    });
+    [speaker performClick:nil];
+    until(@"unmute after reload", ^BOOL{ return evaluate(view, @"!sound.muted && silent.muted"); });
+    activate(view);
+    until(@"playing before close", ^BOOL{ return !speaker.hidden && evaluate(view, @"!sound.paused"); });
     enter(view);
     [tabs closeWebView:view];
     restored(view, browser);
-    check(browser.webView == other, @"restore surviving tab");
+    check(browser.webView == other && !view.window, @"restore surviving tab");
     until(@"stop audio on close", ^BOOL{ return evaluate(view, @"sound.paused"); });
     VeinTestPass(browser);
-}
-
-void VeinTest(VeinBrowser *browser) {
-    [NSTimer scheduledTimerWithTimeInterval:0 repeats:NO block:^(NSTimer *timer) {
-        exercise(browser);
-    }];
 }
