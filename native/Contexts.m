@@ -16,6 +16,9 @@ static NSString *const observeForm =
     "  const send = state => window.webkit.messageHandlers.veinForm.postMessage(state);"
     "  for (const type of ['pointerdown', 'keydown'])"
     "    addEventListener(type, event => { if (event.isTrusted && !event.repeat) send('interaction'); }, true);"
+    "  addEventListener('click', event => {"
+    "    if (event.isTrusted && event.detail === 0) send('interaction');"
+    "  }, true);"
     "  if (window !== top) return;"
     "  const edited = new Set();"
     "  const prune = form => {"
@@ -25,7 +28,7 @@ static NSString *const observeForm =
     "  };"
     "  const observer = new MutationObserver(() => prune());"
     "  addEventListener('input', event => {"
-    "    const field = event.target;"
+    "    const field = event.composedPath()[0];"
     "    if (!event.isTrusted || !field.matches('input, textarea, select')) return;"
     "    if (!edited.size) {"
     "      observer.observe(document, { childList:true, subtree:true });"
@@ -38,7 +41,7 @@ static NSString *const observeForm =
     "  }, true);"
     "  addEventListener('submit', event => {"
     "    if (!event.isTrusted) return;"
-    "    const target = event.submitter?.formTarget || event.target.target;"
+    "    const target = event.submitter?.formTarget || Element.prototype.getAttribute.call(event.target, 'target');"
     "    const sameTab = !target || ['_self','_top','_parent'].includes(target.toLowerCase());"
     "    send(sameTab && [...edited].every(f => f.form === event.target) ? 'submit' : 'other');"
     "    setTimeout(() => { if (event.defaultPrevented) send('other'); });"
@@ -319,14 +322,19 @@ VEIN_FEATURE(VeinContexts)
     [self present:alert forView:view completion:^(NSModalResponse response) {
         completion(response == NSAlertSecondButtonReturn);
         if (view && response == NSAlertThirdButtonReturn) {
-            [self.tabs closeWebViewWithoutConfirmation:view];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self.tabs closeWebViewWithoutConfirmation:view];
+            });
         }
     }];
 }
 
 static BOOL isFragmentLink(WKWebView *view, WKNavigationAction *action) {
     NSURL *current = view.backForwardList.currentItem.URL;
-    if (!current || !action.request.URL.fragment || action.navigationType == WKNavigationTypeReload) return NO;
+    if (!current || !action.request.URL.fragment || ![action.request.HTTPMethod isEqual:@"GET"] ||
+        action.navigationType == WKNavigationTypeReload ||
+        action.navigationType == WKNavigationTypeFormSubmitted ||
+        action.navigationType == WKNavigationTypeFormResubmitted) return NO;
     NSURLComponents *source = [NSURLComponents componentsWithURL:current resolvingAgainstBaseURL:YES];
     NSURLComponents *target = [NSURLComponents componentsWithURL:action.request.URL resolvingAgainstBaseURL:YES];
     source.fragment = nil;
@@ -429,7 +437,11 @@ static BOOL isFragmentLink(WKWebView *view, WKNavigationAction *action) {
     }
     [self cancelPending:page];
     [self.tabs selectWebView:view];
-    [self confirmLeaving:view action:@"Close Tab" completion:completion];
+    [self confirmLeaving:view action:@"Close Tab" completion:^(BOOL allow) {
+        // Selecting the next tab can immediately present its pending leave
+        // prompt. Let AppKit detach this sheet before changing selection.
+        dispatch_async(dispatch_get_main_queue(), ^{ completion(allow); });
+    }];
 }
 
 - (BOOL)hasEdits {

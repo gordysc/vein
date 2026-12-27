@@ -35,17 +35,21 @@ class Page(BaseHTTPRequestHandler):
             <button onclick="popup = window.open('{identity}'+(window.hold?'/hold':''), '_blank')">Sign in</button>
             <a href="mailto:test@example.invalid">Mail</a>
             <button onclick="alert('First'); alert('Second'); document.title='Done'">Dialogs</button>
-            <form method="post" action="/save"><input style="width:100%; height:100%"></form>
+            <form method="post" action="/save"><input name="target" style="width:100%; height:100%"></form>
             <a id="leave" href="/next">Leave</a>
             <button onclick="document.title=confirm('Continue?')?'Yes':'No'">Confirm</button>
             <button onclick="document.title=prompt('Name','Sample')||'None'">Prompt</button>
             <a href="vein-unsupported:example">Unsupported</a>
             <a href="{identity}/external">External redirect</a>
-            <form action="/search"><button style="height:100%">Search</button></form>
+            <form method="post" action="#"><button style="height:100%">Search</button></form>
             <script>
             if (location.pathname === '/start') {{
               document.title = window.open('/blocked') === null ? 'Blocked' : 'Unexpected';
               document.querySelector('a').click();
+              const frame = document.createElement('iframe');
+              frame.style.display = 'none';
+              frame.src = '{identity}/external';
+              document.body.append(frame);
               onmessage = e => {{
                 if (e.source === popup && e.origin === '{identity}' && e.data === 'ok')
                   document.title = 'Signed in';

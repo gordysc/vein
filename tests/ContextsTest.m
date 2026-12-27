@@ -122,6 +122,9 @@ void VeinTest(VeinBrowser *browser) {
     [view loadRequest:[NSURLRequest requestWithURL:start]];
     WAIT(!view.loading && [view.title isEqual:@"Blocked"]);
     CHECK(tabs.webViews.count == 1);
+    // A cross-origin iframe redirected to tel: during the initial load.
+    ContextObserver *observer = [browser featureOfClass:ContextObserver.class];
+    CHECK(!observer.scheme && !window.attachedSheet && !workspace.opens);
 
     Click(view, 0);
     WAIT(tabs.webViews.count == 2 && browser.webView != view);
@@ -137,7 +140,6 @@ void VeinTest(VeinBrowser *browser) {
     CHECK(browser.webView == view);
     [tabs closeWebView:sibling];
 
-    ContextObserver *observer = [browser featureOfClass:ContextObserver.class];
     Click(view, 9);
     WAIT([observer.scheme isEqual:@"tel"]);
     WAIT(!view.loading && [view.URL isEqual:start]);
@@ -175,7 +177,8 @@ void VeinTest(VeinBrowser *browser) {
     WAIT([view.title isEqual:@"Sample"]);
 
     Edit(view);
-    // Submitting a different form must not silently drop these edits.
+    // A different form posting to "#" replaces the document, even though
+    // its URL looks like a same-page link.
     Click(view, 10);
     Choose(window, @"Cancel");
     Click(view, 5);
@@ -202,7 +205,11 @@ void VeinTest(VeinBrowser *browser) {
     Click(view, 1);
     WAIT([view.title isEqual:@"Returning"] && tabs.webViews.count == 2);
     CHECK(!window.attachedSheet && browser.webView != view);
-    Evaluate(browser.webView, @"window.close()");
+    // The popup also has edits. Its own confirmation must detach before
+    // the opener can show the deferred leave prompt.
+    Edit(browser.webView);
+    [tabs closeWebView:browser.webView];
+    Choose(window, @"Close Tab");
     WAIT(browser.webView == view);
     Choose(window, @"Leave");
     WAIT(!view.loading && [view.URL.path isEqual:@"/next"]);
