@@ -1,4 +1,5 @@
 #import "Browser.h"
+#import "Editing.h"
 
 static NSMutableArray<Class<VeinFeature>> *featureClasses;
 
@@ -118,7 +119,7 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
 }
 
 - (WKWebView *)newWebViewWithConfiguration:(WKWebViewConfiguration *)configuration {
-    WKWebView *view = [[WKWebView alloc] initWithFrame:_page.bounds configuration:configuration];
+    WKWebView *view = [[VeinWebView alloc] initWithFrame:_page.bounds configuration:configuration];
     view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     [_views addObject:view];
     for (id<VeinFeature> feature in _features) {

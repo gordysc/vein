@@ -1,0 +1,22 @@
+namespace vein.editing
+
+// Keep WebKit's hit-tested actions (0). The UI delegate opens windows as
+// tabs (1). Remove the system search shortcut (2) so it can't bypass the
+// user's search setting or the requirement to submit from the address bar.
+@export("vein_context_item")
+pub fn context_item(identifier: [u8]) -> u8 {
+    let name = identifier.to_str() ?? ""
+    if name == "WKMenuItemIdentifierOpenLinkInNewWindow" { return 1 }
+    if name == "WKMenuItemIdentifierSearchWeb" { return 2 }
+    0
+}
+
+test "only relabel link opening and suppress independent web searches" {
+    assert context_item("WKMenuItemIdentifierOpenLinkInNewWindow") == 1
+    assert context_item("WKMenuItemIdentifierSearchWeb") == 2
+    assert context_item("WKMenuItemIdentifierCopyLink") == 0
+    assert context_item("WKMenuItemIdentifierCopy") == 0
+    assert context_item("WKMenuItemIdentifierPaste") == 0
+    assert context_item("WKMenuItemIdentifierReload") == 0
+    assert context_item("") == 0
+}
