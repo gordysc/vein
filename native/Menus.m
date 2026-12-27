@@ -76,7 +76,9 @@ dispatch_block_t VeinCaptureFocus(VeinBrowser *browser) {
             selection = editor.selectedRange;
         }
     }
-    NSString *draft = view == browser.addressField ? [browser.addressField.currentEditor.string copy] : nil;
+    VeinNavigation *navigation = [browser featureOfClass:VeinNavigation.class];
+    NSString *draft = view == browser.addressField && navigation.editing
+        ? [browser.addressField.currentEditor.string copy] : nil;
     __weak WKWebView *page = browser.webView;
     NSURL *url = page.URL;
     __weak NSView *opener = view;
@@ -91,8 +93,13 @@ dispatch_block_t VeinCaptureFocus(VeinBrowser *browser) {
             ![window makeFirstResponder:view]) {
             FocusPage(browser);
         } else if (selection.location != NSNotFound) {
-            NSText *editor = [(NSControl *)view currentEditor];
-            if (draft) editor.string = draft;
+            NSTextView *editor = (NSTextView *)[(NSControl *)view currentEditor];
+            if (draft) {
+                // A programmatic replacement alone leaves navigation free
+                // to overwrite the draft on the next WebKit update.
+                editor.string = draft;
+                [editor didChangeText];
+            }
             if (NSMaxRange(selection) <= editor.string.length) editor.selectedRange = selection;
         }
     };
@@ -221,7 +228,13 @@ static NSMenu *fallbackMenu;
 - (VeinTabs *)tabs { return [self.browser featureOfClass:VeinTabs.class]; }
 - (VeinNavigation *)navigation { return [self.browser featureOfClass:VeinNavigation.class]; }
 
-- (void)openLocation:(id)sender { [self.browser focusAddress]; }
+- (void)openLocation:(id)sender {
+    // Command-L selects the draft without ending the current edit.
+    NSText *editor = self.browser.addressField.currentEditor;
+    if (editor) [editor selectAll:nil];
+    else [self.browser focusAddress];
+}
+
 - (void)newTab:(id)sender { [self.tabs openRequest:nil background:NO]; }
 - (void)closeTab:(id)sender {
     NSWindow *key = NSApp.keyWindow;
