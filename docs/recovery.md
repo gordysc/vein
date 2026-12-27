@@ -22,8 +22,11 @@ show the saved site and **Not loaded**. Point to a tab to see its full
 address or use **Window → Search Tabs…** to find it. The address comes
 from the saved session. Vein hasn't connected to that page yet.
 
-Selecting a tab loads it. Moving a tab to another window selects it
-there. Reordering or closing a background tab leaves it unloaded.
+Selecting a tab loads it. Dragging a tab or moving it to another
+window selects it. To keep a tab unloaded, Control-click it and choose
+**Move Tab Left** or **Move Tab Right**, or close it while it's in the
+background.
+
 Clearing recovery keeps open tabs available in this session. Only new
 navigations, including selecting an unloaded tab, can save them again.
 

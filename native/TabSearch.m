@@ -137,6 +137,7 @@ VEIN_FEATURE(VeinTabSearch)
             NSURL *url = Destination(browser, view);
             NSString *address = Address(url);
             NSString *title = view.title.length ? view.title : (address.length ? url.host : @"New Tab");
+            if (!view.URL && address.length) title = [Tabs(browser) titleForWebView:view];
             if (text.length && ![title localizedStandardContainsString:text] &&
                 ![address localizedStandardContainsString:text]) continue;
             VeinTabResult *result = [VeinTabResult new];
