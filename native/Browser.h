@@ -51,9 +51,6 @@ extern NSNotificationName const VeinOpenBrowsersDidChangeNotification;
 - (void)willHideWebView:(WKWebView *)view;
 - (void)didShowWebView:(WKWebView *)view;
 - (void)willCloseWebView:(WKWebView *)view;
-// Read the saved destination without loading a deferred tab. Notify the
-// strip with VeinTabsDidChangeNotification when this changes independently.
-- (nullable NSURL *)deferredURLForWebView:(WKWebView *)view;
 // Return YES to take responsibility for the initial or submitted load.
 - (BOOL)openInitialPage;
 - (BOOL)submitAddress:(NSString *)address;
@@ -65,6 +62,9 @@ extern NSNotificationName const VeinOpenBrowsersDidChangeNotification;
 - (void)windowWillClose;
 // After the window has detached and stopped every web view.
 - (void)didCloseAllWebViews;
+// Read the saved destination without loading a deferred tab. Notify the
+// strip with VeinTabsDidChangeNotification when this changes independently.
+- (nullable NSURL *)deferredURLForWebView:(WKWebView *)view;
 @end
 
 // Use inside @implementation. Registration order is unspecified.
