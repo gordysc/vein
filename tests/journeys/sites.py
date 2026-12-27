@@ -25,6 +25,13 @@ def silence():
 
 
 class Site(BaseHTTPRequestHandler):
+    def handle(self):
+        try:
+            super().handle()
+        except (ConnectionResetError, BrokenPipeError):
+            # Closing a tab can reset a speculative connection before a request.
+            pass
+
     def submitted(self, expected):
         return (self.headers.get("Content-Length") == str(len(expected))
                 and self.rfile.read(len(expected)) == expected)

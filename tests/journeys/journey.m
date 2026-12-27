@@ -70,8 +70,11 @@ static void download(WKWebView *view) {
 }
 
 void VeinTest(VeinBrowser *browser) {
-    begin(@"redirect to sign-in");
+    begin(@"load the start page");
     WKWebView *desk = browser.webView;
+    waitFor(^BOOL{ return !desk.loading && [browser isStartPage:desk.URL]; });
+
+    begin(@"redirect to sign-in");
     [desk loadRequest:[NSURLRequest requestWithURL:site(@"DESK_PORT", @"/")]];
     loaded(desk, site(@"DESK_PORT", @"/signin"), @"Sign in");
     require([evaluate(desk, @"localStorage.site") isEqual:@"desk"], "missing first origin marker");
