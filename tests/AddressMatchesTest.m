@@ -125,6 +125,24 @@ static void CheckEditing(VeinBrowser *browser) {
     CHECK(requests.count == 4 && [requests.lastObject isEqual:@"http://127.0.0.1/page"]);
 }
 
+static void CheckReranking(VeinBrowser *browser) {
+    NSTextView *editor = Edit(browser, @"page");
+    for (int i = 0; i < 5; i++) [editor doCommandBySelector:@selector(moveDown:)];
+    CHECK(Rows(browser).lastObject.state && [Rows(browser).lastObject.accessibilityLabel containsString:@"/995"]);
+    NSArray *before = VeinReadBookmarks();
+    NSString *longTitle = [@"New page" stringByPaddingToLength:1024 withString:@"x" startingAtIndex:0];
+    NSArray *added = [before arrayByAddingObject:@{@"id": @"new", @"parent": @"", @"title": longTitle,
+                                                   @"url": @"http://127.0.0.1/page/new"}];
+    CHECK(VeinWriteBookmarks(before, added, NULL));
+    CHECK(Rows(browser).count == 5 && Rows(browser).lastObject.state);
+    CHECK([Rows(browser).lastObject.accessibilityLabel containsString:@"/995"]);
+    CHECK([Rows(browser)[2].accessibilityLabel containsString:@"New page"]);
+    CHECK(Rows(browser)[2].accessibilityLabel.length < 256);
+    [editor doCommandBySelector:@selector(insertNewline:)];
+    CHECK(requests.count == 5 && [requests.lastObject isEqual:@"http://127.0.0.1/page/995"]);
+    CHECK(VeinWriteBookmarks(added, before, NULL));
+}
+
 static void CheckFolders(VeinBrowser *browser) {
     NSTextView *editor = Edit(browser, @"extra");
     CHECK(Rows(browser).count == 1);
@@ -159,7 +177,7 @@ static void CheckChanges(VeinBrowser *browser, VeinBrowser *other) {
     CHECK(Rows(browser).count == 1 && [Rows(browser).firstObject.accessibilityLabel containsString:@"Latest"]);
     CHECK(Rows(browser).firstObject.state == NSControlStateValueOn);
     [stale performClick:nil];
-    CHECK(requests.count == 4);
+    CHECK(requests.count == 5);
     [Find(sheet, NSButton.class, @"Done") performClick:nil];
 
     [other.window makeKeyAndOrderFront:nil];
@@ -185,7 +203,7 @@ static void CheckChanges(VeinBrowser *browser, VeinBrowser *other) {
     [toggle performClick:nil];
     CHECK(!Rows(browser).count);
     Edit(browser, @"page");
-    CHECK(!Rows(browser).count && requests.count == 4);
+    CHECK(!Rows(browser).count && requests.count == 5);
     [other.window endSheet:toggle.window];
 }
 
@@ -216,6 +234,7 @@ void VeinTest(VeinBrowser *browser) {
 
     [browser.window makeKeyAndOrderFront:nil];
     CheckEditing(browser);
+    CheckReranking(browser);
     CheckFolders(browser);
     CheckChanges(browser, other);
     [other.window close];

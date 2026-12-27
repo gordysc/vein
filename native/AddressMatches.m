@@ -8,13 +8,21 @@ NSNotificationName const VeinAddressMatchesPreferenceDidChangeNotification = @"V
 static NSString *const Preference = @"address.localMatches";
 enum { MatchLimit = 5 };
 
+// Bound both visible labels and announcements without splitting a glyph.
+// The button always retains the complete destination for submission.
+static NSString *Excerpt(NSString *value, NSUInteger limit) {
+    if (value.length <= limit) return value;
+    NSUInteger end = [value rangeOfComposedCharacterSequenceAtIndex:limit].location;
+    return [[value substringToIndex:end] stringByAppendingString:@"…"];
+}
+
 // Overlay the page without resizing it on every edit. Keep the field editor
 // as first responder, including during a click on a result.
 @interface VeinMatchList : NSStackView @end
 @implementation VeinMatchList
 - (void)drawRect:(NSRect)dirtyRect {
     [NSColor.windowBackgroundColor setFill];
-    NSRectFill(dirtyRect);
+    NSRectFill(self.bounds);
     [super drawRect:dirtyRect];
 }
 @end
@@ -106,7 +114,9 @@ VEIN_FEATURE(VeinAddressMatches)
 - (void)sourceChanged:(NSNotification *)note {
     if (!self.list) return;
     if (note.object && note.object != [self.browser featureOfClass:VeinBookmarks.class]) return;
-    [self refreshSelecting:self.selected.destination];
+    NSURL *selected = self.selected.destination;
+    [self refreshSelecting:selected];
+    if (selected && !self.selected) [self highlight:nil announce:YES];
 }
 
 - (void)edited:(NSNotification *)note {
@@ -122,10 +132,20 @@ VEIN_FEATURE(VeinAddressMatches)
 
     NSMutableArray<VeinMatchButton *> *rows = [NSMutableArray array];
     NSMutableSet *seen = [NSMutableSet set];
+    // A new bookmark or visit must not push a highlighted destination
+    // below the limit and turn Return into an unintended web search.
+    BOOL (^needsMore)(void) = ^BOOL{
+        return rows.count < MatchLimit || (selection && ![seen containsObject:selection.absoluteString]);
+    };
     BOOL (^add)(NSString *, NSString *, NSURL *) = ^BOOL(NSString *source, NSString *title, NSURL *url) {
         if ([seen containsObject:url.absoluteString]) return YES;
+        if (rows.count == MatchLimit) {
+            if (![url isEqual:selection]) return YES;
+            [rows removeLastObject];
+        }
         [seen addObject:url.absoluteString];
-        NSString *label = [NSString stringWithFormat:@"%@   %@   —   %@", source, url.absoluteString, title];
+        NSString *label = [NSString stringWithFormat:@"%@   %@   —   %@", source,
+            Excerpt(title, 32), Excerpt(url.absoluteString, 160)];
         VeinMatchButton *row = [VeinMatchButton buttonWithTitle:label target:self action:@selector(open:)];
         row.destination = url;
         row.accessibilityLabel = label;
@@ -135,13 +155,13 @@ VEIN_FEATURE(VeinAddressMatches)
         [row setContentCompressionResistancePriority:1 forOrientation:NSLayoutConstraintOrientationHorizontal];
         [row.heightAnchor constraintEqualToConstant:28].active = YES;
         [rows addObject:row];
-        return rows.count < MatchLimit;
+        return needsMore();
     };
     VeinBookmarks *bookmarks = [self.browser featureOfClass:VeinBookmarks.class];
     [bookmarks enumerateMatchesForQuery:query usingBlock:^BOOL(NSString *title, NSURL *url) {
         return add(@"Bookmark", title, url);
     }];
-    if (rows.count < MatchLimit) {
+    if (needsMore()) {
         [VeinHistory enumerateMatchesForQuery:query usingBlock:^BOOL(NSString *title, NSURL *url) {
             return add(@"History", title, url);
         }];
@@ -177,9 +197,9 @@ VEIN_FEATURE(VeinAddressMatches)
     self.selected = row;
     row.state = NSControlStateValueOn;
     row.contentTintColor = NSColor.alternateSelectedControlTextColor;
-    if (announce && row && self.browser.window.isKeyWindow) {
+    if (announce && self.browser.window.isKeyWindow) {
         NSAccessibilityPostNotificationWithUserInfo(NSApp, NSAccessibilityAnnouncementRequestedNotification,
-            @{NSAccessibilityAnnouncementKey: row.accessibilityLabel,
+            @{NSAccessibilityAnnouncementKey: row.accessibilityLabel ?: @"No match selected",
               NSAccessibilityPriorityKey: @(NSAccessibilityPriorityMedium)});
     }
 }

@@ -1,6 +1,6 @@
 #import "Browser.h"
-#import "Editing.h"
 #import "AddressMatches.h"
+#import "Editing.h"
 
 static NSMutableArray<Class<VeinFeature>> *featureClasses;
 static NSMutableSet<VeinBrowser *> *openWindows;
