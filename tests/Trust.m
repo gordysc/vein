@@ -120,7 +120,7 @@ static void checkPolicy(VeinBrowser *browser, NSURL *file) {
         // Recovery must also retain the page that committed, even though
         // view.URL already points at the request we are about to stop.
         NSDictionary *snapshot = [VeinProfile objectForKey:@"session.snapshot" error:NULL];
-        CHECK([snapshot[@"tabs"] isEqual:@[committed.absoluteString]]);
+        CHECK([[snapshot[@"windows"] firstObject][@"tabs"] isEqual:@[committed.absoluteString]]);
         self.raced = YES;
         [view stopLoading];
     }

@@ -243,6 +243,10 @@ void VeinTest(VeinBrowser *browser) {
         Click(browser.window.attachedSheet, @"Save");
         WAIT(!browser.window.attachedSheet && [Record(bookmarks) isEqual:bookmark]);
         CHECK(Record(@"session.snapshot"));
+        // Quit with the window still open for the restore phase.
+        VeinTestMarkPassed();
+        [NSApp terminate:nil];
+        return;
     } else if ([phase isEqual:@"clear"]) {
         // Exercise deletion in the window recovered by the real startup path.
         WAIT(!view.loading && [view.URL.absoluteString isEqual:second] && [view.title isEqual:@"Ready"]);
