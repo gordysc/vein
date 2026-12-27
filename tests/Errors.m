@@ -86,6 +86,66 @@ static void CheckHistory(VeinBrowser *browser, NSURL *base) {
     Check(!view.hidden && !Panel(view) && [view.URL.fragment isEqual:@"pushState"]);
 }
 
+static void CheckInterruptedHistory(VeinBrowser *browser, NSURL *base, NSURL *other, BOOL reload) {
+    WKWebView *view = browser.webView;
+    // Evict the destination from WebKit's page cache.
+    NSURL *target = [base URLByAppendingPathComponent:reload ? @"once-reload" : @"once-back"];
+    Submit(browser, target);
+    Wait(^BOOL{ return !view.loading && [view.URL isEqual:target]; });
+    WKBackForwardListItem *once = view.backForwardList.currentItem;
+    for (int i = 0; i < 8; i++) {
+        NSString *path = [NSString stringWithFormat:@"/page%d", i];
+        Submit(browser, [NSURL URLWithString:path relativeToURL:base].absoluteURL);
+        Wait(^BOOL{ return !view.loading && [view.URL.path isEqual:path]; });
+    }
+    NSURL *anchor = [other URLByAppendingPathComponent:@"anchor"];
+    Submit(browser, anchor);
+    Wait(^BOOL{ return !view.loading && [view.URL isEqual:anchor]; });
+    if (reload) {
+        // Toolbar Reload refreshes the retained document even if the history
+        // cursor still points to the failed destination.
+        NSString *title = view.title;
+        Check([view goToBackForwardListItem:once]);
+        Wait(^BOOL{ return Panel(view) != nil; });
+        VeinNavigation *nav = [browser featureOfClass:VeinNavigation.class];
+        [nav reload:nil];
+        Wait(^BOOL{ return !view.loading && [view.URL isEqual:anchor] && ![view.title isEqual:title] && view.title.length; });
+        [view.navigationDelegate webViewWebContentProcessDidTerminate:view];
+        Check(Find(Panel(view), anchor.absoluteString));
+        Click(view, @"Retry");
+        Wait(^BOOL{ return !Panel(view) && !view.loading && [view.URL isEqual:anchor]; });
+        return;
+    }
+    [view evaluateJavaScript:@"document.querySelector('a').click()" completionHandler:nil];
+    Wait(^BOOL{ return !view.loading && [view.URL.fragment isEqual:@"section"]; });
+    WKBackForwardListItem *section = view.backForwardList.currentItem;
+    Check([view goToBackForwardListItem:once]);
+    Wait(^BOOL{ return Panel(view) != nil; });
+    Click(view, @"Back");
+    Wait(^BOOL{ return !Panel(view) && !view.hidden && view.backForwardList.currentItem == section; });
+}
+
+static void CheckPartialLoads(VeinBrowser *browser, NSURL *base) {
+    WKWebView *view = browser.webView;
+    for (NSString *method in @[@"GET", @"POST"]) {
+        BOOL get = [method isEqual:@"GET"];
+        if (get) {
+            Submit(browser, [base URLByAppendingPathComponent:@"partial"]);
+        } else {
+            Submit(browser, [base URLByAppendingPathComponent:@"form"]);
+            Wait(^BOOL{ return !view.loading && [view.title isEqual:@"Form"]; });
+            [view evaluateJavaScript:@"document.forms[0].action='/partial'; document.forms[0].submit()"
+                   completionHandler:nil];
+        }
+        Wait(^BOOL{ return !view.loading && Panel(view); });
+        [view evaluateJavaScript:@"history.pushState({}, '', '#later')" completionHandler:nil];
+        Wait(^BOOL{ return [view.URL.fragment isEqual:@"later"]; });
+        Check(Panel(view) && !Find(Panel(view), get ? @"Back" : @"Retry"));
+        Click(view, get ? @"Retry" : @"Back");
+        Wait(^BOOL{ return !Panel(view) && !view.loading && [view.title isEqual:get ? @"Complete" : @"Form"]; });
+    }
+}
+
 static void CheckRedirects(VeinBrowser *browser, NSURL *base) {
     WKWebView *view = browser.webView;
     for (NSString *status in @[@"303", @"307"]) {
@@ -118,6 +178,9 @@ void VeinTest(VeinBrowser *browser) {
     NSURL *other = [NSURL URLWithString:NSProcessInfo.processInfo.environment[@"VEIN_ERRORS_OTHER"]];
     Check(controls && [base.host isEqual:@"127.0.0.1"] && [other.host isEqual:@"127.0.0.1"]);
     CheckHistory(browser, base);
+    CheckInterruptedHistory(browser, base, other, NO);
+    CheckInterruptedHistory(browser, base, other, YES);
+    CheckPartialLoads(browser, base);
     CheckRedirects(browser, base);
     NSURL *target = [NSURL URLWithString:@"recover?q=%3Cscript%3E&b=2" relativeToURL:base].absoluteURL;
     __block WKNavigation *first;

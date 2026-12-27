@@ -27,6 +27,7 @@ static void *FailureURLContext = &FailureURLContext;
 @property(nonatomic) NSString *advice;
 @property(nonatomic) BOOL nonGET;
 @property(nonatomic) BOOL history;
+@property(nonatomic) BOOL reload;
 @property(nonatomic) VeinRecoveryDocument *previous;
 @property(nonatomic) WKBackForwardListItem *selected;
 @property(nonatomic) RetryAction retry;
@@ -73,6 +74,7 @@ VEIN_FEATURE(VeinErrors)
     next.nonGET = ![action.request.HTTPMethod isEqual:@"GET"] ||
                   action.navigationType == WKNavigationTypeFormResubmitted;
     next.history = action.navigationType == WKNavigationTypeBackForward;
+    next.reload = action.navigationType == WKNavigationTypeReload;
     next.destination = action.request.URL;
     [self.pending setObject:next forKey:view];
 }
@@ -101,6 +103,11 @@ VEIN_FEATURE(VeinErrors)
     VeinLoad *load = [self.loads objectForKey:view];
     VeinRecoveryDocument *document = [VeinRecoveryDocument new];
     document.item = view.backForwardList.currentItem;
+    // Reload can refresh the retained page while the cursor still points
+    // to an interrupted history traversal. Keep that page's actual item.
+    if (load.reload && [view.URL isEqual:load.previous.item.URL]) {
+        document.item = load.previous.item;
+    }
     document.nonGET = !load || load.navigation != navigation || load.nonGET;
     document.live = YES;
     [self.documents setObject:document forKey:view];
@@ -203,11 +210,18 @@ VEIN_FEATURE(VeinErrors)
 
 - (void)restore:(VeinRecoveryDocument *)document inView:(WKWebView *)view
            load:(VeinLoad *)load {
+    // The retained page can change its history after the failure. Only
+    // invalidate a confirmation if navigation changes while the sheet is up.
+    WKBackForwardListItem *cursor = view.backForwardList.currentItem;
     void (^restore)(void) = ^{
         if (view != self.browser.webView || [self.loads objectForKey:view] != load ||
-            load.selected != view.backForwardList.currentItem) return;
-        if (document.item && document.item != load.selected) {
+            cursor != view.backForwardList.currentItem) return;
+        if (document.item && document.item != cursor) {
             document.restoring = [view goToBackForwardListItem:document.item];
+            // A move back to a fragment may never start a provisional load.
+            if (document.restoring && document.live && [self.loads objectForKey:view] == load) {
+                [self clear:view];
+            }
         } else if (![view reload] && !document.nonGET) {
             [self openDestination:load inView:view];
         }
