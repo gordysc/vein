@@ -194,14 +194,12 @@ VEIN_FEATURE(VeinNavigation)
         // A same-document traversal may skip didStart entirely.
         if (address.committed && ![view.URL isEqual:address.committed]) address.failed = NO;
         address.committed = view.URL;
-    }
-    // A cancelled load can report idle before its replacement starts.
-    // Hide the provisional URL, but keep the latest request and URL paired
-    // so only its own start or failure can bring that address back.
-    if (!view.loading) {
-        address.loadingDocument = nil;
+        // A submitted fragment can take effect while subresources are
+        // loading. Follow the document again, but retain the request in
+        // case this is an idle notification before its provisional start.
         address.showingRequest = NO;
     }
+    if (!view.loading) address.loadingDocument = nil;
     // A failed submission stays selected across subsequent idle updates
     // until editing ends or another navigation starts.
     BOOL pending = address.request && address.showingRequest;

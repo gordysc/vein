@@ -34,6 +34,10 @@ void VeinTest(VeinBrowser *browser) {
     // The document can change its URL while waiting on an image.
     CHECK([nav openURL:[NSURL URLWithString:[base stringByAppendingString:@"/busy"]]]);
     Wait(^BOOL{ return Signal(@"image") && [browser.addressField.stringValue hasSuffix:@"/busy"]; });
+    CHECK([nav openURL:[NSURL URLWithString:[base stringByAppendingString:@"/busy#one"]]]);
+    Wait(^BOOL{ return [view.URL.fragment isEqual:@"one"] && [browser.addressField.stringValue hasSuffix:@"/busy#one"]; });
+    [view evaluateJavaScript:@"location.hash = 'two'" completionHandler:nil];
+    Wait(^BOOL{ return [browser.addressField.stringValue hasSuffix:@"/busy#two"]; });
     [view evaluateJavaScript:@"history.pushState({}, '', '/pushed')" completionHandler:nil];
     Wait(^BOOL{ return [browser.addressField.stringValue hasSuffix:@"/pushed"]; });
     [view evaluateJavaScript:@"location.hash = 'h'" completionHandler:nil];
