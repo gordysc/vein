@@ -5,8 +5,10 @@
 #import "Profile.h"
 
 extern bool vein_history_record(bool persistent, bool finishedCommit, bool webURL, bool credentials);
-extern bool vein_history_matches(const void *title, size_t titleLength, const void *url,
-                                 size_t urlLength, const void *query, size_t queryLength);
+extern uint64_t vein_history_search_batch(const void *corpus, size_t corpusLength,
+                                          const uint64_t *offsets, size_t offsetsCount,
+                                          const void *query, size_t queryLength,
+                                          uint64_t *outIndices, size_t outCapacity);
 extern uint64_t vein_history_prune(uint64_t count);
 extern bool vein_history_url_fits(uint64_t bytes);
 extern bool vein_history_redirect(bool automatic, bool replaced, bool changedURL, double seconds);
@@ -16,9 +18,85 @@ static NSString *const VisitsKey = @"history.visits";
 NSNotificationName const VeinHistoryDidChangeNotification = @"VeinHistoryChanged";
 static NSNotificationName const HistoryCleared = @"VeinHistoryCleared";
 
+@interface VeinHistorySearchIndex : NSObject {
+@public
+    NSArray<NSDictionary *> *visits;
+    NSMutableData *corpus;
+    NSMutableData *offsets;
+}
+- (instancetype)initWithVisits:(NSArray<NSDictionary *> *)visits;
+@end
+
 // All windows share a single profile on the main thread. Only this feature
 // writes the visits key. Publish a new snapshot only after a successful save.
 static NSArray<NSDictionary *> *snapshot;
+static VeinHistorySearchIndex *searchIndex;
+
+static void SetSnapshot(NSArray<NSDictionary *> *next) {
+    snapshot = next;
+    searchIndex = nil;
+}
+
+static void AppendFolded(NSMutableData *corpus, NSString *text, NSLocale *locale) {
+    NSString *folded = [text stringByFoldingWithOptions:NSCaseInsensitiveSearch | NSDiacriticInsensitiveSearch
+                                               locale:locale];
+    NSUInteger byteLen = [folded lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+    if (!byteLen) return;
+    NSUInteger start = corpus.length;
+    [corpus increaseLengthBy:byteLen];
+    NSUInteger used = 0;
+    [folded getBytes:(uint8_t *)corpus.mutableBytes + start
+           maxLength:byteLen
+          usedLength:&used
+            encoding:NSUTF8StringEncoding
+             options:0
+               range:NSMakeRange(0, folded.length)
+      remainingRange:NULL];
+    if (used != byteLen) corpus.length = start + used;
+}
+
+@implementation VeinHistorySearchIndex
+- (instancetype)initWithVisits:(NSArray<NSDictionary *> *)rows {
+    if ((self = [super init])) {
+        visits = rows;
+        NSUInteger count = rows.count;
+        corpus = [NSMutableData dataWithCapacity:count * 96];
+        offsets = [NSMutableData dataWithLength:(2 * count + 1) * sizeof(uint64_t)];
+        uint64_t *bounds = offsets.mutableBytes;
+        bounds[0] = 0;
+        NSLocale *locale = NSLocale.currentLocale;
+        for (NSUInteger i = 0; i < count; i++) {
+            @autoreleasepool {
+                NSDictionary *visit = rows[count - 1 - i];
+                AppendFolded(corpus, visit[@"title"], locale);
+                bounds[2 * i + 1] = corpus.length;
+                AppendFolded(corpus, visit[@"url"], locale);
+                bounds[2 * i + 2] = corpus.length;
+            }
+        }
+        [NSNotificationCenter.defaultCenter addObserver:self
+                                               selector:@selector(localeDidChange:)
+                                                   name:NSCurrentLocaleDidChangeNotification
+                                                 object:nil];
+    }
+    return self;
+}
+
+- (void)localeDidChange:(NSNotification *)notification {
+    if (searchIndex == self) searchIndex = nil;
+}
+
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+@end
+
+static VeinHistorySearchIndex *SearchIndexForVisits(NSArray<NSDictionary *> *visits) {
+    if (searchIndex && searchIndex->visits == visits) return searchIndex;
+    VeinHistorySearchIndex *index = [[VeinHistorySearchIndex alloc] initWithVisits:visits];
+    if (visits == snapshot) searchIndex = index;
+    return index;
+}
 
 static NSString *PageTitle(NSString *title) {
     if (title.length > 512) {
@@ -33,26 +111,33 @@ static NSArray<NSDictionary *> *ReadVisits(void) {
     NSError *error = nil;
     id visits = [VeinProfile objectForKey:VisitsKey error:&error];
     if (error || (visits && ![visits isKindOfClass:NSArray.class])) return nil;
-    NSMutableArray *valid = [NSMutableArray array];
-    for (NSDictionary *visit in visits) {
-        if (![visit isKindOfClass:NSDictionary.class] ||
-            ![visit[@"id"] isKindOfClass:NSString.class] ||
-            ![visit[@"title"] isKindOfClass:NSString.class] ||
-            ![visit[@"time"] isKindOfClass:NSDate.class] ||
-            ![visit[@"url"] isKindOfClass:NSString.class]) continue;
-        if (!vein_history_url_fits([visit[@"url"] lengthOfBytesUsingEncoding:NSUTF8StringEncoding])) continue;
-        NSURL *url = [NSURL URLWithString:visit[@"url"]];
-        if (![VeinTrust isWebURL:url] || url.user || url.password) continue;
-        [valid addObject:visit];
+    NSArray *raw = visits;
+    NSMutableArray *kept = [NSMutableArray arrayWithCapacity:MIN(raw.count, 1000)];
+    for (NSUInteger i = raw.count; i > 0; i--) {
+        if (vein_history_prune(kept.count + 1) > 0) break;
+        @autoreleasepool {
+            NSDictionary *visit = raw[i - 1];
+            if (![visit isKindOfClass:NSDictionary.class] ||
+                ![visit[@"id"] isKindOfClass:NSString.class] ||
+                ![visit[@"title"] isKindOfClass:NSString.class] ||
+                ![visit[@"time"] isKindOfClass:NSDate.class] ||
+                ![visit[@"url"] isKindOfClass:NSString.class]) continue;
+            if (!vein_history_url_fits([visit[@"url"] lengthOfBytesUsingEncoding:NSUTF8StringEncoding])) continue;
+            NSURL *url = [NSURL URLWithString:visit[@"url"]];
+            if (![VeinTrust isWebURL:url] || url.user || url.password) continue;
+            [kept addObject:visit];
+        }
     }
-    [valid removeObjectsInRange:NSMakeRange(0, vein_history_prune(valid.count))];
-    snapshot = [valid copy];
+    for (NSUInteger lo = 0, hi = kept.count; lo + 1 < hi; lo++, hi--) {
+        [kept exchangeObjectAtIndex:lo withObjectAtIndex:hi - 1];
+    }
+    SetSnapshot([kept copy]);
     return snapshot;
 }
 
 static BOOL WriteVisits(NSArray *visits, NSError **error) {
     if (![VeinProfile setObject:visits.count ? visits : nil forKey:VisitsKey error:error]) return NO;
-    snapshot = [visits copy] ?: @[];
+    SetSnapshot([visits copy] ?: @[]);
     if (!visits) [NSNotificationCenter.defaultCenter postNotificationName:HistoryCleared object:nil];
     [NSNotificationCenter.defaultCenter postNotificationName:VeinHistoryDidChangeNotification object:nil];
     return YES;
@@ -101,14 +186,6 @@ static NSData *Fold(NSString *text) {
     return [folded dataUsingEncoding:NSUTF8StringEncoding];
 }
 
-static BOOL Matches(NSDictionary *visit, NSData *query) {
-    if (!query.length) return YES;
-    NSData *title = Fold(visit[@"title"]);
-    NSData *url = Fold(visit[@"url"]);
-    return vein_history_matches(title.bytes, title.length, url.bytes, url.length,
-                                query.bytes, query.length);
-}
-
 @interface VeinHistory () <NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate, NSMenuItemValidation>
 @property(nonatomic, weak) VeinBrowser *browser;
 @property(nonatomic) NSMapTable<WKWebView *, VeinHistoryPage *> *pages;
@@ -121,6 +198,7 @@ static BOOL Matches(NSDictionary *visit, NSData *query) {
 @property(nonatomic) NSButton *deleteButton;
 @property(nonatomic) NSArray<NSDictionary *> *visits;
 @property(nonatomic) NSArray<NSDictionary *> *results;
+@property(nonatomic) NSDateFormatter *dateFormatter;
 @end
 
 @implementation VeinHistory
@@ -136,8 +214,16 @@ VEIN_FEATURE(VeinHistory)
                         NSEventModifierFlagCommand, self, @selector(showHistory:));
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refresh:)
                                                    name:VeinHistoryDidChangeNotification object:nil];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(resetDateFormatter:)
+                                                   name:NSCurrentLocaleDidChangeNotification object:nil];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(resetDateFormatter:)
+                                                   name:NSSystemTimeZoneDidChangeNotification object:nil];
     }
     return self;
+}
+
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
 }
 
 - (void)stopWaitingForTitle:(WKWebView *)view {
@@ -266,11 +352,38 @@ VEIN_FEATURE(VeinHistory)
 }
 
 + (void)enumerateMatchesForQuery:(NSString *)query usingBlock:(BOOL (^)(NSString *, NSURL *))block {
+    NSArray<NSDictionary *> *visits = ReadVisits();
+    NSUInteger count = visits.count;
+    if (!count) return;
     NSData *folded = Fold(query);
-    for (NSDictionary *visit in ReadVisits().reverseObjectEnumerator) {
-        if (!Matches(visit, folded)) continue;
-        NSURL *url = [NSURL URLWithString:visit[@"url"]];
-        if (url && !block(visit[@"title"], url)) break;
+    if (!folded.length) {
+        for (NSDictionary *visit in visits.reverseObjectEnumerator) {
+            NSURL *url = [NSURL URLWithString:visit[@"url"]];
+            if (url && !block(visit[@"title"], url)) break;
+        }
+        return;
+    }
+    VeinHistorySearchIndex *index = SearchIndexForVisits(visits);
+    const uint8_t *corpus = index->corpus.bytes;
+    size_t corpusLen = index->corpus.length;
+    const uint64_t *offsets = index->offsets.bytes;
+    uint64_t batch[64];
+    NSUInteger start = 0;
+    size_t capacity = 8;
+    while (start < count) {
+        size_t rem = count - start;
+        uint64_t found = vein_history_search_batch(corpus, corpusLen,
+                                                   offsets + 2 * start, 2 * rem + 1,
+                                                   folded.bytes, folded.length,
+                                                   batch, capacity);
+        for (uint64_t i = 0; i < found; i++) {
+            NSDictionary *visit = visits[count - 1 - (start + (NSUInteger)batch[i])];
+            NSURL *url = [NSURL URLWithString:visit[@"url"]];
+            if (url && !block(visit[@"title"], url)) return;
+        }
+        if (found < capacity) break;
+        start += (NSUInteger)batch[found - 1] + 1;
+        capacity = 64;
     }
 }
 
@@ -281,6 +394,28 @@ VEIN_FEATURE(VeinHistory)
 - (NSDictionary *)selection {
     NSInteger index = self.table.selectedRow;
     return index >= 0 && index < (NSInteger)self.results.count ? self.results[index] : nil;
+}
+
+- (void)resetDateFormatter:(NSNotification *)notification {
+    self.dateFormatter = nil;
+    if (!self.table) return;
+    if ([notification.name isEqual:NSCurrentLocaleDidChangeNotification] && self.search.stringValue.length) {
+        [self filterVisits];
+    } else {
+        [self.table reloadData];
+    }
+}
+
+- (NSDateFormatter *)visitDateFormatter {
+    if (!self.dateFormatter) {
+        NSDateFormatter *formatter = [NSDateFormatter new];
+        formatter.dateStyle = NSDateFormatterMediumStyle;
+        formatter.timeStyle = NSDateFormatterMediumStyle;
+        formatter.locale = NSLocale.currentLocale;
+        formatter.timeZone = NSTimeZone.defaultTimeZone;
+        self.dateFormatter = formatter;
+    }
+    return self.dateFormatter;
 }
 
 - (void)refresh:(id)sender {
@@ -294,10 +429,28 @@ VEIN_FEATURE(VeinHistory)
     NSData *query = Fold(self.search.stringValue);
     NSMutableArray *matches = [NSMutableArray array];
     NSInteger selected = -1;
-    for (NSDictionary *visit in self.visits.reverseObjectEnumerator) {
-        if (!Matches(visit, query)) continue;
-        if ([visit[@"id"] isEqual:selectedID]) selected = matches.count;
-        [matches addObject:visit];
+    NSUInteger count = self.visits.count;
+    if (count) {
+        if (!query.length) {
+            for (NSDictionary *visit in self.visits.reverseObjectEnumerator) {
+                if ([visit[@"id"] isEqual:selectedID]) selected = matches.count;
+                [matches addObject:visit];
+            }
+        } else {
+            VeinHistorySearchIndex *index = SearchIndexForVisits(self.visits);
+            uint64_t stackOut[1024];
+            NSMutableData *heapOut = count > 1024 ? [NSMutableData dataWithLength:count * sizeof(uint64_t)] : nil;
+            uint64_t *outIndices = heapOut ? heapOut.mutableBytes : stackOut;
+            uint64_t found = vein_history_search_batch(index->corpus.bytes, index->corpus.length,
+                                                       index->offsets.bytes, 2 * count + 1,
+                                                       query.bytes, query.length,
+                                                       outIndices, count);
+            for (uint64_t i = 0; i < found; i++) {
+                NSDictionary *visit = self.visits[count - 1 - (NSUInteger)outIndices[i]];
+                if ([visit[@"id"] isEqual:selectedID]) selected = matches.count;
+                [matches addObject:visit];
+            }
+        }
     }
     self.results = matches;
     [self.table reloadData];
@@ -319,8 +472,7 @@ VEIN_FEATURE(VeinHistory)
 - (id)tableView:(NSTableView *)tableView objectValueForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
     id value = self.results[row][column.identifier];
     if ([value isKindOfClass:NSDate.class]) {
-        return [NSDateFormatter localizedStringFromDate:value dateStyle:NSDateFormatterMediumStyle
-                                              timeStyle:NSDateFormatterMediumStyle];
+        return [self.visitDateFormatter stringFromDate:value];
     }
     return value;
 }
@@ -440,6 +592,7 @@ VEIN_FEATURE(VeinHistory)
         self.deleteButton = nil;
         self.visits = nil;
         self.results = nil;
+        self.dateFormatter = nil;
         if (url) {
             // Let AppKit detach the sheet before requesting another leave
             // prompt. A menu action may have bypassed the window's event monitor.
@@ -458,6 +611,8 @@ VEIN_FEATURE(VeinHistory)
 }
 
 - (void)windowWillClose {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+    self.dateFormatter = nil;
     [self dismiss:nil];
     [self resetTracking:nil];
 }
