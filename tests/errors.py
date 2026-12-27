@@ -52,6 +52,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split("?")[0]
+        if path == "/empty":
+            return self.respond(204, "text/plain", b"")
         if path == "/committed":
             committed.set()
             return self.respond(204, "text/plain", b"")

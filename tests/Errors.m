@@ -143,14 +143,56 @@ static void CheckRolledBackRetry(VeinBrowser *browser, NSURL *base) {
     action.request = [NSURLRequest requestWithURL:retained];
     WithHistoryCursor(view.backForwardList, view.backForwardList.forwardItem, ^{
         [errors webView:view willAllowNavigationAction:(id)action];
+        Fail(view, navigation, retained, NSURLErrorTimedOut);
+        // Even if URL and the cursor agree on a failed same-origin entry,
+        // the address still belongs to the document that stayed visible.
+        WithReportedValue(view, @selector(URL), retained, ^{
+            VeinNavigation *nav = [browser featureOfClass:VeinNavigation.class];
+            [nav didShowWebView:view];
+            Check([browser.addressField.stringValue isEqual:target.absoluteString]);
+        });
     });
-    Fail(view, navigation, retained, NSURLErrorTimedOut);
     [view evaluateJavaScript:@"history.pushState({}, '', '/new-route')" completionHandler:nil];
     Wait(^BOOL{ return [view.URL.path isEqual:@"/new-route"] && !view.canGoForward; });
+    Wait(^BOOL{ return [browser.addressField.stringValue hasSuffix:@"/new-route"]; });
     Click(view, @"Retry");
     Wait(^BOOL{ return !Panel(view) && !view.loading && [view.URL isEqual:retained]; });
     Check([view.backForwardList.currentItem.URL isEqual:retained]);
     Check([view.backForwardList.backItem.URL.path isEqual:@"/new-route"]);
+}
+
+static void CheckNoContent(VeinBrowser *browser, NSURL *base, NSURL *other) {
+    WKWebView *view = browser.webView;
+    VeinTrust *trust = [browser featureOfClass:VeinTrust.class];
+    VeinNavigation *navigation = [browser featureOfClass:VeinNavigation.class];
+    WKBackForwardListItem *failed = EvictedTarget(browser, base, @"once-empty");
+    NSURL *retained = view.URL;
+    Check([view goToBackForwardListItem:failed]);
+    Wait(^BOOL{ return Find(Panel(view), failed.URL.absoluteString) != nil; });
+    NSURL *empty = [other URLByAppendingPathComponent:@"empty"];
+    Check([view loadRequest:[NSURLRequest requestWithURL:empty]]);
+    Wait(^BOOL{ return !view.hidden && !view.loading; });
+    __block NSString *location;
+    [view evaluateJavaScript:@"location.href" completionHandler:^(id result, NSError *error) {
+        Check(!error);
+        location = result;
+    }];
+    Wait(^BOOL{ return location != nil; });
+    Check([location isEqual:retained.absoluteString]);
+    Wait(^BOOL{ return [browser.addressField.stringValue isEqual:retained.absoluteString]; });
+    Check([[trust committedURLForWebView:view] isEqual:retained]);
+    NSTextField *identity = (NSTextField *)Find(browser.topRows, @"VeinOrigin");
+    Check(identity && !identity.hidden);
+    NSString *origin = [NSString stringWithFormat:@"http://%@:%@ ", retained.host, retained.port];
+    Check([identity.stringValue hasPrefix:origin]);
+
+    // Force a stale native URL during a toolbar refresh even on systems
+    // that restore WKWebView.URL after a 204.
+    WithReportedValue(view, @selector(URL), empty, ^{
+        [navigation didShowWebView:view];
+        Check([browser.addressField.stringValue isEqual:retained.absoluteString]);
+        Check([[trust committedURLForWebView:view] isEqual:retained]);
+    });
 }
 
 static void CheckHistory(VeinBrowser *browser, NSURL *base) {
@@ -293,6 +335,7 @@ void VeinTest(VeinBrowser *browser) {
     Check(controls && [base.host isEqual:@"127.0.0.1"] && [other.host isEqual:@"127.0.0.1"]);
     CheckBackgroundCrash(browser, base);
     CheckRolledBackRetry(browser, base);
+    CheckNoContent(browser, base, other);
     CheckHistory(browser, base);
     CheckInterruptedHistory(browser, base, other, NO);
     CheckInterruptedHistory(browser, base, other, YES);

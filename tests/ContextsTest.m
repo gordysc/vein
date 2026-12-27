@@ -1,6 +1,7 @@
 #import "TestApp.h"
 #import "Tabs.h"
 #import "HistoryCursor.h"
+#import "Trust.h"
 #import <objc/runtime.h>
 
 // CI keeps the numeric line only. The assertion stays in the local log.
@@ -225,6 +226,11 @@ void VeinTest(VeinBrowser *browser) {
     Choose(window, @"Leave");
     WAIT(!view.loading);
     RetryLeave(view);
+    WAIT([browser.addressField.stringValue isEqual:start.absoluteString]);
+    CHECK([Evaluate(view, @"location.href") isEqual:start.absoluteString]);
+    CHECK([Evaluate(view, @"document.querySelector('input').value") isEqual:@"x"]);
+    VeinTrust *trust = [browser featureOfClass:VeinTrust.class];
+    CHECK([[trust committedURLForWebView:view] isEqual:start]);
 
     // Navigate the edited opener while a different origin still has focus.
     Evaluate(view, @"window.hold=true;"
@@ -308,6 +314,7 @@ void VeinTest(VeinBrowser *browser) {
         WAIT(!other.loading && [other.URL isEqual:url]);
     }
     ContextObserver *secondObserver = [second featureOfClass:ContextObserver.class];
+    NSURL *retained = other.URL;
     Evaluate(other, @"window.retainedDocument = true");
     WKNavigation *interrupted = [other goToBackForwardListItem:item];
     CHECK(interrupted);
@@ -317,15 +324,16 @@ void VeinTest(VeinBrowser *browser) {
     CHECK(other.hidden);
     CHECK(Find(other.superview, @"Retry", YES));
     CHECK(Find(other.superview, history.absoluteString, NO));
-    // A 204 dismisses recovery without replacing the live document. WebKit
-    // may leave the list at the failed entry or roll it back to the page.
-    NSURL *empty = [NSURL URLWithString:[site stringByAppendingString:@"/empty"]];
-    CHECK([other loadRequest:[NSURLRequest requestWithURL:empty]]);
+    NSButton *back = (NSButton *)Find(other.superview, @"Back", YES);
+    CHECK(back.enabled);
+    [back performClick:nil];
     WAIT(!other.hidden);
     WAIT(!other.loading);
-    WAIT([other.URL.path isEqual:@"/page11"]);
+    WAIT([second.addressField.stringValue isEqual:retained.absoluteString]);
+    VeinTrust *secondTrust = [second featureOfClass:VeinTrust.class];
+    CHECK([[secondTrust committedURLForWebView:other] isEqual:retained]);
     CHECK([Evaluate(other, @"window.retainedDocument") boolValue]);
-    CHECK([Evaluate(other, @"location.pathname") isEqual:@"/page11"]);
+    CHECK([Evaluate(other, @"location.href") isEqual:retained.absoluteString]);
     Edit(other);
     Evaluate(other, @"document.getElementById('leave').href='/history#section'");
     // Make the link look like a fragment of the failed destination to
