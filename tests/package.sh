@@ -74,6 +74,65 @@ for notice in LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt; do
     cmp "$toolchain/$notice" "$resources/Blood/$notice"
 done
 
+# Record the installed fixture without leaking its location or claiming UI passes.
+revision=$(git rev-parse HEAD)
+record="$sandbox/record"
+candidate() { scripts/candidate.sh "$1" "build/$archive" "$app" > "$record"; }
+candidate "$revision"
+grep -Fq "$revision" "$record"
+grep -Fq "$(cut -d ' ' -f 1 "build/$archive.sha256")" "$record"
+grep -Fq "$(sw_vers -buildVersion)" "$record"
+grep -Fq "$(plutil -extract CFBundleVersion raw /System/Library/Frameworks/WebKit.framework/Resources/Info.plist)" "$record"
+grep -Fq 'HOLD' "$record"
+for check in 'Clean install' 'Quick start' 'Sign-in' Tabs Bookmark Download \
+    'Signed camera and microphone checks (site permissions builds)'; do
+    grep -Fq "| $check | Pending |" "$record"
+done
+if grep -Fq "$sandbox" "$record"; then exit 1; fi
+
+reject_record() {
+    if candidate "$1" 2>"$sandbox/error" || test -s "$record"; then
+        echo "unexpected candidate record for $2" >&2
+        exit 1
+    fi
+    grep -Fq "$2" "$sandbox/error"
+}
+
+reject_record "$(git rev-parse HEAD^)" 'revision mismatch'
+archive=wrong.zip reject_record "$revision" 'package name'
+other=Vein-1.2.4-macos-arm64-local.zip
+cp "build/$archive" "build/$other"
+(cd build && shasum -a 256 "$other" > "$other.sha256")
+archive=$other reject_record "$revision" 'version mismatch'
+mkdir "$sandbox/unsupported"
+printf '#!/bin/sh\necho 14.0\n' > "$sandbox/unsupported/sw_vers"
+chmod +x "$sandbox/unsupported/sw_vers"
+PATH="$sandbox/unsupported:$PATH" reject_record "$revision" 'macOS 15+'
+chmod -x "$contents/MacOS/Vein"
+reject_record "$revision" 'executable'
+chmod +x "$contents/MacOS/Vein"
+touch "$contents/stale"
+reject_record "$revision" 'differs from ZIP'
+rm "$contents/stale"
+cp "build/$archive.sha256" "$sandbox/original"
+sed 's/-local.zip/.zip/' "$sandbox/original" > "build/$archive.sha256"
+reject_record "$revision" 'checksum'
+cp "$sandbox/original" "build/$archive.sha256"
+echo extra >> "build/$archive"
+reject_record "$revision" 'checksum'
+
+# Even a matching ZIP and sidecar must fail for a broken seal or the wrong app.
+repack() {
+    ditto -c -k --norsrc --noextattr --keepParent "$app" "build/$archive"
+    (cd build && shasum -a 256 "$archive" > "$archive.sha256")
+}
+plutil -replace CFBundleIdentifier -string org.example.invalid "$contents/Info.plist"
+repack
+reject_record "$revision" 'signature failed'
+codesign --force --sign - "$app" 2>/dev/null
+repack
+reject_record "$revision" 'wrong app'
+
 # Reuse make test's unversioned bundle for the offline release scenarios.
 ditto "$built_app" "$sandbox/template.app"
 printf 'build:\n\t@ditto "%s/template.app" build/Vein.app\n' "$sandbox" > Makefile
