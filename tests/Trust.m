@@ -1,0 +1,137 @@
+#import "TestApp.h"
+#import "Trust.h"
+#import <Security/Security.h>
+
+#define CHECK(condition) do { if (!(condition)) { \
+    fprintf(stderr, "Trust check failed at line %d: %s\n", __LINE__, #condition); exit(1); \
+} } while (0)
+
+// Loaded only by the test harness, only after the production delegate has
+// rejected the same server. No keychain writes or process-wide trust changes.
+@interface TestIssuer : NSObject <WKNavigationDelegate>
+@property VeinTrust *delegate;
+@property BOOL verified;
+@end
+
+@implementation TestIssuer
+- (BOOL)respondsToSelector:(SEL)selector {
+    return [super respondsToSelector:selector] || [self.delegate respondsToSelector:selector];
+}
+
+- (id)forwardingTargetForSelector:(SEL)selector {
+    return self.delegate;
+}
+
+- (void)webView:(WKWebView *)view didReceiveAuthenticationChallenge:(NSURLAuthenticationChallenge *)challenge
+        completionHandler:(void (^)(NSURLSessionAuthChallengeDisposition, NSURLCredential *))complete {
+    NSURLProtectionSpace *space = challenge.protectionSpace;
+    CHECK([space.authenticationMethod isEqual:NSURLAuthenticationMethodServerTrust]);
+    CHECK([space.host isEqual:@"127.0.0.1"]);
+    NSData *der = [NSData dataWithContentsOfFile:NSProcessInfo.processInfo.environment[@"VEIN_TRUST_ANCHOR"]];
+    id anchor = CFBridgingRelease(SecCertificateCreateWithData(NULL, (__bridge CFDataRef)der));
+    SecTrustRef trust = space.serverTrust;
+    CHECK(anchor && trust);
+    CHECK(SecTrustSetNetworkFetchAllowed(trust, false) == errSecSuccess);
+    CHECK(SecTrustSetAnchorCertificates(trust, (__bridge CFArrayRef)@[anchor]) == errSecSuccess);
+    CHECK(SecTrustSetAnchorCertificatesOnly(trust, true) == errSecSuccess);
+    CHECK(SecTrustEvaluateWithError(trust, NULL));
+    self.verified = YES;
+    complete(NSURLSessionAuthChallengeUseCredential, [NSURLCredential credentialForTrust:trust]);
+}
+@end
+
+static NSView *Row(VeinBrowser *browser, NSString *name) {
+    for (NSView *row in browser.topRows.arrangedSubviews) {
+        if ([row.identifier isEqual:name]) return row;
+    }
+    return nil;
+}
+
+void VeinTest(VeinBrowser *browser) {
+    VeinTrust *trust = [browser featureOfClass:VeinTrust.class];
+    WKWebView *view = browser.webView;
+    CHECK(trust && view.navigationDelegate == trust);
+    TestIssuer *issuer = [TestIssuer new];
+    issuer.delegate = trust;
+    NSDictionary *env = NSProcessInfo.processInfo.environment;
+    NSURL *http = [NSURL URLWithString:env[@"VEIN_TRUST_HTTP"]];
+    NSURL *https = [NSURL URLWithString:env[@"VEIN_TRUST_HTTPS"]];
+    NSURL *final = [NSURL URLWithString:env[@"VEIN_TRUST_FINAL"]];
+    CHECK([http.host isEqual:@"127.0.0.1"] && [https.host isEqual:@"127.0.0.1"]);
+    CHECK(![http.port isEqual:final.port]);
+    __block NSInteger step = 0;
+    __block BOOL checked = NO;
+    [NSTimer scheduledTimerWithTimeInterval:0.025 repeats:YES block:^(NSTimer *timer) {
+        NSTextField *identity = (id)Row(browser, @"VeinOrigin");
+        NSStackView *warning = (id)Row(browser, @"VeinConnectionBlocked");
+        if (view.loading) return;
+        switch (step) {
+            case 0:
+                if (![browser isStartPage:view.URL]) return;
+                CHECK(![trust committedURLForWebView:view]);
+                [view loadRequest:[NSURLRequest requestWithURL:http]];
+                break;
+            case 1: {
+                if (![view.title isEqual:@"https://spoof.invalid"]) return;
+                CHECK(identity && !identity.hidden && identity.frame.size.height > 0);
+                NSString *origin = [NSString stringWithFormat:@"http://127.0.0.1:%@  ·  Not secure", final.port];
+                CHECK([identity.stringValue isEqual:origin]);
+                CHECK([[trust committedURLForWebView:view].absoluteString isEqual:
+                       [final.absoluteString stringByAppendingString:@"page"]]);
+                [view callAsyncJavaScript:
+                    @"if (window.webkit?.messageHandlers?.vein || window.vein) return false;"
+                     "if (frames.length !== 1) return false;"
+                     "try { void frames[0].document; return false; } catch (_) {}"
+                     "try { await fetch(file); return false; } catch (_) {}"
+                     "location.href = 'vein://settings'; return true;"
+                    arguments:@{@"file": env[@"VEIN_TRUST_LOCAL"]} inFrame:nil
+                    inContentWorld:WKContentWorld.pageWorld completionHandler:^(id result, NSError *error) {
+                        CHECK(!error && [result boolValue]);
+                        checked = YES;
+                    }];
+                break;
+            }
+            case 2:
+                if (!checked) return;
+                CHECK([view.URL.port isEqual:final.port]);
+                [view loadRequest:[NSURLRequest requestWithURL:https]];
+                break;
+            case 3: {
+                CHECK(![view.title isEqual:@"TLS site"]);
+                if (!warning || warning.hidden) return;
+                CHECK([[trust committedURLForWebView:view].port isEqual:final.port]);
+                CHECK([view.title isEqual:@"https://spoof.invalid"]);
+                CHECK(warning.arrangedSubviews.count == 2);
+                NSTextField *message = (id)warning.arrangedSubviews.firstObject;
+                CHECK([message.stringValue containsString:@"certificate"]);
+                NSButton *back = (id)warning.arrangedSubviews.lastObject;
+                CHECK([back.title isEqual:@"Go Back"]);
+                [back performClick:nil];
+                CHECK(!Row(browser, @"VeinConnectionBlocked") || warning.hidden);
+                CHECK([view.URL.port isEqual:final.port]);
+                view.navigationDelegate = issuer;
+                [view loadRequest:[NSURLRequest requestWithURL:https]];
+                break;
+            }
+            case 4: {
+                if (![view.title isEqual:@"TLS site"]) return;
+                CHECK(issuer.verified && view.serverTrust);
+                NSString *origin = [NSString stringWithFormat:@"https://127.0.0.1:%@", https.port];
+                CHECK([identity.stringValue isEqual:origin]);
+                CHECK([[trust committedURLForWebView:view] isEqual:https]);
+                view.navigationDelegate = trust;
+                [browser loadStartPage:view];
+                break;
+            }
+            case 5: {
+                if (![browser isStartPage:view.URL]) return;
+                CHECK(![trust committedURLForWebView:view] && (!identity || identity.hidden));
+                [timer invalidate];
+                VeinTestPass(browser);
+                return;
+            }
+        }
+        step++;
+        fprintf(stderr, "Trust step %ld passed\n", (long)step);
+    }];
+}
