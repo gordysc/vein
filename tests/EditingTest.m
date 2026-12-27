@@ -233,6 +233,16 @@ void VeinTest(VeinBrowser *browser) {
     [window endSheet:window.attachedSheet returnCode:NSAlertSecondButtonReturn];
     WAIT(!window.attachedSheet);
 
+    NSMenu *history = [NSApp.mainMenu itemWithTitle:@"History"].submenu;
+    [history performActionForItemAtIndex:[history indexOfItemWithTitle:@"Show All History"]];
+    WAIT([window.attachedSheet.firstResponder isKindOfClass:NSTextView.class]);
+    NSTextView *filter = (NSTextView *)window.attachedSheet.firstResponder;
+    [filter insertText:@"text" replacementRange:filter.selectedRange];
+    [filter selectAll:nil];
+    CheckFieldMenu(filter);
+    [window endSheet:window.attachedSheet returnCode:NSModalResponseCancel];
+    WAIT(!window.attachedSheet);
+
     NSMenu *edit = [NSApp.mainMenu itemWithTitle:@"Edit"].submenu;
     [edit performActionForItemAtIndex:[edit indexOfItemWithTitle:@"Find…"]];
     NSTextView *query = (NSTextView *)window.firstResponder;

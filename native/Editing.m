@@ -6,12 +6,9 @@ typedef NS_ENUM(uint8_t, ContextItem) {
 };
 extern ContextItem vein_context_item(const char *identifier, size_t length);
 
-@implementation VeinTextField
-
 // The shared field editor delegates to the control it is editing. Keep
 // AppKit's clipboard commands but leave search to explicit submission.
-- (NSMenu *)textView:(NSTextView *)view menu:(NSMenu *)menu
-            forEvent:(NSEvent *)event atIndex:(NSUInteger)index {
+static NSMenu *ClipboardMenu(NSMenu *menu) {
     NSMenu *edits = [NSMenu new];
     for (NSMenuItem *item in menu.itemArray) {
         SEL action = item.action;
@@ -21,6 +18,22 @@ extern ContextItem vein_context_item(const char *identifier, size_t length);
         }
     }
     return edits;
+}
+
+@implementation VeinTextField
+
+- (NSMenu *)textView:(NSTextView *)view menu:(NSMenu *)menu
+            forEvent:(NSEvent *)event atIndex:(NSUInteger)index {
+    return ClipboardMenu(menu);
+}
+
+@end
+
+@implementation VeinSearchField
+
+- (NSMenu *)textView:(NSTextView *)view menu:(NSMenu *)menu
+            forEvent:(NSEvent *)event atIndex:(NSUInteger)index {
+    return ClipboardMenu(menu);
 }
 
 @end
