@@ -1,4 +1,5 @@
 #import "History.h"
+#import "Editing.h"
 #import "Menus.h"
 #import "Navigation.h"
 #import "Profile.h"
@@ -355,7 +356,7 @@ VEIN_FEATURE(VeinHistory)
                                              backing:NSBackingStoreBuffered defer:NO];
     self.sheet.title = @"History";
     self.sheet.preventsApplicationTerminationWhenModal = NO;
-    self.search = [NSSearchField new];
+    self.search = [VeinSearchField new];
     self.search.placeholderString = @"Search titles and URLs";
     self.search.accessibilityLabel = @"Search history";
 

@@ -1,4 +1,5 @@
 #import "Menus.h"
+#import "Editing.h"
 #import "Trust.h"
 
 int64_t vein_find_position(int64_t total, int64_t moves);
@@ -54,7 +55,7 @@ VEIN_FEATURE(VeinFind)
     _zoom.toolTip = @"Reset page zoom";
     [browser.trailingControls addArrangedSubview:_zoom];
 
-    _query = [NSTextField textFieldWithString:@""];
+    _query = [VeinTextField textFieldWithString:@""];
     _query.placeholderString = @"Find on Page";
     _query.accessibilityLabel = @"Find on Page";
     _query.usesSingleLineMode = YES;
