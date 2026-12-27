@@ -86,7 +86,10 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
     _privateDataStore = store;
     _privateBrowsing = store != nil;
     window.delegate = self;
-    window.title = @"Vein";
+    // AppKit copies window titles into every browser's Window menu. Keep
+    // private page titles on the tab strip and use a stable switch target.
+    static NSUInteger privateWindowNumber;
+    window.title = store ? [NSString stringWithFormat:@"Private Window %lu", ++privateWindowNumber] : @"Vein";
     window.contentMinSize = NSMakeSize(560, 320);
     window.tabbingMode = NSWindowTabbingModeDisallowed;
     [window center];
@@ -191,7 +194,7 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
     for (id<VeinFeature> feature in _features) {
         if ([feature respondsToSelector:@selector(willHideWebView:)]) [feature willHideWebView:_webView];
     }
-    [_webView removeObserver:self forKeyPath:@"title"];
+    if (!self.privateBrowsing) [_webView removeObserver:self forKeyPath:@"title"];
     [_webView removeFromSuperview];
     _webView = nil;
 }
@@ -202,7 +205,9 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
     _webView = view;
     view.frame = _page.bounds;
     [_page addSubview:view];
-    [view addObserver:self forKeyPath:@"title" options:NSKeyValueObservingOptionInitial context:NULL];
+    if (!self.privateBrowsing) {
+        [view addObserver:self forKeyPath:@"title" options:NSKeyValueObservingOptionInitial context:NULL];
+    }
     for (id<VeinFeature> feature in _features) {
         if ([feature respondsToSelector:@selector(didShowWebView:)]) [feature didShowWebView:view];
     }
@@ -211,8 +216,7 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
 - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
                        change:(NSDictionary *)change context:(void *)context {
     if (object == _webView && [keyPath isEqualToString:@"title"]) {
-        NSString *title = _webView.title.length ? _webView.title : @"Vein";
-        self.window.title = self.privateBrowsing ? [@"Private — " stringByAppendingString:title] : title;
+        self.window.title = _webView.title.length ? _webView.title : @"Vein";
     } else {
         [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
     }
