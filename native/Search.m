@@ -7,9 +7,23 @@ NSNotificationName const VeinSearchProviderDidChangeNotification =
     @"VeinSearchProviderDidChangeNotification";
 static NSString *const ProviderKey = @"search.provider";
 
+// Navigation restores the page URL when editing ends. Keep a rejected
+// question only for the keyboard trip from the field to the picker.
+@interface VeinProviderPicker : NSPopUpButton
+@property(nonatomic, copy) NSString *draft;
+@end
+
+@implementation VeinProviderPicker
+- (BOOL)resignFirstResponder {
+    if (![super resignFirstResponder]) return NO;
+    self.draft = nil;
+    return YES;
+}
+@end
+
 @interface VeinSearch ()
 @property(nonatomic, weak) NSTextField *addressField;
-@property(nonatomic) NSPopUpButton *picker;
+@property(nonatomic) VeinProviderPicker *picker;
 @property(nonatomic) NSTextField *message;
 @end
 
@@ -58,7 +72,7 @@ VEIN_FEATURE(VeinSearch)
 - (instancetype)initWithBrowser:(VeinBrowser *)browser {
     if (!(self = [super init])) return nil;
     _addressField = browser.addressField;
-    _picker = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
+    _picker = [[VeinProviderPicker alloc] initWithFrame:NSZeroRect pullsDown:NO];
     _picker.accessibilityLabel = @"Web search provider";
     _picker.toolTip = @"Choose where to send searches when you press Return, or turn search off.";
     for (NSString *identifier in VeinSearch.providerIdentifiers) {
@@ -78,7 +92,7 @@ VEIN_FEATURE(VeinSearch)
                    name:VeinSearchProviderDidChangeNotification object:nil];
     [center addObserver:self selector:@selector(clearMessage:)
                    name:NSControlTextDidChangeNotification object:browser.addressField];
-    [center addObserver:self selector:@selector(clearMessage:)
+    [center addObserver:self selector:@selector(editingEnded:)
                    name:NSControlTextDidEndEditingNotification object:browser.addressField];
     [self refreshProvider:nil];
     return self;
@@ -88,14 +102,26 @@ VEIN_FEATURE(VeinSearch)
     self.message.hidden = YES;
 }
 
+- (void)editingEnded:(NSNotification *)notification {
+    if (self.message.hidden) return;
+    self.message.hidden = YES;
+    if ([notification.userInfo[@"NSTextMovement"] integerValue] == NSTextMovementCancel) return;
+    self.picker.draft = self.addressField.stringValue;
+    // AppKit finishes transferring first responder after this notification.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self.picker.window.firstResponder != self.picker) self.picker.draft = nil;
+    });
+}
+
 - (void)didShowWebView:(WKWebView *)view {
+    self.picker.draft = nil;
     self.message.hidden = YES;
 }
 
 - (void)showMessage:(NSString *)text {
     self.message.stringValue = text;
     self.message.hidden = NO;
-    NSAccessibilityPostNotificationWithUserInfo(self.picker, NSAccessibilityAnnouncementRequestedNotification,
+    NSAccessibilityPostNotificationWithUserInfo(NSApp, NSAccessibilityAnnouncementRequestedNotification,
         @{NSAccessibilityAnnouncementKey: text, NSAccessibilityPriorityKey: @(NSAccessibilityPriorityMedium)});
 }
 
@@ -108,10 +134,18 @@ VEIN_FEATURE(VeinSearch)
 }
 
 - (void)chooseProvider:(NSPopUpButton *)sender {
+    if (self.picker.draft && sender.window.firstResponder == sender) {
+        self.addressField.stringValue = self.picker.draft;
+        [self.addressField.window makeFirstResponder:self.addressField];
+    }
     if (![VeinSearch setProviderIdentifier:sender.selectedItem.representedObject error:NULL]) {
         [self refreshProvider:nil];
         [self showMessage:@"Couldn’t save the search provider. Check the selection before searching."];
     }
+}
+
+- (void)showInvalidAddressMessage {
+    [self showMessage:@"Vein can’t open this as a web address. Edit it and try again."];
 }
 
 - (NSURL *)searchURLForTerms:(NSString *)terms {
