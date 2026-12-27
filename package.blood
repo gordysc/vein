@@ -7,6 +7,7 @@ Package {
         macos: Link {
             c_sources: [
                 "native/App.m"
+                "native/Links.m"
                 "native/Browser.m"
                 "native/Profile.m"
                 "native/Trust.m"

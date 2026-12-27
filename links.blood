@@ -1,0 +1,65 @@
+namespace vein.links
+
+// Foundation checks RFC 3986 syntax without repairing the input. Apply the
+// stricter external-link policy to the authority before handing it to WebKit.
+@export("vein_accept_link")
+pub fn accept_link(url: [u8]) -> bool {
+    let start = if url.len() >= 8 && url.eq_ignore_ascii_case(0, 8, "https://") {
+        8
+    } else if url.len() >= 7 && url.eq_ignore_ascii_case(0, 7, "http://") {
+        7
+    } else {
+        return false
+    }
+
+    let end = url.find_byte3(start, url.len(), '/', '?', '#')
+    if start == end { return false }
+    let port = url.find_byte(start, end, ':')
+    if url[start] == '[' {
+        let close = url.find_byte(start, end, ']')
+        if close == end { return false }
+        std.sys.Ipv6Addr.parse_bytes(url[start + 1..close]) catch { std.Malformed { .. } => return false }
+        port = close + 1
+    } else {
+        // No credentials, escapes or empty labels in an external host.
+        if port == start || url[start] == '.' { return false }
+        for i in start..port {
+            let b = url[i]
+            if b == '.' && url[i - 1] != '.' { continue }
+            if !std.text.is_ascii_alpha(b) && !std.text.is_ascii_digit(b) && b != '-' && b != '_' {
+                return false
+            }
+        }
+    }
+
+    if port == end { return true }
+    if url[port] != ':' { return false }
+    let at = port + 1
+    let number = std.bytes.parse_u64(url[..end], 10, mut at) ?? 0
+    at == end && number > 0 && number <= 65535
+}
+
+test "external links require an explicit HTTP or HTTPS URL" {
+    assert accept_link("HTTP://127.0.0.1:8080/a%20b?q=a:b#c")
+    assert accept_link("https://[::1]:65535/")
+    assert accept_link("https://localhost?next=https://127.0.0.1")
+    assert !accept_link("")
+    assert !accept_link("localhost")
+    assert !accept_link("search terms")
+    assert !accept_link("file:///")
+    assert !accept_link("javascript:alert(1)")
+    assert !accept_link("--url=http://127.0.0.1/")
+}
+
+test "external links reject ambiguous hosts and invalid ports" {
+    assert !accept_link("http:///path")
+    assert !accept_link("http://:8080/")
+    assert !accept_link("https://user@localhost/")
+    assert !accept_link("https://local%20host/")
+    assert !accept_link("https://[invalid]/")
+    assert !accept_link("https://[::1]oops/")
+    assert !accept_link("https://localhost:")
+    assert !accept_link("https://localhost:0")
+    assert !accept_link("https://localhost:65536/")
+    assert !accept_link("http://localhost:900000000000000000000")
+}
