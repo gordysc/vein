@@ -6,10 +6,10 @@ and keystrokes. A temporary profile isolates browsing data but leaves the
 desktop shared. Keep the host desktop and remote runners out of these tests.
 
 The guest needs a logged-in desktop session, the Apple silicon
-[build prerequisites](../README.md) and Python 3. The two fixture sites
-listen only on temporary ports on 127.0.0.1. No internet access is needed.
-The ports give separate origins for web storage. Cookies are shared across
-ports, so the demo session cookie is scoped to `/desk/`.
+[build prerequisites](../README.md) and Python 3. Keep it offline except
+for loopback. The fixtures listen on temporary ports on 127.0.0.1.
+The two V1 sites have separate origins for web storage. Cookies are shared
+across ports, so the demo session cookie is scoped to `/desk/`.
 Run these checks separately from `make test` and CI.
 
 For launch, restore, switch latency and memory comparisons, run the
@@ -31,11 +31,13 @@ vein-vm bash -c '
 '
 ```
 
-`test_sites.py` checks the fixtures alone, including
-rejected forms, cookie requirements, the attachment and logout revocation.
-The app runner starts two fresh sites and a separate copy of Vein with a
-temporary home for each test. To isolate a failure, pass `journey` or
-`tabs` as a separate argument after the executable path.
+`test_sites.py` checks the fixtures alone, including rejected forms,
+cookie requirements, attachments and logout revocation. The app runner
+starts fresh sites and a separate copy of Vein with temporary storage for
+each journey. To isolate a failure, pass `journey` or `tabs` as a separate
+argument after the executable path. On a checkout with the V2 features
+and fixtures, `upgrade` runs just the upgrade journey. Omitting the argument
+runs all journeys in the checkout.
 
 Each wait allows ten seconds and the launcher allows two minutes per app.
 A failed assertion or timeout returns a nonzero exit code. The last
@@ -61,11 +63,62 @@ diagnostics because they can contain private paths.
   excludes WebKit helper processes. Compare the later samples to distinguish
   startup costs from ongoing growth.
 
-## Reference run in the offline VM
+## V2 upgrade journey
+
+Run this on an integrated V2 checkout. It opens real windows and replaces
+only the system file choices with paths inside the disposable fixture.
+The first four launches share a home and a loopback site. The last launch
+uses a different home and WebKit store.
+
+1. **Upgrade** uses the [V1 fixture](../tests/fixtures/profile_v1.py).
+   Restore its interrupted session, import a nested folder beside the
+   original bookmarks, rename a page and export. With Search Off, enable
+   local matches and open the edited bookmark. Change its fragment, type
+   into the form, move it to a new window and pin it. Open a private
+   window on the same origin and check storage in both directions.
+   Start an attachment in the map window. Find the draft through Search
+   Tabs, accept the edit prompt and choose **Keep Downloading**. Check
+   the draft before releasing the last row. Compare the completed file
+   byte for byte after a clean Quit.
+2. **Clean** checks both window selections and the pin. The site checks
+   that the background review page has received no requests. Select that tab,
+   wait for it to load and exit the process without normal teardown.
+3. **Recover** chooses **Restore Tabs** and checks the changed selection.
+   The draft and city must stay unloaded. Confirm a V1 history match,
+   then clear browsing history and site storage. Quit with tabs open.
+4. **Cleared** checks for one start page, no old history match and no
+   saved site storage when opening the surviving bookmark.
+5. **Reimport** previews and imports the actual export in an empty
+   profile. Compare both collections with the intended ordered tree,
+   including folder parents, Unicode titles, query parameters and fragments.
+
+The runner checks request counts after each launch and inspects both saved
+layouts, including destinations that never load. The interruption is a
+controlled process exit. Physical input, system panels and recovery from
+a real machine failure remain unverified by this automation.
+
+### Recording V2 evidence
+
+Follow the [source checks](ci.md#check-the-source) on the host. Record
+the clean commit, parents and tree. With the same checkout and guest
+configuration, run `make test/journeys` three consecutive times from the
+host. Each invocation dispatches to the offline guest with fresh fixtures.
+Keep all three results, including the V1 measurements. If a run fails,
+record the last step, fix the cause and restart the three runs on the
+new tree.
+
+Run the [thirty-tab workload](workload.md) separately on that tree.
+Record guest CPU and RAM, hardware, macOS, WebKit, Blood, Clang, SDK and
+Python versions. Compare the three-run medians with the agreed workload
+limits. Leave the comparison pending if the limits or comparable baseline
+are unavailable. List pending desktop and package checks separately.
+The historical runs below cover V1 only.
+
+## V1 reference run in the offline VM
 
 On 2026-12-27, the fixture checks and both drivers passed on unpublished
 local revision `c2ec54a`. It combined main `223b07f` with page recovery
-`5a5c497`. The journey files are unchanged since that run. The results
+`5a5c497`. The results
 predate the latest changes to the app.
 The disposable arm64 guest ran macOS 15.7.7 (24G720) with six virtual CPUs
 and 8 GiB RAM on an Apple M3 Max. The guest used Blood 0.0.25, Apple Clang
