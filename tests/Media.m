@@ -47,12 +47,16 @@ static NSButton *exitButton(WKWebView *view) {
     return nil;
 }
 
-static void enter(WKWebView *view) {
-    // WebKit refuses a hidden document even for a trusted mouse click.
+static void showVideo(WKWebView *view) {
+    // WebKit can defer a paused seek and reject full screen while occluded.
     [view.window orderFrontRegardless];
-    until(@"visible before full screen", ^BOOL{
+    until(@"visible video document", ^BOOL{
         return evaluate(view, @"document.visibilityState === 'visible'");
     });
+}
+
+static void enter(WKWebView *view) {
+    showVideo(view);
     click(view, 74);
     until(@"enter full screen", ^BOOL{ return view.fullscreenState == WKFullscreenStateInFullscreen; });
     [view.window.contentView layoutSubtreeIfNeeded];
@@ -123,12 +127,14 @@ void VeinTest(VeinBrowser *browser) {
     evaluate(view, @"child.remove(); true");
     until(@"forget removed frame", ^BOOL{ return speaker.hidden; });
 
+    showVideo(view);
     evaluate(view, @"action = () => movie.play(); true");
     click(view, 24);
     until(@"play video", ^BOOL{ return evaluate(view, @"movie.currentTime > 0 && movie.videoWidth == 64"); });
     check(speaker.hidden, @"video without an audio track stays quiet");
     evaluate(view, @"movie.pause(); movie.currentTime = 2; true");
     until(@"pause and seek video", ^BOOL{
+        if (!(view.window.occlusionState & NSWindowOcclusionStateVisible)) [view.window orderFrontRegardless];
         return evaluate(view, @"movie.paused && !movie.seeking && movie.currentTime >= 1.9");
     });
 
