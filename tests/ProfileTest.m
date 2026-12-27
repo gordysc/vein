@@ -22,7 +22,14 @@ static void visit(WKWebView *view, NSString *host, NSString *path, NSString *tit
     waitForPage(view, url, title, done);
 }
 
+static void finish(VeinBrowser *browser) {
+    fprintf(stderr, "Profile step closing\n");
+    VeinTestPass(browser);
+}
+
 void VeinTest(VeinBrowser *browser) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ fprintf(stderr, "Profile step startup\n"); });
     NSString *phase = NSProcessInfo.processInfo.environment[@"PROFILE_PHASE"];
     WKWebView *view = browser.webView;
     WKWebsiteDataStore *store = view.configuration.websiteDataStore;
@@ -35,6 +42,7 @@ void VeinTest(VeinBrowser *browser) {
         return;
     }
     Class profile = NSClassFromString(@"VeinProfile");
+    fprintf(stderr, "Profile step records\n");
     NSError *error;
     NSString *key = @"test.preference";
     NSString *value = @"profile-sentinel";
@@ -43,7 +51,7 @@ void VeinTest(VeinBrowser *browser) {
         CHECK(!store.persistent && !saved && error);
         CHECK(![profile setObject:value forKey:key error:&error] && error);
         [browser.window endSheet:browser.window.attachedSheet];
-        VeinTestPass(browser);
+        finish(browser);
         return;
     }
     CHECK(store.persistent && store.identifier && !error);
@@ -64,13 +72,17 @@ void VeinTest(VeinBrowser *browser) {
         CHECK(!wrote && error && ![error.description containsString:home]);
         CHECK([[profile objectForKey:key error:&error] isEqual:value] && !error);
         CHECK([profile setObject:value forKey:key error:&error]);
+        fprintf(stderr, "Profile step first\n");
         visit(view, site, @"signin", @"guest-saved", ^{
             // A new normal tab must see both the cookie and local storage.
+            fprintf(stderr, "Profile step second\n");
             WKWebView *other = [browser newWebView];
             CHECK([other.configuration.websiteDataStore.identifier isEqual:store.identifier]);
+            [browser showWebView:other];
             visit(other, site, @"state", @"member-saved", ^{
+                [browser showWebView:view];
                 [browser closeWebView:other];
-                VeinTestPass(browser);
+                finish(browser);
             });
         });
         return;
@@ -78,22 +90,27 @@ void VeinTest(VeinBrowser *browser) {
     id records = [profile objectForKey:@"test.records" error:&error];
     if ([phase isEqual:@"empty"]) {
         CHECK(!saved && !records && !error);
-        visit(view, site, @"state", @"guest-empty", ^{ VeinTestPass(browser); });
+        fprintf(stderr, "Profile step session\n");
+        visit(view, site, @"state", @"guest-empty", ^{ finish(browser); });
         return;
     }
 
     CHECK([saved isEqual:value] && [records isEqual:@[@{@"name": value}]] && !error);
     CHECK([profile setObject:nil forKey:key error:&error]);
     CHECK([profile setObject:nil forKey:@"test.records" error:&error]);
+    fprintf(stderr, "Profile step unrelated\n");
     visit(view, @"localhost", @"state", @"guest-empty", ^{
+        fprintf(stderr, "Profile step session\n");
         visit(view, site, @"state", @"member-saved", ^{
             if ([phase isEqual:@"clear"]) {
+                fprintf(stderr, "Profile step clearing\n");
                 [store removeDataOfTypes:WKWebsiteDataStore.allWebsiteDataTypes
-                          modifiedSince:NSDate.distantPast completionHandler:^{ VeinTestPass(browser); }];
+                          modifiedSince:NSDate.distantPast completionHandler:^{ finish(browser); }];
             } else {
                 CHECK([phase isEqual:@"signout"]);
+                fprintf(stderr, "Profile step logout\n");
                 visit(view, site, @"signout", @"member-empty", ^{
-                    visit(view, site, @"state", @"guest-empty", ^{ VeinTestPass(browser); });
+                    visit(view, site, @"state", @"guest-empty", ^{ finish(browser); });
                 });
             }
         });

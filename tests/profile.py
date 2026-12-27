@@ -50,15 +50,23 @@ def exercise(root, port):
             env=dict(os.environ, VEIN_TEST_HOME=str(home), PROFILE_PHASE=phase,
                      PROFILE_PORT=str(port)), capture_output=True)
         output = result.stdout + result.stderr
+        # Only static labels may leave the captured app output.
+        steps = re.findall(rb"^Profile step (startup|records|first|second|session|unrelated|clearing|logout|closing)$",
+                           output, re.MULTILINE)
+        step = steps[-1].decode() if steps else "launch"
+        failure = f"Profile failure {phase} {step}"
         if any(secret in output for secret in (b"session=fixture", b"profile-sentinel",
                                                b"/signin", b"/signout", str(home).encode())):
-            sys.exit("Profile test leaked fixture data or a private path")
+            sys.exit(f"{failure} redaction")
         if result.returncode:
             if b"Test preferences domain already exists" in output:
-                sys.exit("Test preferences domain already exists")
+                sys.exit(f"{failure} preferences")
+            if b"Vein test timed out" in output:
+                sys.exit(f"{failure} timeout")
             assertion = re.search(rb"Profile assertion ([0-9]+)", output)
-            location = f" at ProfileTest.m line {int(assertion[1])}" if assertion else ""
-            sys.exit(f"Profile test failed during {phase}{location} ({result.returncode})")
+            if assertion:
+                sys.exit(f"{failure} assertion\nProfileTest.m line {int(assertion[1])}")
+            sys.exit(f"{failure} runner")
 
     launch(a, "signin")
     launch(b, "signin")
