@@ -2,6 +2,8 @@
 #import "Profile.h"
 #import <objc/runtime.h>
 #import <sys/stat.h>
+#import <sys/resource.h>
+#import <signal.h>
 
 #define Check(...) do { if (!(__VA_ARGS__)) { \
     fprintf(stderr, "Bookmark HTML check failed at line %d\n", __LINE__); exit(1); \
@@ -28,11 +30,19 @@ static void Set(NSString *key, id value) {
 @interface BookmarkPicker : NSObject
 @property NSString *message;
 @property NSURL *URL;
+@property NSString *nameFieldStringValue;
+@property BOOL extensionHidden;
+@property NSArray *allowedContentTypes;
 @end
 
 @implementation BookmarkPicker
 - (void)beginSheetModalForWindow:(NSWindow *)window completionHandler:(void (^)(NSModalResponse))done {
     Check(window == owner.window && self.message.length);
+    if (self.nameFieldStringValue) {
+        Check([self.message containsString:@"personal information"]);
+        Check([self.nameFieldStringValue isEqual:@"Bookmarks.html"] && !self.extensionHidden);
+        Check(self.allowedContentTypes.count == 1);
+    }
     self.URL = choice;
     done(cancel ? NSModalResponseCancel : NSModalResponseOK);
 }
@@ -175,12 +185,88 @@ static void Import(void) {
     Check([Rows() isEqual:before] && changes == 4);
 }
 
+// Test an ill-formed page title directly, before plist serialization
+// can normalize it or reject it on the way into the profile.
+@interface VeinBookmarkHTML : NSObject
++ (NSData *)HTMLForRows:(NSArray *)rows failure:(NSString **)failure;
+@end
+
+static void Export(void) {
+    unichar units[] = {'a', 0xd800, 'b', 0xdc00, 0xd83c, 0xdf31, 0};
+    NSString *broken = [NSString stringWithCharacters:units length:7];
+    NSArray *input = @[@{@"title": broken, @"parent": @"", @"url": @"https://example.test/"}];
+    NSString *failure = nil;
+    NSData *bytes = [NSClassFromString(@"VeinBookmarkHTML") HTMLForRows:input failure:&failure];
+    NSString *html = [[NSString alloc] initWithData:bytes encoding:NSUTF8StringEncoding];
+    Check(!failure && [html containsString:@">a\uFFFDb\uFFFD🌱\uFFFD</A>"]);
+    Check([broken characterAtIndex:1] == 0xd800);
+
+    CheckRows();
+    Set(@"test.other.data", @"never-export-profile");
+    NSArray *before = Rows();
+    NSURL *file = File(@"roundtrip.html");
+    NSData *old = [@"old" dataUsingEncoding:NSUTF8StringEncoding];
+    Check([old writeToURL:file atomically:YES]);
+    Choose(@"Export Bookmarks…", file, YES);
+    Check([[NSData dataWithContentsOfURL:file] isEqual:old]);
+
+    NSArray *legacy = @[@{@"title": @"Safe", @"url": @"https://example.test/"},
+                        @{@"title": @"Local", @"url": @"file:///tmp/example"},
+                        @{@"title": @"Private", @"url": @"https://user:secret@example.test/"}];
+    Set(Key, legacy);
+    Choose(@"Export Bookmarks…", file, NO);
+    Await(Sheet(@"Unsupported addresses: 2"));
+    Check(!Sheet(@"secret") && [Rows() isEqual:legacy]);
+    Click(@"OK");
+    Check([[NSData dataWithContentsOfURL:file] isEqual:old]);
+    Set(Key, before);
+
+    // Force a real short write in this disposable test process.
+    struct rlimit original;
+    Check(!getrlimit(RLIMIT_FSIZE, &original));
+    struct rlimit limited = original;
+    limited.rlim_cur = 64;
+    void (*handler)(int) = signal(SIGXFSZ, SIG_IGN);
+    Check(handler != SIG_ERR && !setrlimit(RLIMIT_FSIZE, &limited));
+    Choose(@"Export Bookmarks…", file, NO);
+    Check(!setrlimit(RLIMIT_FSIZE, &original));
+    signal(SIGXFSZ, handler);
+    Await(Sheet(@"Couldn’t export"));
+    Click(@"OK");
+    Check([[NSData dataWithContentsOfURL:file] isEqual:old]);
+
+    Choose(@"Export Bookmarks…", file, NO);
+    Check([NSData dataWithContentsOfURL:file].length > old.length);
+    Check([Rows() isEqual:before]);
+    Set(Key, @[]);
+    Preview(@"roundtrip.html", @"14 accepted, 0 duplicates, 0 skipped");
+    Click(@"Import");
+    CheckRows();
+
+    // Children can precede parents in storage. Sibling order still matters.
+    NSMutableArray *many = [NSMutableArray array];
+    for (int i = 0; i < 5000; i++) {
+        [many addObject:@{@"id": [NSString stringWithFormat:@"secret-id-%d", i],
+                          @"parent": @"secret-folder", @"title": [NSString stringWithFormat:@"Page %d", i],
+                          @"url": [NSString stringWithFormat:@"https://example.test/%d", i]}];
+    }
+    [many addObject:@{@"id": @"secret-folder", @"parent": @"", @"title": @"<Folder> & \"Quotes\""}];
+    Set(Key, many);
+    Choose(@"Export Bookmarks…", File(@"many.html"), NO);
+    Check([Rows() isEqual:many]);
+}
+
 void VeinTest(VeinBrowser *browser) {
     owner = browser;
     class_replaceMethod(object_getClass(NSOpenPanel.class), @selector(openPanel),
         imp_implementationWithBlock(^id(id cls) { return [BookmarkPicker new]; }), "@@:");
     NSString *phase = NSProcessInfo.processInfo.environment[@"VEIN_HTML_PHASE"];
-    if ([phase isEqual:@"import"]) Import();
-    else CheckRows();
+    class_replaceMethod(object_getClass(NSSavePanel.class), @selector(savePanel),
+        imp_implementationWithBlock(^id(id cls) { return [BookmarkPicker new]; }), "@@:");
+    if ([phase isEqual:@"empty"]) {
+        Choose(@"Export Bookmarks…", File(@"empty.html"), NO);
+        Check([NSData dataWithContentsOfURL:choice].length && !Rows().count);
+    } else if ([phase isEqual:@"import"]) Import();
+    else Export();
     VeinTestPass(browser);
 }

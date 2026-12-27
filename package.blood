@@ -32,7 +32,7 @@ Package {
                 "native/Private.m"
             ]
             c_flags: ["-fobjc-arc"]
-            frameworks: ["AppKit", "WebKit", "Foundation", "AVFoundation"]
+            frameworks: ["AppKit", "WebKit", "Foundation", "AVFoundation", "UniformTypeIdentifiers"]
         }
     }
 }

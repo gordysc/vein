@@ -4,10 +4,50 @@ import os
 import subprocess
 import sys
 import tempfile
+from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 from fixtures.serve import serve
+
+
+class Reader(HTMLParser):
+    """Read exported lists with Python's independent HTML tokenizer."""
+
+    def __init__(self, path):
+        super().__init__()
+        self.items = []
+        self.stack = [self.items]
+        self.title = None
+        source = path.read_text(encoding="utf-8")
+        assert source.startswith("<!DOCTYPE NETSCAPE-Bookmark-file-1>")
+        assert "never-export-profile" not in source and "secret-" not in source
+        self.feed(source)
+        self.close()
+        assert self.stack == [self.items] and self.title is None
+
+    def handle_starttag(self, tag, attrs):
+        assert tag in {"meta", "title", "h1", "dl", "p", "dt", "h3", "a"}
+        if tag == "dl":
+            self.stack.append(self.children)
+        elif tag in {"h3", "a"}:
+            assert self.title is None
+            self.title = ""
+            self.children = [] if tag == "h3" else dict(attrs)["href"]
+            assert len(attrs) == (tag == "a")
+        elif tag == "h1":
+            self.children = self.items
+
+    def handle_data(self, data):
+        if self.title is not None:
+            self.title += data
+
+    def handle_endtag(self, tag):
+        if tag == "dl":
+            self.stack.pop()
+        elif tag in {"a", "h3"}:
+            self.stack[-1].append((self.title, self.children))
+            self.title = None
 
 
 class Tripwire(BaseHTTPRequestHandler):
@@ -53,5 +93,24 @@ with tempfile.TemporaryDirectory() as tmp, serve(Tripwire) as url:
     (home / "encoding.html").write_bytes(b"<DL><DT><H3>\xff</H3><DL></DL></DL>")
     with (home / "oversize.html").open("wb") as file:
         file.write(b"<DL></DL>".ljust(16 * 1024 * 1024 + 1))
+    launch(home, "empty")
     launch(home, "import")
     launch(home, "reopen")
+
+    assert Reader(home / "empty.html").items == []
+    destination = "https://example.test/?a=1&b=2#here"
+    assert Reader(home / "roundtrip.html").items == [
+        ("Original", "https://example.test/"),
+        ("Café & 東京", [
+            ("""🌱 <b> "one" 'two'""", destination),
+            ("Nested", [("Same address, different folder", destination)]),
+        ]),
+        ("Last", "http://example.test/last"),
+        ("Favorites", [("A &amp; B", "https://example.test/a%20b")]),
+        ("Favorites", [("Second", "https://example.test/a%20b")]),
+        ("Other Bookmarks", [("Moon 🌙", "http://example.test/firefox"), ("Empty", [])]),
+        ("Inert", url + "link"),
+    ]
+    assert Reader(home / "many.html").items == [
+        ('<Folder> & "Quotes"', [(f"Page {i}", f"https://example.test/{i}") for i in range(5000)])
+    ]

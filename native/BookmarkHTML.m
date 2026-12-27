@@ -1,5 +1,6 @@
 #import "BookmarkCollection.h"
 #import "Menus.h"
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <fcntl.h>
 #import <sys/stat.h>
 #import <unistd.h>
@@ -191,6 +192,58 @@ static NSString *Field(const uint8_t *bytes, NSUInteger length) {
 }
 @end
 
+// A page may have sliced a title through an emoji. Foundation can fail
+// UTF-8 conversion even with lossy conversion enabled. Repair only the
+// isolated halves and HTML-invalid NULs in the exported copy.
+static NSString *PortableTitle(NSString *text) {
+    NSMutableString *repaired = nil;
+    for (NSUInteger i = 0; i < text.length; i++) {
+        unichar c = [text characterAtIndex:i];
+        if (CFStringIsSurrogateHighCharacter(c)) {
+            if (i + 1 < text.length && CFStringIsSurrogateLowCharacter([text characterAtIndex:i + 1])) {
+                i++;
+                continue;
+            }
+        } else if (c != 0 && !CFStringIsSurrogateLowCharacter(c)) continue;
+        if (!repaired) repaired = text.mutableCopy;
+        [repaired replaceCharactersInRange:NSMakeRange(i, 1) withString:@"\uFFFD"];
+    }
+    return repaired ?: text;
+}
+
+static NSString *Escape(NSString *text) {
+    text = [text stringByReplacingOccurrencesOfString:@"&" withString:@"&amp;"];
+    text = [text stringByReplacingOccurrencesOfString:@"<" withString:@"&lt;"];
+    text = [text stringByReplacingOccurrencesOfString:@">" withString:@"&gt;"];
+    text = [text stringByReplacingOccurrencesOfString:@"\"" withString:@"&quot;"];
+    return [text stringByReplacingOccurrencesOfString:@"'" withString:@"&#39;"];
+}
+
+typedef NSDictionary<NSString *, NSArray<VeinBookmark> *> *Children;
+
+// VeinReadBookmarks has already checked for cycles and bounded the depth.
+// Serialize only the three portable fields. Keep every sibling in order.
+static NSUInteger AppendList(NSMutableString *html, Children children, NSString *parent) {
+    NSUInteger unsupported = 0;
+    [html appendString:@"<DL><p>\n"];
+    for (VeinBookmark row in children[parent]) @autoreleasepool {
+        NSString *title = Escape(PortableTitle(row[@"title"]));
+        if (row[@"url"]) {
+            NSString *url = VeinBookmarkDestination(row[@"url"]).absoluteString;
+            if (!url) {
+                unsupported++;
+                continue;
+            }
+            [html appendFormat:@"<DT><A HREF=\"%@\">%@</A>\n", Escape(url), title];
+        } else {
+            [html appendFormat:@"<DT><H3>%@</H3>\n", title];
+            unsupported += AppendList(html, children, row[@"id"]);
+        }
+    }
+    [html appendString:@"</DL><p>\n"];
+    return unsupported;
+}
+
 @interface VeinBookmarkHTML : NSObject <VeinFeature, NSMenuItemValidation>
 @end
 
@@ -200,12 +253,41 @@ static NSString *Field(const uint8_t *bytes, NSUInteger length) {
 }
 VEIN_FEATURE(VeinBookmarkHTML)
 
++ (NSData *)HTMLForRows:(NSArray<VeinBookmark> *)rows failure:(NSString **)failure {
+    if (!rows) {
+        *failure = @"Couldn’t read your bookmarks. Check the collection and try again.";
+        return nil;
+    }
+    NSMutableDictionary<NSString *, NSMutableArray<VeinBookmark> *> *children = [NSMutableDictionary dictionary];
+    for (VeinBookmark row in rows) {
+        NSString *parent = row[@"parent"];
+        if (!children[parent]) children[parent] = [NSMutableArray array];
+        [children[parent] addObject:row];
+    }
+    NSMutableString *html = [@"<!DOCTYPE NETSCAPE-Bookmark-file-1>\n"
+        "<META HTTP-EQUIV=\"Content-Type\" CONTENT=\"text/html; charset=UTF-8\">\n"
+        "<TITLE>Bookmarks</TITLE>\n<H1>Bookmarks</H1>\n" mutableCopy];
+    // A legacy row can be readable but unsafe to put in a clickable file.
+    // Refuse the entire export instead of silently producing a partial copy.
+    NSUInteger unsupported = AppendList(html, children, @"");
+    if (unsupported) {
+        *failure = [NSString stringWithFormat:
+            @"Unsupported addresses: %lu. In Show Bookmarks, edit or remove addresses that aren’t "
+             "HTTP or HTTPS or that include a username or password.", (unsigned long)unsupported];
+        return nil;
+    }
+    NSData *data = [html dataUsingEncoding:NSUTF8StringEncoding];
+    if (!data) *failure = @"Check your bookmark titles for invalid text and try again.";
+    return data;
+}
+
 - (instancetype)initWithBrowser:(VeinBrowser *)browser {
     if ((self = [super init])) {
         _browser = browser;
         NSMenu *menu = VeinMenu(browser, @"Bookmarks");
         if (menu.numberOfItems) [menu addItem:NSMenuItem.separatorItem];
         VeinAddMenuItem(menu, @"Import Bookmarks…", @"", 0, self, @selector(importBookmarks:));
+        VeinAddMenuItem(menu, @"Export Bookmarks…", @"", 0, self, @selector(exportBookmarks:));
     }
     return self;
 }
@@ -232,6 +314,30 @@ VEIN_FEATURE(VeinBookmarkHTML)
     alert.messageText = heading;
     alert.informativeText = message;
     [alert beginSheetModalForWindow:_browser.window completionHandler:^(NSModalResponse result) {
+        [self finish];
+    }];
+}
+
+- (void)exportBookmarks:(id)sender {
+    if (!_browser || _restore || _browser.window.attachedSheet) return;
+    _restore = VeinCaptureFocus(_browser);
+    NSSavePanel *panel = NSSavePanel.savePanel;
+    panel.message = @"Export all bookmarks and folders. Saved URLs may contain personal information.";
+    panel.allowedContentTypes = @[UTTypeHTML];
+    panel.nameFieldStringValue = @"Bookmarks.html";
+    panel.extensionHidden = NO;
+    [panel beginSheetModalForWindow:_browser.window completionHandler:^(NSModalResponse result) {
+        // Only the system panel can authorize replacement. An interrupted
+        // atomic write leaves the previous copy at the selected path.
+        if (self->_browser && result == NSModalResponseOK) {
+            NSString *failure = nil;
+            NSData *data = [VeinBookmarkHTML HTMLForRows:VeinReadBookmarks() failure:&failure];
+            if (!data || !panel.URL.isFileURL || ![data writeToURL:panel.URL options:NSDataWritingAtomic error:NULL]) {
+                [self fail:@"Couldn’t export bookmarks" message:failure ?:
+                    @"Check disk space and permissions, or choose a different destination."];
+                return;
+            }
+        }
         [self finish];
     }];
 }
