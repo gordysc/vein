@@ -1,4 +1,5 @@
 #import "Session.h"
+#import "Links.h"
 #import "Menus.h"
 #import "Profile.h"
 #import "Tabs.h"
@@ -73,11 +74,6 @@ static NSDictionary *ReadSnapshot(void) {
     return snapshot;
 }
 
-// #23 can take the initial page regardless of feature registration order.
-@protocol VeinExternalStartup <VeinFeature>
-- (BOOL)hasPendingExternalURLs;
-@end
-
 @interface VeinSession () <VeinNavigationObserver, NSMenuItemValidation>
 @end
 
@@ -132,6 +128,9 @@ VEIN_FEATURE(VeinSession)
 
 - (BOOL)clearRecoveryData:(NSError **)error {
     if (![VeinProfile setObject:nil forKey:SnapshotKey error:error]) return NO;
+    latest = nil;
+    snapshotSynced = YES;
+    pendingRecovery = nil;
     [NSNotificationCenter.defaultCenter postNotificationName:RecoveryCleared object:nil];
     return YES;
 }
@@ -143,9 +142,6 @@ VEIN_FEATURE(VeinSession)
     [_provisional removeAllObjects];
     [_committed removeAllObjects];
     [_closed removeAllObjects];
-    latest = nil;
-    snapshotSynced = YES;
-    pendingRecovery = nil;
 }
 
 - (BOOL)canReopenClosedTab {
@@ -336,7 +332,8 @@ VEIN_FEATURE(VeinSession)
         NSDictionary *window = windows[i];
         NSArray *tabs = window[@"tabs"];
         NSUInteger selected = [window[@"selected"] unsignedIntegerValue];
-        NSUInteger length = MIN(tabs.count, remaining - (count - i - 1));
+        NSUInteger reserved = count - i - 1;
+        NSUInteger length = MIN(tabs.count, remaining - reserved);
         NSUInteger offset = vein_session_offset(selected, length);
         [result addObject:@{@"selected": @(selected - offset),
                             @"tabs": [tabs subarrayWithRange:NSMakeRange(offset, length)]}];
@@ -391,10 +388,8 @@ VEIN_FEATURE(VeinSession)
 
 - (BOOL)openInitialPage {
     if (!_startupWindow) return restoring && !_browser.privateBrowsing;
-    for (id<VeinExternalStartup> feature in _browser.features) {
-        if ([feature respondsToSelector:@selector(hasPendingExternalURLs)] &&
-            feature.hasPendingExternalURLs) return NO;
-    }
+    VeinLinks *links = [_browser featureOfClass:VeinLinks.class];
+    if (links.hasPendingExternalURLs) return NO;
     return [self startInBackground:NO];
 }
 

@@ -59,7 +59,8 @@ class Pages(BaseHTTPRequestHandler):
 def exercise(home, origin):
     def launch(phase):
         print("Session phase", phase, flush=True)
-        subprocess.run(["bash", "tests/support/run-app.sh", sys.argv[1], "tests/SessionTest.m"],
+        args = [origin + "/external"] if phase.startswith("cold") else []
+        subprocess.run(["bash", "tests/support/run-app.sh", sys.argv[1], "tests/SessionTest.m", *args],
                        env=dict(os.environ, VEIN_TEST_HOME=str(home), SESSION_PHASE=phase,
                                 SESSION_URL=origin), check=True)
 
@@ -77,8 +78,10 @@ def exercise(home, origin):
     launch("limit")
     launch("seed")
     saved = records()[key]
-    assert saved == {"version": 1, "clean": True, "selected": 2,
-                     "tabs": [origin + path for path in ("/three", "/one", "/two")]}
+    front = {"selected": 2, "tabs": [origin + path for path in ("/three", "/one", "/two")]}
+    middle = {"selected": 0, "tabs": [origin + "/middle", origin + "/background"]}
+    back = {"selected": 0, "tabs": [origin + "/back"]}
+    assert saved == {"version": 2, "clean": True, "windows": [front, middle, back]}
     launch("interrupt")
     assert records()[key] == dict(saved, clean=False)
     launch("restore")
@@ -95,10 +98,18 @@ def exercise(home, origin):
 
     data = plistlib.loads(profile.read_bytes())
     data["records"]["session.restoreOnStartup"] = True
+    legacy = dict(front, version=1, clean=True)
+    data["records"][key] = legacy
+    profile.write_bytes(plistlib.dumps(dict(data, version=1)))
+    launch("legacy")
+    assert key not in records()  # Explicitly closed the final window.
     for phase in ("cold-clean", "cold-restore", "pending-restore", "pending-discard"):
         data["records"][key] = dict(saved, clean=phase == "cold-clean")
         profile.write_bytes(plistlib.dumps(data))
+        Pages.requests.clear()
         launch(phase)
+        assert Pages.requests.count(("GET", "/external")) == 1
+        assert key not in records()
 
     Pages.requests.clear()
     data["records"][key] = dict(saved, clean=False)
@@ -107,8 +118,10 @@ def exercise(home, origin):
     assert records()[key] == data["records"][key] and not Pages.requests
 
     # A damaged record cannot trigger even a partial automatic load.
-    for bad in (dict(saved, selected=-1), dict(saved, tabs=[origin, "file:///start.html", origin]),
-                dict(saved, tabs=[origin, origin, "http://user:secret@127.0.0.1/"]),
+    for bad in (dict(legacy, selected=-1), dict(legacy, tabs=[origin, "file:///start.html", origin]),
+                dict(saved, windows=[front, dict(back, tabs=["http://user:secret@127.0.0.1/"])]),
+                dict(saved, windows=[front, dict(back, selected=1)]),
+                dict(saved, windows=[front, dict(back, tabs=[origin] * 126)]),
                 dict(saved, clean="yes")):
         data["records"][key] = bad
         profile.write_bytes(plistlib.dumps(data))
