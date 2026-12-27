@@ -110,9 +110,11 @@ void VeinTest(VeinBrowser *browser) {
         return evaluate(view, @"denied && blocked && sound.paused && bad.error !== null");
     });
 
+    NSStackView *strip = [tabs accessoriesForWebView:view];
+    check(strip.arrangedSubviews.count == 0, @"silent tab has no eager speaker control");
+
     click(view, 24);
     until(@"play audio", ^BOOL{ return evaluate(view, @"sound.currentTime > 0 && !sound.paused"); });
-    NSStackView *strip = [tabs accessoriesForWebView:view];
     __block NSButton *speaker;
     until(@"playing tab indicator", ^BOOL{
         for (NSButton *button in strip.arrangedSubviews) {
@@ -124,6 +126,8 @@ void VeinTest(VeinBrowser *browser) {
     check(evaluate(view, @"!window.webkit?.messageHandlers?.veinMedia"),
           @"isolated media bridge");
     WKWebView *other = [tabs openRequest:nil background:NO];
+    check([tabs accessoriesForWebView:other].arrangedSubviews.count == 0,
+          @"new silent tab does not attach a speaker control");
     NSRect frame = browser.window.frame;
     [browser.window setContentSize:browser.window.contentMinSize];
     WKWebView *extra = [tabs openRequest:nil background:YES];

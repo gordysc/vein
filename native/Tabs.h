@@ -13,6 +13,9 @@ NS_ASSUME_NONNULL_BEGIN
 @interface VeinTabs : NSObject <VeinFeature>
 // Snapshot in strip order, including the selected tab.
 @property(nonatomic, readonly, copy) NSArray<WKWebView *> *webViews;
+@property(nonatomic, readonly) NSUInteger tabCount;
+- (nullable WKWebView *)webViewAtIndex:(NSUInteger)index;
+- (BOOL)containsWebView:(WKWebView *)view;
 - (NSString *)titleForWebView:(WKWebView *)view;
 
 // Install validated session destinations without navigating. Reuse the

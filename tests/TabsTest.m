@@ -140,7 +140,48 @@ void VeinTest(VeinBrowser *browser) {
     CHECK(browser.webView == first && !popup.URL && !popup.loading);
     CHECK(popup.configuration.websiteDataStore == config.websiteDataStore);
     [tabs closeWebViewWithoutConfirmation:popup];
-    CHECK(tabs.webViews.count == 1 && browser.webView == first);
+    CHECK(tabs.webViews.count == 1 && tabs.tabCount == 1 && browser.webView == first);
+
+    // Verify O(1) lookup, incremental pinnedCount, selection updates, and lazy context menu state.
+    NSMutableArray<WKWebView *> *batch = [NSMutableArray array];
+    for (int i = 0; i < 12; i++) {
+        [batch addObject:[tabs openWithConfiguration:config background:YES]];
+    }
+    CHECK(tabs.tabCount == 13 && tabs.pinnedCount == 0);
+    for (NSUInteger i = 0; i < tabs.tabCount; i++) {
+        WKWebView *v = tabs.webViews[i];
+        CHECK([tabs webViewAtIndex:i] == v && [tabs containsWebView:v]);
+    }
+    CHECK([tabs webViewAtIndex:tabs.tabCount] == nil);
+    // Pin a tab before its lazy context menu has ever been accessed.
+    WKWebView *lazyPinned = batch[5];
+    [tabs setPinned:YES forWebView:lazyPinned];
+    [tabs setPinned:YES forWebView:batch[2]];
+    CHECK(tabs.pinnedCount == 2 && [tabs isPinnedWebView:lazyPinned] && [tabs isPinnedWebView:batch[2]]);
+    CHECK([tabs webViewAtIndex:0] == lazyPinned && [tabs webViewAtIndex:1] == batch[2]);
+    NSButton *lazyButton = (NSButton *)[tabs accessoriesForWebView:lazyPinned].superview.subviews.firstObject;
+    NSMenu *lazyMenu = lazyButton.menu;
+    CHECK([lazyMenu itemWithTitle:@"Unpin Tab"] != nil);
+    CHECK(![lazyMenu itemWithTitle:@"Close Pinned Tab"].hidden);
+    [tabs moveWebView:lazyPinned toIndex:1];
+    CHECK([tabs webViewAtIndex:0] == batch[2] && [tabs webViewAtIndex:1] == lazyPinned);
+    // Selection switches update old and new button states without losing invariants.
+    [tabs selectWebView:batch[9]];
+    NSButton *b9 = (NSButton *)[tabs accessoriesForWebView:batch[9]].superview.subviews.firstObject;
+    NSButton *bFirst = (NSButton *)[tabs accessoriesForWebView:first].superview.subviews.firstObject;
+    CHECK(b9.accessibilitySelected && b9.state == NSControlStateValueOn);
+    CHECK(!bFirst.accessibilitySelected && bFirst.state == NSControlStateValueOff);
+    [tabs selectWebView:first];
+    CHECK(!b9.accessibilitySelected && b9.state == NSControlStateValueOff);
+    CHECK(bFirst.accessibilitySelected && bFirst.state == NSControlStateValueOn);
+    [tabs setPinned:NO forWebView:batch[2]];
+    CHECK(tabs.pinnedCount == 1 && ![tabs isPinnedWebView:batch[2]]);
+    [tabs closeWebViewWithoutConfirmation:lazyPinned];
+    CHECK(tabs.pinnedCount == 0 && ![tabs containsWebView:lazyPinned] && ![tabs accessoriesForWebView:lazyPinned]);
+    for (WKWebView *v in batch) {
+        if ([tabs containsWebView:v]) [tabs closeWebViewWithoutConfirmation:v];
+    }
+    CHECK(tabs.tabCount == 1 && tabs.pinnedCount == 0 && browser.webView == first);
 
     // Both pages have committed their titles but are waiting for the final bytes.
     WKWebView *left = [tabs openRequest:Request(@"/left") background:NO];
