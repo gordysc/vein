@@ -33,16 +33,17 @@ uses the Mac's own WebKit and needs no developer tools or Blood installation.
 ## Open a page
 
 Choose **File → Open Location…** (**Command-L**) to focus the address field.
-Enter `https://example.org` and press **Return**.
-Look for the heading “Example Domain” and check
-the address before following a link. A bare domain such as `example.org`
-uses HTTPS. The address field accepts HTTP and HTTPS web addresses. Enter
-`http://` explicitly if the site requires an unencrypted connection.
+Enter `https://example.org` and press **Return**. Look for the heading
+“Example Domain” and check the address before following a link. The address
+field accepts HTTP and HTTPS web addresses. A bare domain such as
+`example.org` uses HTTPS. Enter `http://` explicitly if the site requires
+an unencrypted connection.
 
 To make Vein your default browser, go to **System Settings → Desktop & Dock →
 Default web browser** and choose **Vein**. You can change it back there at
-any time. Web links from other apps open in normal browsing, even when
-you're using a private window.
+any time. HTTP and HTTPS links from other apps open in a regular tab, even
+when you're using a private window. If Vein is already running, a new tab
+opens and the previous page stays open.
 
 ## Browsing and shortcuts
 
@@ -58,6 +59,8 @@ you're using a private window.
 | File → Close Window | Command-Shift-W |
 | Edit → Select All / Cut / Copy / Paste | Command-A / Command-X / Command-C / Command-V |
 | Edit → Undo / Redo | Command-Z / Command-Shift-Z |
+| Vein → Settings… | Command-Comma |
+| Vein → Quit Vein | Command-Q |
 
 ### Tabs and links
 
@@ -71,8 +74,13 @@ Use **Close Window** to close the whole window.
 
 ### Find and zoom
 
-Open **Find**, enter text and move between matches. **Escape** closes Find.
-Zoom changes only the current tab. Reset to 100% for the original size.
+Choose **Edit → Find…** (**Command-F**) and enter text. Use **Find Next**
+(**Command-G**) or **Find Previous** (**Command-Shift-G**) to move between
+matches. **Escape** closes Find.
+
+Use **View → Zoom In** (**Command-Plus**) or **Zoom Out** (**Command-Minus**)
+to adjust the current tab from 50% to 200%. **Actual Size** (**Command-0**)
+resets it to 100%.
 
 ### Search the web
 
@@ -83,34 +91,52 @@ send no search request. Vein does not retry a failed page load as a search.
 
 A single word can be a search. For an internal site, enter its full URL,
 including `https://`. To disable address-field searches, choose **Search Off**
-from the provider menu. This choice survives a restart. You can still
-visit a search website directly. Opening a results page from a bookmark
-or history can send the query again, even with search off.
+in the same menu or under **Vein → Settings… → Search provider**. Your choice
+applies to the next search in every window and survives a restart.
+
+You can still visit a search website directly. Opening a results page
+from a bookmark, history or a restored tab can send the query again,
+even with search off.
 
 ### Bookmarks and history
 
-Use **Bookmarks** to save the current page. Check the title and address
-before saving. Saving the same address again lets you edit its bookmark.
-Search your bookmarks by title or address to reopen or remove one.
+Choose **Bookmarks → Bookmark This Page…** (**Command-D**). Check the title
+and URL, then choose **Save**. On a saved page the star fills in and the
+command changes to **Edit Bookmark…**.
 
-Use **History** to find a visit by title or address. Check the visit time
-to distinguish repeated visits. Deleting a visit leaves bookmarks intact.
+In **Bookmarks → Show Bookmarks** (**Command-Option-B**), search by title
+or URL. Select a result and choose **Open**, **Open in New Tab**, **Edit…**
+or **Remove**.
+
+Use **History → Show All History** (**Command-Y**) to search titles and
+URLs. Check **Visited** to distinguish repeated visits. **Delete Visit**
+removes only the selected record. Bookmarks stay in place.
 
 ### Downloads and uploads
 
-Choose a name and destination when saving a download. Open **Downloads**
-to check progress or cancel a transfer, even after closing its tab. Find
-completed files in the folder you chose. To upload, select only the files
-you want the site to receive or cancel the picker to share none.
+Choose a name and folder when saving a download. **View → Show Downloads**
+(**Command-Option-L**) shows progress in this window, even after you close
+the source tab. Choose **Cancel** to stop a transfer, **Retry** when
+available after a failure or **Show in Finder** for a completed file.
+Closing the window cancels unfinished downloads and clears its list.
+
+To upload, check which site is asking, then choose only the files you
+want to share. Cancel the picker to share none.
 
 ### Recover tabs
 
-Choose **Reopen Closed Tab** to bring back the most recently closed tab.
-Repeat to work backwards. Vein starts fresh by default. In **Vein →
-Settings**, you can choose to reopen tabs after quitting. After an
-unexpected exit, choose whether to restore or discard the previous session.
-Recovery reopens eligible addresses. Save unfinished work before closing
-a page.
+Choose **History → Reopen Closed Tab** (**Command-Shift-T**). Repeat to
+work backwards through up to 20 recently closed tabs in this window.
+
+Vein starts fresh by default. In **Vein → Settings…**, select **Reopen
+previous tabs at startup** to reopen regular tabs after quitting. Vein
+saves recovery information while you browse even with this setting off.
+After an unexpected exit, choose **Restore Tabs** or **Start Fresh** if
+prompted.
+
+Recovery can reload up to 128 regular web addresses. It skips private
+tabs and pages that require resubmitting a form. Save unfinished work
+before closing a page.
 
 ## What Vein stores
 
@@ -127,10 +153,14 @@ data separately. Removing the app leaves both kinds of data on the Mac.
 
 ### Private windows
 
-Use a private window to keep a visit out of normal history and tab
-recovery. Private windows have a separate website session. Close **all**
-private windows to end it and discard its cookies, site storage, cache and
-temporary permissions. **Files you save and bookmarks you create remain.**
+Choose **File → New Private Window** (**Command-Shift-N**). Check for
+**Private** in the toolbar. Select it for a reminder of what Vein keeps.
+Private tabs stay out of history, recently closed tabs and session recovery.
+
+Private windows share a temporary session separate from regular logins.
+Close **all** private windows to discard its cookies, site storage, cache
+and temporary permissions. **Files you save and bookmarks you create
+remain.** Search and startup preferences are shared with regular windows.
 
 Private browsing does not hide requests from the sites you visit. Your
 search provider still receives searches you submit. Signing in can
@@ -138,27 +168,39 @@ associate your activity with an account.
 
 ### Site permissions
 
-Before allowing camera or microphone access, check the site and the device
-it wants to use. Review and revoke remembered permissions in **Vein →
-Settings**. Vein cannot override a denial in macOS.
+Check the site and the device it wants to use. **Allow** or **Don’t Allow**
+answers a camera or microphone request. Select **Remember for this site**
+to save the choice in a regular window. macOS can still block access.
+
+Use **Stop camera** or **Stop microphone** in the toolbar to end capture.
+To revoke a saved choice, open **Vein → Settings… → Site Permissions…**
+in a regular window. Select the entry and choose **Forget Selected**.
+This stops capture for that site and lets Vein ask again.
 
 If a page asks to open a link in another app, check the requesting site.
 Choose **Cancel** to stay in Vein or **Open** to hand the link to macOS.
 
 ### Clear browsing data
 
-In a normal window, open **Vein → Settings** and choose **Clear Browsing
-Data**. Select only the categories you want to remove, then confirm.
-Cancelling leaves the data in place.
+Close affected pages first so they can't immediately save new data. In a
+regular window, open **Vein → Settings… → Clear Browsing Data…**.
+Leave **All sites** selected to clear any of these categories for all time.
 
-- **History** also clears recently closed tabs and session recovery records.
-- **Cookies and site storage** can sign you out and remove site preferences.
-- **Cache** removes saved copies of web content.
+- **Browsing history** includes recently closed tabs and session recovery.
+- **Cookies and site storage** can sign you out and remove offline data.
+- **Cached images and files** removes saved copies of web content.
 - **Site permissions** removes remembered decisions.
 
-To sign out of just one site and forget its permissions, reset that site.
-Clearing data leaves bookmarks and downloaded files in place. Restoring
-default preferences also leaves browsing records intact.
+Choose **Clear Selected…**, review the list, then choose **Clear Data** or
+**Cancel**. Bookmarks and downloaded files stay in place.
+
+For a single site, select its name instead of **All sites**. Choose
+**Reset Site…**, then **Reset Site** to remove its cookies, storage, cache
+and permissions. This can sign you out of subdomains that WebKit groups
+with the site. Your visits remain in history.
+
+**Restore Defaults** in Settings selects Google and a fresh start page.
+It keeps browsing records, site permissions and files.
 
 ## Upgrade Vein
 
@@ -194,7 +236,8 @@ Software Update** to keep the system WebKit up to date.
   profile intact.
 
 For a bug or feature request, [choose an issue form](https://github.com/gordysc/vein/issues/new/choose).
-Include the Vein and macOS versions and steps to reproduce the problem.
+Find the app version, build and WebKit version in **Vein → About Vein**.
+Include these, your macOS version and steps to reproduce the problem.
 Remove private addresses, names, paths and secrets from text and screenshots.
 
 **Security problem?** Follow the [private contact instructions](../CONTRIBUTING.md#open-an-issue).
