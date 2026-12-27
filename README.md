@@ -2,15 +2,15 @@
 
 # vein
 
-A web browser for Apple silicon Macs running macOS 15 or later. Vein uses
+A web browser for Apple silicon Macs with macOS 15 or later. Vein uses
 [Blood](https://blood-lang.org/) for application logic and the Mac's
 built-in WebKit to display pages.
 
 ## Quick start
 
 **V1 is in development.** There is no public V1 download yet. The
-[V1 quick start](docs/quick-start.md) previews installation, opening a page
-and choosing Vein as your default browser.
+[V1 quick start](docs/quick-start.md) shows how to install Vein, open a
+page and set your default browser.
 
 - [Browsing and shortcuts](docs/quick-start.md#browsing-and-shortcuts)
   and the [keyboard and VoiceOver walkthrough](docs/keyboard.md)
@@ -21,8 +21,8 @@ and choosing Vein as your default browser.
   [troubleshooting](docs/quick-start.md#troubleshooting)
 - [Packaging, installation and removal](docs/packaging.md)
 
-For development, [build and run from source](#build-and-run) and read the
-[contribution guide](CONTRIBUTING.md).
+Developers can [build and run from source](#build-and-run).
+See the [contribution guide](CONTRIBUTING.md) for project rules.
 
 ## Build and run
 
@@ -32,8 +32,8 @@ project pins Blood 0.0.25. The build was tested on macOS 27.3 with Blood
 0.0.25, Xcode 27.3 (Apple Clang 21.0.0) and GNU Make 3.81.
 
 The app and its desktop tests open windows. Use a disposable macOS desktop
-in an isolated local VM with Python 3 for the test fixtures. From the root
-of a clean checkout in the VM, run these commands in order.
+in an isolated local VM. The test fixtures need Python 3. Run these
+commands in order from the root of a clean checkout in the VM.
 
 ```sh
 make build
@@ -51,9 +51,9 @@ to focus the address bar. Close the last window to quit.
 
 `make test` builds the app, runs the Blood tests and checks the app bundle
 and browser features. A failed assertion or script stops the command with
-a nonzero exit status. Before merging, follow the
-[local test instructions](docs/ci.md#before-merging) for the exact tree
-that would land on `main`.
+a nonzero exit status. Before you merge, follow the
+[local test instructions](docs/ci.md#before-merging) for the proposed
+merge tree.
 
 Build output stays in the ignored `build/` directory. Blood caches compiler
 data under `$XDG_CACHE_HOME/blood`, which defaults to `~/.cache/blood`.

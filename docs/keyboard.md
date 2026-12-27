@@ -56,8 +56,8 @@ count. Zoom uses 10-point steps from 50% to 200%.
 6. Open a transient panel and press Escape. Check that the panel dismisses
    and focus returns to its opener. If the opener has gone away, check that
    the active page receives focus.
-7. Use the **New Private Window** shortcut and check for **Private** in
-   the toolbar. Close the window and check that the regular window remains.
+7. Use the **New Private Window** shortcut. Look for **Private** in the
+   toolbar. Close the private window. Make sure the regular window stays open.
 
 ## VoiceOver and larger text
 
