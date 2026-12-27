@@ -30,6 +30,23 @@ static NSArray *FileVersion(NSURL *url) {
     return @[@(st.st_dev), @(st.st_ino), @(st.st_ctimespec.tv_sec), @(st.st_ctimespec.tv_nsec)];
 }
 
+static NSURL *StagingDirectory(NSURL *destination) {
+    NSString *folder = [@".vein-" stringByAppendingString:NSUUID.UUID.UUIDString];
+    NSURL *directory = [destination.URLByDeletingLastPathComponent URLByAppendingPathComponent:folder isDirectory:YES];
+    return mkdir(directory.fileSystemRepresentation, 0700) == 0 ? directory : nil;
+}
+
+static NSURL *Payload(NSURL *directory) {
+    return [directory URLByAppendingPathComponent:@"payload" isDirectory:NO];
+}
+
+static void DiscardStaging(NSURL *directory) {
+    // Never recursively remove a tree of unexpected contents.
+    if (!directory) return;
+    unlink(Payload(directory).fileSystemRepresentation);
+    rmdir(directory.fileSystemRepresentation);
+}
+
 @interface VeinTransfer : NSObject <WKDownloadDelegate>
 @property(nonatomic, weak) VeinTransfers *owner;
 @property(nonatomic) WKDownload *download;
@@ -42,6 +59,9 @@ static NSArray *FileVersion(NSURL *url) {
 @property(nonatomic, weak) WKWebView *originatingView;
 @property(nonatomic) NSString *suggestion;
 @property(nonatomic) NSURL *stagingDirectory;
+@property(nonatomic) NSURL *incomingDirectory;
+@property(nonatomic) BOOL received;
+@property(nonatomic) NSButton *saveAs;
 @property(nonatomic) VeinTransferState state;
 @property(nonatomic) NSStackView *row;
 @property(nonatomic) NSTextField *title;
@@ -294,7 +314,9 @@ VEIN_FEATURE(VeinTransfers)
         labels.spacing = 2;
         _button = [NSButton buttonWithTitle:@"Cancel" target:self action:@selector(performAction:)];
         _button.accessibilityLabel = [@"Cancel download from " stringByAppendingString:_source];
-        _row = [NSStackView stackViewWithViews:@[labels, _button]];
+        _saveAs = [NSButton buttonWithTitle:@"Save As…" target:self action:@selector(saveAgain:)];
+        _saveAs.hidden = YES;
+        _row = [NSStackView stackViewWithViews:@[labels, _saveAs, _button]];
         _state = VeinDownloading;
         [self attachDownload:download];
     }
@@ -331,13 +353,11 @@ VEIN_FEATURE(VeinTransfers)
     self.download.delegate = nil;
     self.download = nil;
     self.retryView = nil;
-    if (self.stagingDirectory) {
-        // Remove only our own payload, never a tree of unexpected contents.
-        NSURL *payload = [self.stagingDirectory URLByAppendingPathComponent:@"payload" isDirectory:NO];
-        unlink(payload.fileSystemRepresentation);
-        rmdir(self.stagingDirectory.fileSystemRepresentation);
-        self.stagingDirectory = nil;
-    }
+    DiscardStaging(self.stagingDirectory);
+    DiscardStaging(self.incomingDirectory);
+    self.stagingDirectory = nil;
+    self.incomingDirectory = nil;
+    self.saveAs.hidden = YES;
     NSString *name = self.destination.lastPathComponent ?: self.suggestion ?: @"File";
     self.title.stringValue = [NSString stringWithFormat:@"%@ — %@", name, reason];
     self.title.toolTip = self.title.stringValue;
@@ -354,7 +374,7 @@ VEIN_FEATURE(VeinTransfers)
     if (self.state != VeinDownloading) return;
     WKDownload *download = self.download;
     [self end:VeinCancelled reason:@"Cancelled"];
-    [download cancel:nil];
+    if (!self.received) [download cancel:nil];
 }
 
 - (void)performAction:(id)sender {
@@ -399,10 +419,24 @@ VEIN_FEATURE(VeinTransfers)
         && supported.boolValue;
 }
 
+// After WebKit finishes, a save error needs another location, not another
+// network request. Keep Cancel available to discard the staged file.
+- (void)saveFailed:(NSString *)reason {
+    if (!self.received) {
+        [self end:VeinFailed reason:reason];
+        return;
+    }
+    NSString *name = self.destination.lastPathComponent;
+    self.title.stringValue = [NSString stringWithFormat:@"%@ — %@", name, reason];
+    self.title.toolTip = self.title.stringValue;
+    self.saveAs.accessibilityLabel = [NSString stringWithFormat:@"Save %@ as…", name];
+    self.saveAs.hidden = NO;
+}
+
 - (void)selectDestination:(NSString *)name forDownload:(WKDownload *)download
                completion:(void (^)(BOOL))completion {
     if (!self.owner.browser || self.owner.picker || self.owner.browser.window.attachedSheet) {
-        [self end:VeinFailed reason:@"Failed — save dialog unavailable"];
+        [self saveFailed:@"Failed — save dialog unavailable"];
         completion(NO);
         return;
     }
@@ -420,7 +454,7 @@ VEIN_FEATURE(VeinTransfers)
         struct stat st;
         if (!url.isFileURL || ![self supportsExclusiveRename:url.URLByDeletingLastPathComponent] ||
             (!self.approvedVersion && lstat(url.fileSystemRepresentation, &st) == 0)) {
-            [self end:VeinFailed reason:@"Failed — this location does not support safe saves"];
+            [self saveFailed:@"Failed — this location does not support safe saves"];
             completion(NO);
             return;
         }
@@ -459,15 +493,14 @@ VEIN_FEATURE(VeinTransfers)
         }
         // WebKit requires a nonexistent path. Stage on the chosen volume so
         // interrupted downloads leave the old file intact.
-        NSString *folder = [@".vein-" stringByAppendingString:NSUUID.UUID.UUIDString];
-        NSURL *directory = [self.destination.URLByDeletingLastPathComponent URLByAppendingPathComponent:folder isDirectory:YES];
-        if (mkdir(directory.fileSystemRepresentation, 0700) != 0) {
+        NSURL *directory = StagingDirectory(self.destination);
+        if (!directory) {
             [self end:VeinFailed reason:@"Failed — cannot write to folder"];
             completion(nil);
             return;
         }
         self.stagingDirectory = directory;
-        completion([directory URLByAppendingPathComponent:@"payload" isDirectory:NO]);
+        completion(Payload(directory));
     }];
 }
 
@@ -478,26 +511,72 @@ VEIN_FEATURE(VeinTransfers)
 - (void)downloadDidFinish:(WKDownload *)download {
     if (download != self.download) return;
     [self.timer invalidate];
-    [self publish:download];
+    self.received = YES;
+    [self publish];
 }
 
-- (void)publish:(WKDownload *)download {
-    NSURL *file = [self.stagingDirectory URLByAppendingPathComponent:@"payload" isDirectory:NO];
-    const char *target = self.destination.fileSystemRepresentation;
-    if (renamex_np(file.fileSystemRepresentation, target, RENAME_EXCL) == 0) {
+- (void)saveAgain:(id)sender {
+    self.saveAs.hidden = YES;
+    [self selectDestination:self.destination.lastPathComponent forDownload:self.download completion:^(BOOL accepted) {
+        if (accepted) [self publish];
+    }];
+}
+
+// A replacement name may point to another volume. Keep the original until
+// a private copy is complete, then publish atomically on that volume.
+- (void)copyToDestinationVolume {
+    NSURL *directory = StagingDirectory(self.destination);
+    if (!directory) {
+        [self saveFailed:@"Failed — cannot write to folder"];
+        return;
+    }
+    self.incomingDirectory = directory;
+    self.title.stringValue = @"Saving…";
+    NSURL *original = self.stagingDirectory;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        BOOL copied = [NSFileManager.defaultManager copyItemAtURL:Payload(original)
+                                                          toURL:Payload(directory) error:nil];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (self.incomingDirectory != directory) return; // cancelled
+            self.incomingDirectory = nil;
+            if (!copied) {
+                DiscardStaging(directory);
+                [self saveFailed:@"Failed — cannot copy file"];
+                return;
+            }
+            self.stagingDirectory = directory;
+            DiscardStaging(original);
+            [self publish];
+        });
+    });
+}
+
+- (int)publishExclusively {
+    return renamex_np(Payload(self.stagingDirectory).fileSystemRepresentation,
+                      self.destination.fileSystemRepresentation, RENAME_EXCL) == 0 ? 0 : errno;
+}
+
+- (void)publish {
+    int error = [self publishExclusively];
+    if (!error) {
         [self end:VeinCompleted reason:@"Completed"];
-    } else if (errno != EEXIST) {
-        [self end:VeinFailed reason:@"Failed — cannot save file"];
+    } else if (error == EXDEV && ![self.stagingDirectory.URLByDeletingLastPathComponent.path
+                                       isEqual:self.destination.URLByDeletingLastPathComponent.path]) {
+        [self copyToDestinationVolume];
+    } else if (error != EEXIST) {
+        [self saveFailed:@"Failed — cannot save file"];
     } else if ([self.approvedVersion isEqual:FileVersion(self.destination)]) {
-        if (rename(file.fileSystemRepresentation, target) == 0) [self end:VeinCompleted reason:@"Completed"];
-        else [self end:VeinFailed reason:@"Failed — cannot replace file"];
+        if (rename(Payload(self.stagingDirectory).fileSystemRepresentation,
+                   self.destination.fileSystemRepresentation) == 0) {
+            [self end:VeinCompleted reason:@"Completed"];
+        } else {
+            [self saveFailed:@"Failed — cannot replace file"];
+        }
     } else {
         // A new or changed file needs fresh consent. The save panel lets
         // the user keep both files by choosing a different name.
         self.title.stringValue = @"Destination changed — choose where to save";
-        [self selectDestination:self.destination.lastPathComponent forDownload:download completion:^(BOOL accepted) {
-            if (accepted) [self publish:download];
-        }];
+        [self saveAgain:nil];
     }
 }
 @end

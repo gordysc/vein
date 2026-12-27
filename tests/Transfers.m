@@ -189,18 +189,40 @@ void VeinTest(VeinBrowser *browser) {
 
     // Replace the approved file before completion. The new file is protected
     // and the panel can save the staged bytes under a different name.
-    NSURL *other = [folder URLByAppendingPathComponent:@"other.bin"];
+    NSURL *elsewhere = [folder URLByAppendingPathComponent:@"elsewhere" isDirectory:YES];
+    Check([NSFileManager.defaultManager createDirectoryAtURL:elsewhere withIntermediateDirectories:NO
+                                                  attributes:nil error:nil]);
+    NSURL *other = [elsewhere URLByAppendingPathComponent:@"other.bin"];
+    // Force a busy publication and then a cross-volume move without mounting
+    // actual disks. The copy, its metadata and both cleanups are real.
+    Method publish = class_getInstanceMethod(NSClassFromString(@"VeinTransfer"), @selector(publishExclusively));
+    Check(publish);
+    IMP publishNormally = method_getImplementation(publish);
+    __block int attempts = 0;
+    method_setImplementation(publish, imp_implementationWithBlock(^int(id self) {
+        attempts++;
+        if (attempts == 2) return EBUSY;
+        if (attempts == 3) return EXDEV;
+        return ((int (*)(id, SEL))publishNormally)(self, @selector(publishExclusively));
+    }));
     choose = ^(NSString *name, void (^done)(NSURL *)) {
         if (saves == 6) {
             done(report);
             Check([old writeToURL:report atomically:YES]);
         } else {
-            Check(saves == 7);
+            Check(saves == 7 || saves == 8);
             done(other);
         }
     };
     [tabs openRequest:duplicate background:NO];
-    Await(items.count == 5 && [[items.lastObject valueForKeyPath:@"title.stringValue"] containsString:@"Completed"]);
+    Await(items.count == 5 && ![[items.lastObject valueForKey:@"saveAs"] isHidden]);
+    Check(!Clean() && attempts == 2);
+    [[items.lastObject valueForKey:@"saveAs"] performClick:nil];
+    Await([[items.lastObject valueForKeyPath:@"title.stringValue"] containsString:@"Completed"]);
+    method_setImplementation(publish, publishNormally);
+    Check(attempts == 4 && saves == 8);
+    Check([other getResourceValue:&quarantine forKey:NSURLQuarantinePropertiesKey error:nil] && quarantine.count);
+    Check([NSFileManager.defaultManager contentsOfDirectoryAtPath:elsewhere.path error:nil].count == 1);
     Check([[NSData dataWithContentsOfURL:report] isEqual:old]);
     Check(Clean() && [[NSData dataWithContentsOfURL:other] isEqual:expected]);
 
