@@ -305,8 +305,7 @@ static void CheckRestored(VeinBrowser *browser, VeinTabs *tabs) {
 
 // Signal test success without invoking any normal termination callbacks.
 static void Interrupt(void) {
-    NSString *marker = NSProcessInfo.processInfo.environment[@"VEIN_TEST_MARKER"];
-    CHECK([NSFileManager.defaultManager createFileAtPath:marker contents:nil attributes:nil]);
+    VeinTestMarkPassed();
     _exit(0);
 }
 
@@ -338,8 +337,7 @@ void VeinTest(VeinBrowser *browser) {
         CHECK([settings setRestoreOnStartup:YES error:NULL]);
         Seed(browser, tabs);
         CHECK(!session.canReopenClosedTab);
-        NSString *marker = NSProcessInfo.processInfo.environment[@"VEIN_TEST_MARKER"];
-        CHECK([NSFileManager.defaultManager createFileAtPath:marker contents:nil attributes:nil]);
+        VeinTestMarkPassed();
         [NSApp terminate:nil];
         return;
     } else if ([phase isEqual:@"interrupt"]) {

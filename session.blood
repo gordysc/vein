@@ -4,7 +4,7 @@ namespace vein.session
 // trigger another automatic load, even when "restore" is still enabled.
 // 0 = fresh, 1 = restore, 2 = ask.
 @export("vein_session_startup")
-pub fn startup(count: u64, selected: u64, clean: bool, restore: bool) -> u8 {
+priv fn startup(count: u64, selected: u64, clean: bool, restore: bool) -> u8 {
     if count == 0 || count > snapshot_limit() || selected >= count { return 0 }
     if !clean { return 2 }
     if restore { 1 } else { 0 }
@@ -49,7 +49,7 @@ pub fn destination(url: [u8]) -> bool {
 }
 
 @export("vein_session_eligible")
-pub fn eligible(persistent: bool, method: [u8], body: bool, resubmission: bool) -> bool {
+priv fn eligible(persistent: bool, method: [u8], body: bool, resubmission: bool) -> bool {
     persistent && (method.to_str() ?? "") == "GET" && !body && !resubmission
 }
 
