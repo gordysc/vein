@@ -9,7 +9,8 @@ Use the site's full-screen control after interacting with the page. The
 button at the top of the screen shows the top-level site's scheme, host
 and port. Click it or press Escape to leave full screen. Switching tabs,
 closing the tab and navigating to another document also return you to the
-browser. Updating a video's position in the URL keeps full screen open.
+browser. Full screen ends when Vein asks whether to leave an edited form.
+Updating a video's position in the URL keeps full screen open.
 
 ## Format and control limits
 
@@ -47,6 +48,8 @@ with AppKit events and the system WebKit engine.
 - The native exit button identified the site and passed AppKit hit testing.
   Escape, clicking the button, switching tabs, navigation and closing the
   playing tab restored the browser. The closed tab's audio paused.
+- Navigating with an edited form returned to the browser before the
+  confirmation was answered. Cancel kept the edited page open.
 - Replacing the current history entry preserved full screen. A page could
   not reenter automatically after Escape. A bounded busy script held up
   the page, but the browser controls returned before the script finished.

@@ -83,6 +83,8 @@ VEIN_FEATURE(VeinMedia)
         _tabs = [NSMapTable weakToStrongObjectsMapTable];
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(tabsChanged:)
             name:VeinTabsDidChangeNotification object:nil];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(willBeginSheet:)
+            name:NSWindowWillBeginSheetNotification object:browser.window];
     }
     return self;
 }
@@ -153,6 +155,11 @@ VEIN_FEATURE(VeinMedia)
     if (_presenter) [self updatePresentation:_presenter dismiss:YES];
 }
 
+- (void)willBeginSheet:(NSNotification *)notification {
+    // The browser can ask to leave an edited page before navigation starts.
+    [self updatePresentation:_browser.webView dismiss:YES];
+}
+
 - (void)updatePresentation:(WKWebView *)view dismiss:(BOOL)dismiss {
     VeinMediaTab *tab = [_tabs objectForKey:view];
     if (!tab) return;
@@ -161,8 +168,9 @@ VEIN_FEATURE(VeinMedia)
     NSURL *site = [trust committedURLForWebView:view];
     BOOL presenting = view.fullscreenState == WKFullscreenStateEnteringFullscreen ||
                       view.fullscreenState == WKFullscreenStateInFullscreen;
+    BOOL exiting = dismiss || tab.exitTimer || _browser.window.attachedSheet;
     uint8_t action = vein_media_presentation(presenting, view == _browser.webView,
-                                              site.host.length > 0, dismiss || tab.exitTimer != nil);
+                                              site.host.length > 0, exiting);
     if (action == Normal) {
         if (_presenter == view) [self removeExitButton];
         if (view.fullscreenState == WKFullscreenStateNotInFullscreen) {

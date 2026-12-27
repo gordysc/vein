@@ -156,6 +156,27 @@ void VeinTest(VeinBrowser *browser) {
     until(@"document exited", ^BOOL{ return evaluate(view, @"!document.fullscreenElement"); });
     [tabs selectWebView:view];
 
+    // An edited form requires a decision before provisional navigation.
+    showVideo(view);
+    evaluate(view, @"document.querySelector('input').style.cssText="
+                    "'position:fixed;z-index:1;left:0;top:0;width:140px;height:40px'; true");
+    click(view, 24);
+    until(@"focus form", ^BOOL{ return evaluate(view, @"document.activeElement.tagName === 'INPUT'"); });
+    [view.window sendEvent:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
+        timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:view.window.windowNumber context:nil
+        characters:@"x" charactersIgnoringModifiers:@"x" isARepeat:NO keyCode:7]];
+    until(@"edit form", ^BOOL{ return evaluate(view, @"document.querySelector('input').value === 'x'"); });
+    enter(view);
+    evaluate(view, @"location.href='/next'; true");
+    until(@"confirm navigation", ^BOOL{ return browser.window.attachedSheet != nil; });
+    restored(view, browser);
+    NSWindow *sheet = browser.window.attachedSheet;
+    check(sheet.visible && browser.window.visible, @"navigation sheet remains available");
+    [browser.window endSheet:sheet returnCode:NSAlertFirstButtonReturn];
+    until(@"cancel navigation", ^BOOL{ return !browser.window.attachedSheet && !view.loading; });
+    check(evaluate(view, @"document.querySelector('input').value === 'x'"), @"cancel preserves edited page");
+    evaluate(view, @"document.querySelector('input').remove(); true");
+
     enter(view);
     [view loadRequest:[NSURLRequest requestWithURL:[url URLByAppendingPathComponent:@"next"]]];
     restored(view, browser);
