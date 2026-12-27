@@ -43,6 +43,9 @@ NSMenu *VeinMenu(VeinBrowser *browser, NSString *title) {
     return [MainMenu(browser) itemWithTitle:title].submenu;
 }
 
+// Keep the hook available to dynamically loaded panels even when no
+// built-in feature uses it in this configuration.
+__attribute__((used))
 dispatch_block_t VeinCaptureFocus(VeinBrowser *browser) {
     NSResponder *first = browser.window.firstResponder;
     NSView *view = [first isKindOfClass:NSView.class] ? (NSView *)first : nil;

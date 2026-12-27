@@ -93,6 +93,7 @@ void VeinTest(VeinBrowser *browser) {
     NSMenu *list = [[NSApp.mainMenu itemWithTitle:@"Window"].submenu itemWithTitle:@"Tabs"].submenu;
     CHECK(history && view && list);
     [window makeFirstResponder:first];
+    WAIT(!first.loading && [browser isStartPage:first.URL]);
     Load(first, @"/first");
     WAIT(!first.loading && [first.title isEqual:@"First"]);
     WAIT([browser.addressField.stringValue isEqual:first.URL.absoluteString]);
