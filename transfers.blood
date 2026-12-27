@@ -1,0 +1,59 @@
+namespace vein.transfers
+
+@export("vein_upload_allowed")
+pub fn upload_allowed(confirmed: bool, multiple: bool, count: u64) -> bool {
+    confirmed && count > 0 && (multiple || count == 1)
+}
+
+// A rejected suggestion becomes "Download" in the save panel. Never append
+// site-provided text to a folder, even after validation.
+@export("vein_safe_download_name")
+pub fn safe_download_name(bytes: [u8]) -> bool {
+    if bytes.len() == 0 || bytes.len() > 255 { return false }
+    let name = std.text.from_utf8_slice(bytes) ?? ""
+    if name.is_empty() || name.starts_with(".") || name.starts_with(" ") || name.ends_with(" ") {
+        return false
+    }
+    for c in name.chars() {
+        if c == '/' || c == '\\' || c == ':' || c < 32 || (c >= 127 && c <= 159)
+            || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) {
+            return false
+        }
+    }
+    true
+}
+
+@export("vein_download_response")
+pub fn download_response(status: i64, can_show: bool, disposition: [u8]) -> bool {
+    status >= 200 && status < 300 && status != 204 && status != 205
+        && (!can_show || std.bytes.cmp(disposition, "attachment") is .Equal)
+}
+
+// Replaying a form or an authenticated URL can have side effects. Retry
+// only a fresh web GET in the same browsing session.
+@export("vein_download_retry")
+pub fn download_retry(method: [u8], has_credentials: bool) -> bool {
+    !has_credentials && std.bytes.cmp(method, "GET") is .Equal
+}
+
+// Mirrors VeinTransferState. Only a fresh attempt may leave the failed state.
+const transferring: u8 = 1
+const cancelled: u8 = 2
+const failed_download: u8 = 3
+const completed_download: u8 = 4
+
+@export("vein_transfer_state")
+pub fn transfer_state(current: u8, requested: u8) -> u8 {
+    if current == transferring && requested >= cancelled && requested <= completed_download {
+        return requested
+    }
+    if current == failed_download && requested == transferring { return transferring }
+    current
+}
+
+// A background page cannot interrupt a different tab. After one automatic
+// offer, require a WebKit user gesture or the download's own Retry action.
+@export("vein_download_prompt")
+pub fn download_prompt(foreground: bool, initiated: bool, spent: bool) -> bool {
+    foreground && (initiated || !spent)
+}

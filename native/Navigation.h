@@ -2,10 +2,17 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+// Object is the originating WKWebView. Only trusted input and successful
+// address submissions rearm prompts. Navigation alone is not interaction.
+FOUNDATION_EXPORT NSNotificationName const VeinUserInteraction;
+
+@protocol VeinSearchProvider <NSObject>
 // Called only on explicit submission of ordinary terms. Return nil if
 // unavailable (the search feature owns provider feedback).
-@protocol VeinSearchProvider <NSObject>
 - (nullable NSURL *)searchURLForTerms:(NSString *)terms;
+@optional
+// Feedback only. Rejected addresses are never passed to the provider.
+- (void)showInvalidAddressMessage;
 @end
 
 @interface VeinNavigation : NSObject <VeinFeature>

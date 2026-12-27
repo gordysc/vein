@@ -1,6 +1,8 @@
 #import "Navigation.h"
 #import "Trust.h"
 
+NSNotificationName const VeinUserInteraction = @"VeinUserInteraction";
+
 typedef NS_ENUM(uint8_t, AddressKind) {
     Rejected, ExplicitURL, BareHost, SearchTerms
 };
@@ -130,20 +132,28 @@ VEIN_FEATURE(VeinNavigation)
     return ParseAddress(input, Classify(input));
 }
 
+- (id<VeinSearchProvider>)searchProvider {
+    for (id feature in self.browser.features) {
+        if ([feature conformsToProtocol:@protocol(VeinSearchProvider)]) return feature;
+    }
+    return nil;
+}
+
 - (BOOL)submitAddress:(NSString *)address {
     NSString *input = [address stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     AddressKind kind = Classify(input);
+    NSURL *url = nil;
     if (kind == SearchTerms) {
-        for (id feature in self.browser.features) {
-            if ([feature conformsToProtocol:@protocol(VeinSearchProvider)]) {
-                NSURL *url = [feature searchURLForTerms:input];
-                return url && [self openURL:url];
-            }
+        url = [self.searchProvider searchURLForTerms:input];
+    } else {
+        url = ParseAddress(input, kind);
+        if (!url && input.length && [self.searchProvider respondsToSelector:@selector(showInvalidAddressMessage)]) {
+            [self.searchProvider showInvalidAddressMessage];
         }
-        return NO;
     }
-    NSURL *url = ParseAddress(input, kind);
-    return url && [self openURL:url];
+    if (!url || ![self openURL:url]) return NO;
+    [NSNotificationCenter.defaultCenter postNotificationName:VeinUserInteraction object:self.browser.webView];
+    return YES;
 }
 
 - (BOOL)openURL:(NSURL *)url {
