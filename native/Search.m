@@ -137,6 +137,8 @@ VEIN_FEATURE(VeinSearch)
     if (self.picker.draft && sender.window.firstResponder == sender) {
         self.addressField.stringValue = self.picker.draft;
         [self.addressField.window makeFirstResponder:self.addressField];
+        // Programmatic changes don't tell navigation that editing resumed.
+        [(NSTextView *)self.addressField.currentEditor didChangeText];
     }
     if (![VeinSearch setProviderIdentifier:sender.selectedItem.representedObject error:NULL]) {
         [self refreshProvider:nil];

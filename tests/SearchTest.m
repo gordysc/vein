@@ -68,6 +68,9 @@ void VeinTest(VeinBrowser *browser) {
         // Let navigation resync the address after editing ends.
         dispatch_async(dispatch_get_main_queue(), ^{
             Choose(picker, @"duckduckgo");
+            // A page update must not replace the restored edit with the page URL.
+            VeinNavigation *navigation = [browser featureOfClass:VeinNavigation.class];
+            [navigation didShowWebView:browser.webView];
             CHECK([browser.addressField.currentEditor.string isEqual:@"still private"]);
             CHECK(requests.count == 0);
             acceptLoad = YES;
