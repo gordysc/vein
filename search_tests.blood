@@ -1,0 +1,38 @@
+namespace vein.search
+
+test "only ordinary submissions produce an encoded test provider URL" {
+    let prefix = "https://127.0.0.1/search?q="
+    for row in [
+        ("birds", "birds"),
+        ("how  far", "how%20%20far"),
+        ("雪 café", "%E9%9B%AA%20caf%C3%A9"),
+        ("C++ & a=b? #/%20", "C%2B%2B%20%26%20a%3Db%3F%20%23%2F%2520"),
+        ("", ""),
+        ("   ", ""),
+        ("localhost", ""),
+        ("LOCALHOST:3000", ""),
+        ("intranet:3000", ""),
+        ("printer.local:8080/settings", ""),
+        ("127.0.0.1", ""),
+        ("[::1]:8080", ""),
+        ("::1", ""),
+        ("http://[::1]/one two", ""),
+        ("https://127.0.0.1:443", ""),
+        ("https://", ""),
+        ("file:///private", ""),
+        ("javascript:alert(1)", "")
+    ] {
+        let input = row.0.trim()
+        let url = if vein.navigation.address_kind(input) == 3 { query_url(prefix, input) } else { "" }
+        let expected = if row.1.is_empty() { "" } else { "$prefix${row.1}" }
+        assert url == expected
+    }
+}
+
+test "only the selected built-in HTTPS provider can receive terms" {
+    assert query_url(endpoint("google"), "a b") == "https://www.google.com/search?q=a%20b"
+    assert query_url(endpoint("duckduckgo"), "a b") == "https://duckduckgo.com/?q=a%20b"
+    for value in ["off", "", "https://127.0.0.1/", "unknown"] {
+        assert query_url(endpoint(value), "private terms").is_empty()
+    }
+}

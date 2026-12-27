@@ -1,0 +1,29 @@
+namespace vein.search
+
+// A profile value selects a built-in endpoint. It is never itself a URL.
+priv fn endpoint(provider: [u8]) -> str {
+    match std.text.from_utf8_slice(provider) ?? "" {
+        "google" => "https://www.google.com/search?q=",
+        "duckduckgo" => "https://duckduckgo.com/?q=",
+        _ => ""
+    }
+}
+
+priv fn query_url(prefix: str, terms: [u8]) -> str {
+    if prefix.is_empty() || terms.is_empty() { return "" }
+    let url = prefix.clone()
+    std.enc.push_percent_bytes(mut url, terms, .Component)
+    url
+}
+
+// Called only by the explicit submission hook, after address classification.
+// Return zero instead of handing WebKit a truncated query.
+@export("vein_search_url")
+pub fn search_url(provider: [u8], terms: [u8], mut out: [u8]) -> u64 {
+    let url = query_url(endpoint(provider), terms)
+    if url.len() > out.len() { return 0 }
+    for i in 0..url.len() {
+        out[i] = url.byte(i)
+    }
+    url.len()
+}
