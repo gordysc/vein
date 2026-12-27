@@ -26,6 +26,7 @@ NS_ASSUME_NONNULL_BEGIN
 // Last top-level HTTP(S) commit, without credentials. Nil for local pages.
 // Same-document changes do not produce a new commit in WebKit.
 - (nullable NSURL *)committedURLForWebView:(WKWebView *)view;
++ (BOOL)isWebURL:(nullable NSURL *)url;
 + (BOOL)isCertificateError:(NSError *)error;
 @end
 
