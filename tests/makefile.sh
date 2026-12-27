@@ -78,3 +78,12 @@ run test/first
 test "$(cat steps)" = $'build\nfirst\ndriver\ndriver'
 grep -Eq '^Elapsed tests/first.sh [0-9.]+s$' log
 test ! -e "$(cat drivers)"
+
+# A failure in the concurrent packaging fixture must also stop the run.
+echo 'echo package >>packages; exit 23' >tests/package.sh
+: >steps
+if run test/all; then exit 1; fi
+test "$(cat packages)" = package
+test "$(cat steps)" = $'build\nblood\nfirst\ndriver\ndriver'
+grep -Fxq 'Failed tests/package.sh' log
+test ! -e "$(cat drivers)"
