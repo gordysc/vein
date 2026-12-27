@@ -155,11 +155,23 @@ static void CheckEditing(VeinBrowser *browser, VeinBookmarks *feature, NSString 
     Click(browser, @"Save");
     Check([Bookmarks() isEqual:rows] && url.window);
     url.stringValue = [page stringByAppendingString:@"%E6%9D%B1/京?f[0]=a%20b"];
+    Check([url.stringValue hasSuffix:@"京?f[0]=a%20b"]);
     Click(browser, @"Save");
-    NSString *encoded = [page stringByAppendingString:@"%E6%9D%B1/%E4%BA%AC?f%5B0%5D=a%20b"];
-    Check([Bookmarks()[2][@"url"] isEqual:encoded]);
     table = Find(Sheet(browser), NSTableView.class, @"Bookmarks");
-    Check(table.selectedRow == 2);
+    Check(table && table.selectedRow == 2);
+    NSString *stored = Bookmarks()[2][@"url"];
+    Check([stored hasPrefix:[page stringByAppendingString:@"%E6%9D%B1/%E4%BA%AC?"]]);
+    Check([stored isEqual:[page stringByAppendingString:@"%E6%9D%B1/%E4%BA%AC?f%5B0%5D=a%20b"]]);
+
+    // Preserve IPv6 brackets and opaque path bytes even when the path
+    // cannot be decoded as UTF-8. Escape only the literal percent and hash.
+    Click(browser, @"Edit…");
+    url = Find(Sheet(browser), NSTextField.class, @"URL");
+    url.stringValue = @"https://[::1]:443/%FF/a%2Fb?x=10% + 50%25#京#%20";
+    Click(browser, @"Save");
+    Check([Bookmarks()[2][@"url"] isEqual:@"https://[::1]/%FF/a%2Fb?x=10%25%20+%2050%25#%E4%BA%AC%23%20"]);
+    table = Find(Sheet(browser), NSTableView.class, @"Bookmarks");
+    Check(table && table.selectedRow == 2);
     Click(browser, @"Remove");
     Check(table.selectedRow == -1 && Bookmarks().count == 2);
     NSButton *remove = Find(Sheet(browser), NSButton.class, @"Remove");
@@ -188,14 +200,14 @@ void VeinTest(VeinBrowser *browser) {
         VeinTestPass(browser);
         return;
     }
-    NSString *page = env[@"VEIN_FIXTURE_URL"];
+    NSString *page = [env[@"VEIN_NAV_URL"] stringByAppendingString:@"/p0/"];
     Check([page hasPrefix:@"http://127.0.0.1:"]);
-    NSString *edited = [page stringByAppendingString:@"#edited"];
+    NSString *edited = [page stringByAppendingString:@"%E6%9D%B1/%E4%BA%AC%2F?f%5B0%5D=a%20b%26c#edited"];
     if ([phase isEqual:@"save"]) {
         [feature bookmarkPage:nil];
         Check(!Sheet(browser));
         [initial loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:page]]];
-        WaitUntil([initial.title isEqual:@"Vein fixture"] && !initial.loading &&
+        WaitUntil([initial.title isEqual:@"/p0/-0"] && !initial.loading &&
                   [browser.addressField.stringValue isEqual:page]);
         NSMenu *menu = [NSApp.mainMenu itemWithTitle:@"Bookmarks"].submenu;
         NSMenuItem *add = [menu itemWithTitle:@"Bookmark This Page…"];
@@ -241,8 +253,12 @@ void VeinTest(VeinBrowser *browser) {
         title = Find(Sheet(browser), NSTextField.class, @"Title");
         url = Find(Sheet(browser), NSTextField.class, @"URL");
         title.stringValue = Title;
-        url.stringValue = edited;
+        url.stringValue = [page stringByAppendingString:@"%E6%9D%B1/京%2F?f[0]=a%20b%26c#edited"];
         Click(browser, @"Save");
+        NSString *stored = Bookmarks()[0][@"url"];
+        Check([stored hasPrefix:[page stringByAppendingString:@"%E6%9D%B1/%E4%BA%AC%2F?"]]);
+        Check([stored hasSuffix:@"?f%5B0%5D=a%20b%26c#edited"]);
+        Check([stored isEqual:edited]);
         Search(browser, @"edited", 1);
         Check(Find(browser.trailingControls, NSButton.class, @"Bookmark This Page…"));
         Click(browser, @"Done");
@@ -269,6 +285,9 @@ void VeinTest(VeinBrowser *browser) {
         Search(browser, @"#EDITED", 1);
         Click(browser, @"Open");
         WaitUntil([initial.URL.absoluteString isEqual:edited] && !initial.loading && !Sheet(browser));
+        // The loopback fixture echoes the raw request target in the title.
+        // Escaped separators must stay escaped, and fragments stay local.
+        WaitUntil([initial.title isEqual:@"/p0/%E6%9D%B1/%E4%BA%AC%2F?f%5B0%5D=a%20b%26c-0"]);
         WaitUntil(PageHasFocus(browser) && [browser.addressField.stringValue isEqual:edited]);
         Check(browser.webView == initial);
         VeinTabs *tabs = [browser featureOfClass:NSClassFromString(@"VeinTabs")];

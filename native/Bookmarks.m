@@ -15,11 +15,44 @@ typedef NSDictionary<NSString *, NSString *> *Bookmark;
 
 #define UTF8(s) (s).UTF8String, [(s) lengthOfBytesUsingEncoding:NSUTF8StringEncoding]
 
+// NSURL's automatic repair of mixed escaped and unescaped input varies
+// between macOS versions. Leave the authority (including IPv6 and IDNA)
+// to Foundation and encode only the resource, preserving existing escapes.
+static NSURL *ParseBookmarkURL(NSString *text) {
+    NSRange scheme = [text rangeOfString:@"://"];
+    if (scheme.location == NSNotFound) return nil;
+    NSUInteger start = NSMaxRange(scheme);
+    NSRange delimiter = [text rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"/?#"]
+                                               options:0 range:NSMakeRange(start, text.length - start)];
+    if (delimiter.location == NSNotFound) return [NSURL URLWithString:text];
+    NSString *resource = [text substringFromIndex:delimiter.location];
+    if (![resource containsString:@"["] && ![resource containsString:@"]"]) {
+        NSURL *url = [NSURL URLWithString:text encodingInvalidCharacters:NO];
+        if (url) return url;
+    }
+    NSURL *origin = [NSURL URLWithString:[text substringToIndex:delimiter.location]];
+    if (!origin) return nil;
+    // Only %HH triplets and the first fragment delimiter are structural.
+    resource = [resource stringByReplacingOccurrencesOfString:@"%(?![0-9a-fA-F]{2})" withString:@"%25"
+                                                     options:NSRegularExpressionSearch range:NSMakeRange(0, resource.length)];
+    NSRange fragment = [resource rangeOfString:@"#"];
+    if (fragment.location != NSNotFound) {
+        NSUInteger after = NSMaxRange(fragment);
+        resource = [resource stringByReplacingOccurrencesOfString:@"#" withString:@"%23"
+                                                         options:0 range:NSMakeRange(after, resource.length - after)];
+    }
+    NSMutableCharacterSet *allowed = [NSCharacterSet.URLQueryAllowedCharacterSet mutableCopy];
+    [allowed addCharactersInString:@"%#"];
+    [allowed removeCharactersInString:@"[]"];
+    NSString *encoded = [resource stringByAddingPercentEncodingWithAllowedCharacters:allowed];
+    if (!encoded) return nil;
+    return [NSURL URLWithString:[origin.absoluteString stringByAppendingString:encoded] encodingInvalidCharacters:NO];
+}
+
 static NSURL *Destination(NSString *text) {
     if (!text.length || [text containsString:@"\\"] ||
         [text rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound) return nil;
-    // NSURL preserves existing escapes when other characters need encoding.
-    NSURL *parsed = [NSURL URLWithString:text];
+    NSURL *parsed = ParseBookmarkURL(text);
     if (!parsed) return nil;
     NSURLComponents *parts = [NSURLComponents componentsWithURL:parsed resolvingAgainstBaseURL:NO];
     if (!parts.port && parts.rangeOfPort.length) return nil;
@@ -30,7 +63,7 @@ static NSURL *Destination(NSString *text) {
     parts.host = parts.host.lowercaseString;
     if (([scheme isEqual:@"http"] && parts.port.integerValue == 80) ||
         ([scheme isEqual:@"https"] && parts.port.integerValue == 443)) parts.port = nil;
-    if (!parts.path.length) parts.path = @"/";
+    if (!parts.percentEncodedPath.length) parts.path = @"/";
     return [VeinTrust isWebURL:parts.URL] ? parts.URL : nil;
 }
 

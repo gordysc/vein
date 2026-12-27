@@ -7,7 +7,7 @@ if [ "$#" = 1 ]; then
     export VEIN_TEST_HOME
     VEIN_TEST_HOME=$(mktemp -d)
     trap 'rm -rf "$VEIN_TEST_HOME"' EXIT
-    python3 tests/fixtures/serve.py /bin/bash "$0" "$1" relaunch
+    python3 -B tests/navigation.py /bin/bash "$0" "$1" relaunch
     exit
 fi
 
