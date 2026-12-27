@@ -50,7 +50,7 @@ static void DragToEdge(NSButton *button, BOOL right) {
     NSRect visible = [strip convertRect:strip.visibleRect toView:nil];
     NSPoint edge = NSMakePoint(right ? NSMaxX(visible) + 4 : NSMinX(visible) - 4, start.y);
     CHECK(NSPointInRect(start, visible));
-    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:3];
+    NSTimeInterval down = NSProcessInfo.processInfo.systemUptime;
     __block BOOL followed = NO;
     NSTimer *release = [NSTimer timerWithTimeInterval:0.02 repeats:YES block:^(NSTimer *timer) {
         if (NSMinX(strip.visibleRect) > NSWidth(tab.bounds) &&
@@ -60,7 +60,7 @@ static void DragToEdge(NSButton *button, BOOL right) {
         }
         BOOL end = right ? NSMaxX(strip.visibleRect) >= NSMaxX(strip.bounds) :
                            NSMinX(strip.visibleRect) <= 0;
-        if (!end && deadline.timeIntervalSinceNow > 0) return;
+        if (!end && NSProcessInfo.processInfo.systemUptime - down < 3) return;
         [timer invalidate];
         [NSApp postEvent:Mouse(window, NSEventTypeLeftMouseUp, edge) atStart:YES];
     }];
@@ -69,7 +69,12 @@ static void DragToEdge(NSButton *button, BOOL right) {
     [NSApp postEvent:Mouse(window, NSEventTypeLeftMouseDragged, edge) atStart:YES];
     [button mouseDown:Mouse(window, NSEventTypeLeftMouseDown, start)];
     [release invalidate];
-    CHECK(right ? NSMaxX(strip.visibleRect) == NSMaxX(strip.bounds) : NSMinX(strip.visibleRect) == 0);
+    if (right ? NSMaxX(strip.visibleRect) != NSMaxX(strip.bounds) : NSMinX(strip.visibleRect) != 0) {
+        fprintf(stderr, "Tab drag %s after %.3fs: visible %.1f..%.1f of %.1f points\n",
+                right ? "right" : "left", NSProcessInfo.processInfo.systemUptime - down,
+                NSMinX(strip.visibleRect), NSMaxX(strip.visibleRect), NSWidth(strip.bounds));
+        exit(1);
+    }
     CHECK(followed);
     CHECK(NSContainsRect(strip.visibleRect, tab.frame));
 }

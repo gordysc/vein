@@ -24,10 +24,12 @@ static const CGFloat tabHeight = 30;
 
 // Scroll in points, then convert the pointer again in the new document
 // coordinates. A stationary pointer at either edge keeps moving the strip.
-static void ScrollAtEdge(NSView *strip, NSPoint point) {
+static void ScrollAtEdge(NSView *strip, NSPoint point, NSTimeInterval elapsed) {
     NSRect visible = strip.visibleRect;
     CGFloat x = [strip convertPoint:point fromView:nil].x;
-    CGFloat step = 12;
+    // Use elapsed time when layout costs a frame, but limit a stall to
+    // less than half a slot so the pointer never skips an entire tab.
+    CGFloat step = 720 * MIN(elapsed, 0.1);
     if (x <= NSMinX(visible) + 16) step = -step;
     else if (x < NSMaxX(visible) - 16) return;
     CGFloat end = NSWidth(strip.bounds) - NSWidth(visible);
@@ -56,8 +58,10 @@ static void ScrollAtEdge(NSView *strip, NSPoint point) {
     BOOL wasKey = window.keyWindow;
     BOOL dropped = NO;
     NSEventMask mask = NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp;
-    NSDate *tick = [NSDate dateWithTimeIntervalSinceNow:1.0 / 60];
+    NSTimeInterval last = NSProcessInfo.processInfo.systemUptime;
     while (tab.window == window && tab.superview == strip) @autoreleasepool {
+        NSTimeInterval elapsed = NSProcessInfo.processInfo.systemUptime - last;
+        NSDate *tick = [NSDate dateWithTimeIntervalSinceNow:MAX(0, 1.0 / 60 - elapsed)];
         NSEvent *next = [window nextEventMatchingMask:mask untilDate:tick
                                               inMode:NSEventTrackingRunLoopMode dequeue:YES];
         if (tab.window != window || tab.superview != strip || (wasKey && !window.keyWindow)) break;
@@ -67,8 +71,10 @@ static void ScrollAtEdge(NSView *strip, NSPoint point) {
         }
         if (next) point = next.locationInWindow;
         dropped = next.type == NSEventTypeLeftMouseUp;
-        BOOL scroll = tick.timeIntervalSinceNow <= 0;
-        if (scroll) tick = [NSDate dateWithTimeIntervalSinceNow:1.0 / 60];
+        NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+        elapsed = now - last;
+        BOOL scroll = elapsed >= 1.0 / 60;
+        if (scroll) last = now;
         if (!tabs.dragging) {
             if (dropped) break;
             if (!next || fabs(point.x - event.locationInWindow.x) < 3) continue;
@@ -78,7 +84,7 @@ static void ScrollAtEdge(NSView *strip, NSPoint point) {
             tab.layer.zPosition = 1;
             tab.layer.backgroundColor = NSColor.windowBackgroundColor.CGColor;
         }
-        if (scroll && !dropped) ScrollAtEdge(strip, point);
+        if (scroll && !dropped) ScrollAtEdge(strip, point, elapsed);
         CGFloat x = [strip convertPoint:point fromView:nil].x - grab;
         NSUInteger target = vein_tab_destination(tabs.webViews.count, lround(x / tabWidth));
         [tabs moveWebView:self.view toIndex:target];
