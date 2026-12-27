@@ -67,7 +67,7 @@ static NSInteger IndexForURL(NSArray<Bookmark> *rows, NSURL *url) {
 
 @implementation VeinBookmarks {
     __weak VeinBrowser *_browser;
-    __weak WKWebView *_observed;
+    __weak VeinNavigation *_navigation;
     NSButton *_star;
     NSMenuItem *_bookmarkItem;
     NSArray<Bookmark> *_rows;
@@ -113,33 +113,25 @@ VEIN_FEATURE(VeinBookmarks)
 }
 
 - (void)didShowWebView:(WKWebView *)view {
-    [self stopObserving];
-    _observed = view;
-    [view addObserver:self forKeyPath:@"URL" options:0 context:NULL];
-    [view addObserver:self forKeyPath:@"loading" options:0 context:NULL];
-    [self refreshStar];
-}
-
-- (void)stopObserving {
-    [_observed removeObserver:self forKeyPath:@"URL"];
-    [_observed removeObserver:self forKeyPath:@"loading"];
-    _observed = nil;
+    if (_navigation) return;
+    _navigation = [_browser featureOfClass:VeinNavigation.class];
+    [_navigation addObserver:self forKeyPath:@"visibleDocumentURL"
+                     options:NSKeyValueObservingOptionInitial context:NULL];
 }
 
 - (void)windowWillClose {
-    [self stopObserving];
+    [_navigation removeObserver:self forKeyPath:@"visibleDocumentURL"];
     [NSNotificationCenter.defaultCenter removeObserver:self];
     if (_sheet) [self dismiss:nil];
 }
 
 - (void)observeValueForKeyPath:(NSString *)key ofObject:(id)object
                         change:(NSDictionary *)change context:(void *)context {
-    // WebKit can publish URL before updating the current history item.
-    dispatch_async(dispatch_get_main_queue(), ^{ [self refreshStar]; });
+    [self refreshStar];
 }
 
 - (NSURL *)currentURL {
-    return Destination(_observed.backForwardList.currentItem.URL.absoluteString);
+    return Destination(_navigation.visibleDocumentURL.absoluteString);
 }
 
 - (void)refreshStar {
@@ -155,7 +147,9 @@ VEIN_FEATURE(VeinBookmarks)
 }
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
-    return !_browser.window.attachedSheet && (item != _bookmarkItem || _star.enabled);
+    NSWindow *window = _browser.window;
+    return !window.attachedSheet && !window.miniaturized && (!NSApp.keyWindow || NSApp.keyWindow == window)
+        && (item != _bookmarkItem || _star.enabled);
 }
 
 - (void)bookmarkPage:(id)sender {
@@ -173,7 +167,7 @@ VEIN_FEATURE(VeinBookmarks)
 - (void)editBookmark:(Bookmark)row page:(NSURL *)page {
     [self detachTable];
     _original = row;
-    _title = [NSTextField textFieldWithString:row[@"title"] ?: _observed.title ?: @""];
+    _title = [NSTextField textFieldWithString:row[@"title"] ?: _browser.webView.title ?: @""];
     _url = [NSTextField textFieldWithString:row[@"url"] ?: page.absoluteString];
     _title.accessibilityLabel = @"Title";
     _url.accessibilityLabel = @"URL";
@@ -344,9 +338,8 @@ VEIN_FEATURE(VeinBookmarks)
         VeinTabs *tabs = [_browser featureOfClass:VeinTabs.class];
         [tabs openRequest:[NSURLRequest requestWithURL:url] background:NO];
     } else {
-        VeinNavigation *navigation = [_browser featureOfClass:VeinNavigation.class];
         [_browser.window makeFirstResponder:_browser.webView];
-        [navigation openURL:url];
+        [_navigation openURL:url];
     }
 }
 

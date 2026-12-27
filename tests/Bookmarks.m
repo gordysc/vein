@@ -62,6 +62,49 @@ static BOOL PageHasFocus(VeinBrowser *browser) {
     return [first isKindOfClass:NSView.class] && [(NSView *)first isDescendantOf:browser.webView];
 }
 
+static void CheckCurrentPage(VeinBrowser *browser, VeinBookmarks *feature, NSString *expected, BOOL save) {
+    Check(Find(browser.trailingControls, NSButton.class, save ? @"Bookmark This Page…" : @"Edit Bookmark…"));
+    [feature bookmarkPage:nil];
+    NSTextField *title = Find(Sheet(browser), NSTextField.class, @"Title");
+    NSTextField *url = Find(Sheet(browser), NSTextField.class, @"URL");
+    Check([url.stringValue isEqual:expected] && [title.stringValue isEqual:browser.webView.title]);
+    Click(browser, save ? @"Save" : @"Cancel");
+    WaitUntil(!Sheet(browser));
+}
+
+static void CheckInterruptedBack(VeinBrowser *browser, VeinBookmarks *feature, NSDictionary *env) {
+    WKWebView *view = browser.webView;
+    NSString *base = env[@"VEIN_NAV_URL"];
+    NSString *other = env[@"VEIN_NAV_OTHER"];
+    Check([base hasPrefix:@"http://127.0.0.1:"] && [other hasPrefix:@"http://127.0.0.1:"]);
+    WKBackForwardListItem *(^visit)(NSString *, NSString *) = ^(NSString *origin, NSString *path) {
+        NSURL *url = [NSURL URLWithString:[origin stringByAppendingString:path]];
+        [view loadRequest:[NSURLRequest requestWithURL:url]];
+        WaitUntil(!view.loading && [view.URL isEqual:url]);
+        return view.backForwardList.currentItem;
+    };
+    BOOL (^signal)(NSString *) = ^BOOL(NSString *name) {
+        NSString *path = [env[@"VEIN_NAV_SIGNALS"] stringByAppendingPathComponent:name];
+        return [NSFileManager.defaultManager fileExistsAtPath:path];
+    };
+    WKBackForwardListItem *slow = visit(other, @"/once");
+    WKBackForwardListItem *drop = visit(other, @"/oncedrop");
+    // Evict both destinations so Back has to contact the fixture again.
+    for (int i = 0; i < 12; i++) visit(base, [NSString stringWithFormat:@"/p%d", i]);
+    NSString *expected = [base stringByAppendingString:@"/p11"];
+    WaitUntil([browser.addressField.stringValue isEqual:expected] && [view.title hasPrefix:@"/p11-"]);
+    CheckCurrentPage(browser, feature, expected, YES);
+    Check([view goToBackForwardListItem:slow]);
+    WaitUntil(signal(@"once") && view.loading);
+    CheckCurrentPage(browser, feature, expected, NO);
+    [view stopLoading];
+    WaitUntil(signal(@"once.closed") && !view.loading);
+    CheckCurrentPage(browser, feature, expected, NO);
+    Check([view goToBackForwardListItem:drop]);
+    WaitUntil(signal(@"dropped") && !view.loading);
+    CheckCurrentPage(browser, feature, expected, NO);
+}
+
 static void CheckEditing(VeinBrowser *browser, VeinBookmarks *feature, NSString *page) {
     Class profile = NSClassFromString(@"VeinProfile");
     NSError *error = nil;
@@ -111,16 +154,31 @@ void VeinTest(VeinBrowser *browser) {
     Check(feature);
     NSDictionary *env = NSProcessInfo.processInfo.environment;
     NSString *phase = env[@"VEIN_BOOKMARK_PHASE"];
+    WKWebView *initial = browser.webView;
+    WaitUntil(!initial.loading && initial.backForwardList.currentItem != nil);
+    if ([phase isEqual:@"history"]) {
+        CheckInterruptedBack(browser, feature, env);
+        VeinTestPass(browser);
+        return;
+    }
     NSString *page = env[@"VEIN_FIXTURE_URL"];
     Check([page hasPrefix:@"http://127.0.0.1:"]);
     NSString *edited = [page stringByAppendingString:@"#edited"];
-    WKWebView *initial = browser.webView;
-    WaitUntil(!initial.loading && initial.backForwardList.currentItem != nil);
     if ([phase isEqual:@"save"]) {
         [feature bookmarkPage:nil];
         Check(!Sheet(browser));
         [initial loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:page]]];
-        WaitUntil([initial.title isEqual:@"Vein fixture"] && !initial.loading);
+        WaitUntil([initial.title isEqual:@"Vein fixture"] && !initial.loading &&
+                  [browser.addressField.stringValue isEqual:page]);
+        NSMenu *menu = [NSApp.mainMenu itemWithTitle:@"Bookmarks"].submenu;
+        NSMenuItem *add = [menu itemWithTitle:@"Bookmark This Page…"];
+        NSMenuItem *list = [menu itemWithTitle:@"Show Bookmarks"];
+        Check(add && list && [feature validateMenuItem:add] && [feature validateMenuItem:list]);
+        [browser.window miniaturize:nil];
+        WaitUntil(browser.window.miniaturized);
+        Check(![feature validateMenuItem:add] && ![feature validateMenuItem:list]);
+        [browser.window deminiaturize:nil];
+        WaitUntil(!browser.window.miniaturized);
         [feature bookmarkPage:nil];
         NSTextField *title = Find(Sheet(browser), NSTextField.class, @"Title");
         NSTextField *url = Find(Sheet(browser), NSTextField.class, @"URL");

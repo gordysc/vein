@@ -16,6 +16,9 @@ NS_ASSUME_NONNULL_BEGIN
 + (nullable NSURL *)URLForAddress:(NSString *)address;
 - (BOOL)openURL:(NSURL *)url;
 
+// Observable HTTP(S) URL of the selected document, without credentials.
+// Excludes pending requests, failed destinations and address field edits.
+@property(nonatomic, readonly, nullable) NSURL *visibleDocumentURL;
 @property(nonatomic, readonly) BOOL canGoBack;
 @property(nonatomic, readonly) BOOL canGoForward;
 @property(nonatomic, readonly) BOOL canReload;
