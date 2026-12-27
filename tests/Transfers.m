@@ -76,6 +76,20 @@ static BOOL Clean(void) {
     return YES;
 }
 
+static void ClickDownload(WKWebView *view) {
+    NSPoint location = NSMakePoint(40, view.flipped ? 25 : NSHeight(view.bounds) - 25);
+    NSView *target = [view hitTest:[view convertPoint:location toView:view.superview]];
+    Check(target);
+    for (NSNumber *type in @[@(NSEventTypeLeftMouseDown), @(NSEventTypeLeftMouseUp)]) {
+        NSEvent *event = [NSEvent mouseEventWithType:type.integerValue
+            location:[view convertPoint:location toView:nil] modifierFlags:0
+            timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:view.window.windowNumber
+            context:nil eventNumber:1 clickCount:1 pressure:1];
+        if (event.type == NSEventTypeLeftMouseDown) [target mouseDown:event];
+        else [target mouseUp:event];
+    }
+}
+
 void VeinTest(VeinBrowser *browser) {
     VeinTransfers *transfers = [browser featureOfClass:NSClassFromString(@"VeinTransfers")];
     VeinTabs *tabs = [browser featureOfClass:NSClassFromString(@"VeinTabs")];
@@ -212,10 +226,32 @@ void VeinTest(VeinBrowser *browser) {
     Check(Clean() && [[NSData dataWithContentsOfURL:report] isEqual:old]);
     method_setImplementation(supports, original);
 
+    // Exercise the macOS 15.0 path without WKDownload.isUserInitiated.
+    Method gesture = class_getInstanceMethod(transfers.class, @selector(wasUserInitiated:));
+    Check(gesture);
+    IMP oldGesture = method_setImplementation(gesture, imp_implementationWithBlock(^BOOL(id self, id download) { return NO; }));
+    int before = saves;
+    choose = ^(NSString *name, void (^done)(NSURL *)) { done(nil); };
+    WKWebView *same = [tabs openRequest:[NSURLRequest requestWithURL:base] background:NO];
+    Await([same.title isEqual:@"Files"] && !same.loading);
+    [same loadRequest:duplicate];
+    Await(saves == before + 1);
+    [same loadRequest:duplicate];
+    Await(items.count == 10 && [[items.lastObject valueForKeyPath:@"title.stringValue"] containsString:@"Not started"]);
+    Check(saves == before + 1);
+    ClickDownload(same);
+    Await(saves == before + 2);
+    id<VeinFeature> navigation = [browser featureOfClass:NSClassFromString(@"VeinNavigation")];
+    Check([navigation submitAddress:duplicate.URL.absoluteString]);
+    Await(saves == before + 3);
+    Check([navigation submitAddress:duplicate.URL.absoluteString]);
+    Await(saves == before + 4);
+    method_setImplementation(gesture, oldGesture);
+
     // Exercise actual application termination, bypassing the window close path.
     choose = ^(NSString *name, void (^done)(NSURL *)) { done([folder URLByAppendingPathComponent:@"quit.bin"]); };
     [tabs openRequest:[NSURLRequest requestWithURL:[base URLByAppendingPathComponent:@"slow"]] background:NO];
-    Await(items.count == 9 && !Clean() && [[[items.lastObject valueForKey:@"download"] progress] completedUnitCount] > 0);
+    Await(items.count == 14 && !Clean() && [[[items.lastObject valueForKey:@"download"] progress] completedUnitCount] > 0);
     NSString *marker = NSProcessInfo.processInfo.environment[@"VEIN_TEST_MARKER"];
     Check([NSFileManager.defaultManager createFileAtPath:marker contents:nil attributes:nil]);
     [NSApp terminate:nil];

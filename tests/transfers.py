@@ -8,6 +8,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PAGE = b"""<!doctype html><title>Files</title>
+<a href=/duplicate style="display:block;height:70px">Download</a>
 <input type=file id=single><input type=file id=many multiple>
 <a href=/slow download=slow.bin id=slow>Save</a>"""
 DATA = bytes(range(256)) * 1024

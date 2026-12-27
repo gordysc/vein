@@ -1,6 +1,6 @@
 #import "Transfers.h"
 #import "Menus.h"
-#import <sys/attr.h>
+#import "Navigation.h"
 #import <sys/stat.h>
 #import <unistd.h>
 
@@ -73,6 +73,8 @@ VEIN_FEATURE(VeinTransfers)
         _prompted = NSHashTable.weakObjectsHashTable;
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(quit:)
             name:NSApplicationWillTerminateNotification object:NSApp];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(rearm:)
+            name:VeinUserInteraction object:nil];
         VeinAddMenuItem(VeinMenu(browser, @"View"), @"Show Downloads", @"l",
                         NSEventModifierFlagOption | NSEventModifierFlagCommand,
                         self, @selector(showDownloads:));
@@ -163,10 +165,17 @@ VEIN_FEATURE(VeinTransfers)
     }];
 }
 
+- (void)rearm:(NSNotification *)notification {
+    if (notification.object == self.browser.webView) [self.prompted removeObject:notification.object];
+}
+
+- (BOOL)wasUserInitiated:(WKDownload *)download {
+    if (@available(macOS 15.2, *)) return download.userInitiated;
+    return NO;
+}
+
 - (BOOL)canOfferDownload:(WKDownload *)download from:(WKWebView *)view {
-    BOOL initiated = NO;
-    if (@available(macOS 15.2, *)) initiated = download.userInitiated;
-    if (!vein_download_prompt(view && view == self.browser.webView, initiated,
+    if (!vein_download_prompt(view && view == self.browser.webView, [self wasUserInitiated:download],
                               [self.prompted containsObject:view])) return NO;
     [self.prompted addObject:view];
     return YES;
@@ -385,12 +394,9 @@ VEIN_FEATURE(VeinTransfers)
 // Refuse an unsupported volume before accepting any bytes. A check-then-
 // rename fallback could replace a file created during the transfer.
 - (BOOL)supportsExclusiveRename:(NSURL *)folder {
-    struct attrlist attrs = { .bitmapcount = ATTR_BIT_MAP_COUNT,
-                              .volattr = ATTR_VOL_INFO | ATTR_VOL_CAPABILITIES };
-    struct { uint32_t length; vol_capabilities_attr_t caps; } result = {0};
-    if (getattrlist(folder.fileSystemRepresentation, &attrs, &result, sizeof(result), 0)) return NO;
-    return (result.caps.valid[VOL_CAPABILITIES_INTERFACES] &
-            result.caps.capabilities[VOL_CAPABILITIES_INTERFACES] & VOL_CAP_INT_RENAME_EXCL) != 0;
+    NSNumber *supported;
+    return [folder getResourceValue:&supported forKey:NSURLVolumeSupportsExclusiveRenamingKey error:nil]
+        && supported.boolValue;
 }
 
 - (void)selectDestination:(NSString *)name forDownload:(WKDownload *)download
@@ -442,7 +448,7 @@ VEIN_FEATURE(VeinTransfers)
     }
     self.suggestion = name;
     if (!self.retryView && ![self.owner canOfferDownload:download from:self.originatingView]) {
-        [self end:VeinFailed reason:@"Failed — automatic download blocked"];
+        [self end:VeinFailed reason:self.retryURL ? @"Not started — choose Retry to save" : @"Not started — request again in the active tab"];
         completion(nil);
         return;
     }

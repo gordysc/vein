@@ -2,6 +2,10 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+// Object is the originating WKWebView. Only trusted input and successful
+// address submissions rearm prompts. Navigation alone is not interaction.
+FOUNDATION_EXPORT NSNotificationName const VeinUserInteraction;
+
 // Called only on explicit submission of ordinary terms. Return nil if
 // unavailable (the search feature owns provider feedback).
 @protocol VeinSearchProvider <NSObject>
