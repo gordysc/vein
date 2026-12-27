@@ -8,6 +8,7 @@ extern bool vein_profile_can_open(bool missing, bool alreadyOpen, uint64_t versi
 // One process owns the profile, including the corresponding WebKit store.
 // Lock a separate file because atomic writes replace the plist's inode.
 static NSURL *file;
+static NSURL *recovery;
 static NSUUID *identifier;
 static NSError *openError;
 static WKWebsiteDataStore *store;
@@ -25,7 +26,15 @@ static BOOL commit(NSDictionary *profile, NSError **error) {
     }
     NSData *data = [NSPropertyListSerialization dataWithPropertyList:profile
                        format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
-    if ([data writeToURL:file options:NSDataWritingAtomic error:nil]) return YES;
+    // Never keep old browsing records after a successful deletion. The
+    // primary is authoritative and remains intact if replacement fails.
+    if (data && (unlink(recovery.fileSystemRepresentation) == 0 || errno == ENOENT) &&
+        [data writeToURL:file options:NSDataWritingAtomic error:nil]) {
+        // A full disk can prevent this extra copy, even after a successful
+        // commit. Only offer it when it exists.
+        [data writeToURL:recovery options:NSDataWritingAtomic error:nil];
+        return YES;
+    }
     if (error) *error = profileError(@"Vein could not save the profile. Check available space and permissions.");
     return NO;
 }
@@ -34,7 +43,8 @@ static NSDictionary *readProfile(NSError **error) {
     NSError *failure;
     NSData *bytes = [NSData dataWithContentsOfURL:file options:0 error:&failure];
     BOOL missing = [failure.domain isEqual:NSCocoaErrorDomain] && failure.code == NSFileReadNoSuchFileError;
-    if (missing && vein_profile_can_open(true, identifier != nil, 0)) {
+    BOOL hasRecovery = [NSFileManager.defaultManager fileExistsAtPath:recovery.path];
+    if (missing && !hasRecovery && vein_profile_can_open(true, identifier != nil, 0)) {
         NSUUID *fresh = NSUUID.UUID;
         NSDictionary *profile = @{@"version": @(vein_profile_version()),
                                   @"store": fresh.UUIDString, @"records": @{}};
@@ -61,7 +71,14 @@ static NSDictionary *readProfile(NSError **error) {
             return profile;
         }
     }
-    if (error) *error = profileError(@"Vein could not read this profile. Use a compatible version or restore a backup.");
+    if (error) {
+        *error = profileError(hasRecovery ?
+            @"Vein cannot read profile.plist. Try a compatible version first. To recover, quit Vein and open "
+             "Library/Application Support/Vein in your home folder. Move profile.plist aside and copy "
+             "recovery.plist to profile.plist." :
+            @"Vein cannot read profile.plist in your home folder’s Library/Application Support/Vein. "
+             "Use a compatible version or restore the file from a backup.");
+    }
     return nil;
 }
 
@@ -79,6 +96,7 @@ static NSError *openProfile(void) {
     if (fd < 0) return profileError(@"Vein could not lock the profile. Close any other copies of Vein and try again.");
 
     file = [directory URLByAppendingPathComponent:@"profile.plist"];
+    recovery = [directory URLByAppendingPathComponent:@"recovery.plist"];
     NSError *failure;
     if (!readProfile(&failure)) close(fd);
     // On success the kernel releases the lock on process exit, even on crash.

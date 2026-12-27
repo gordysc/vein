@@ -27,7 +27,8 @@ void VeinTest(VeinBrowser *browser) {
     WKWebView *view = browser.webView;
     WKWebsiteDataStore *store = view.configuration.websiteDataStore;
     // Let the initial file navigation commit before starting a loopback load.
-    if (store.persistent && (view.loading || !view.title.length)) {
+    BOOL unavailable = [phase isEqual:@"unavailable"];
+    if (unavailable ? !browser.window.attachedSheet : (view.loading || !view.title.length)) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50000000), dispatch_get_main_queue(), ^{
             VeinTest(browser);
         });
@@ -38,10 +39,10 @@ void VeinTest(VeinBrowser *browser) {
     NSString *key = @"test.preference";
     NSString *value = @"profile-sentinel";
     id saved = [profile objectForKey:key error:&error];
-    if ([phase isEqual:@"unavailable"]) {
+    if (unavailable) {
         CHECK(!store.persistent && !saved && error);
         CHECK(![profile setObject:value forKey:key error:&error] && error);
-        if (browser.window.attachedSheet) [browser.window endSheet:browser.window.attachedSheet];
+        [browser.window endSheet:browser.window.attachedSheet];
         VeinTestPass(browser);
         return;
     }

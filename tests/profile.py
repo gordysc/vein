@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -53,6 +54,8 @@ def exercise(root, port):
                                                b"/signin", b"/signout", str(home).encode())):
             sys.exit("Profile test leaked fixture data or a private path")
         if result.returncode:
+            if b"Test preferences domain already exists" in output:
+                sys.exit("Test preferences domain already exists")
             assertion = re.search(rb"Profile assertion ([0-9]+)", output)
             location = f" at ProfileTest.m line {int(assertion[1])}" if assertion else ""
             sys.exit(f"Profile test failed during {phase}{location} ({result.returncode})")
@@ -60,6 +63,7 @@ def exercise(root, port):
     launch(a, "signin")
     launch(b, "signin")
     file = a / "Library/Application Support/Vein/profile.plist"
+    recovery = file.with_name("recovery.plist")
     original = file.read_bytes()
     metadata = plistlib.loads(original)
     assert metadata["version"] == 1
@@ -73,9 +77,14 @@ def exercise(root, port):
         file.write_bytes(damaged)
         launch(a, "unavailable")
         assert file.read_bytes() == damaged
-    file.write_bytes(original)
+    # Follow the recovery instructions from the temporary profile warning.
+    file.rename(file.with_suffix(".damaged"))
+    shutil.copyfile(recovery, file)
+    assert file.read_bytes() == original
 
     launch(a, "clear")
+    assert recovery.read_bytes() == file.read_bytes()
+    assert b"profile-sentinel" not in recovery.read_bytes()
     launch(a, "empty")
     launch(b, "signout")
     launch(b, "empty")
