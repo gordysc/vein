@@ -18,7 +18,11 @@ typedef NSDictionary<NSString *, NSString *> *Bookmark;
 static NSURL *Destination(NSString *text) {
     if (!text.length || [text containsString:@"\\"] ||
         [text rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound) return nil;
-    NSURLComponents *parts = [NSURLComponents componentsWithString:text];
+    // NSURL preserves existing escapes when other characters need encoding.
+    NSURL *parsed = [NSURL URLWithString:text];
+    if (!parsed) return nil;
+    NSURLComponents *parts = [NSURLComponents componentsWithURL:parsed resolvingAgainstBaseURL:NO];
+    if (!parts.port && parts.rangeOfPort.length) return nil;
     NSString *scheme = parts.scheme.lowercaseString;
     if (!vein_bookmark_destination(UTF8(scheme), parts.host.length > 0,
                                    parts.user || parts.password, parts.port ? parts.port.longLongValue : -1)) return nil;
@@ -31,8 +35,9 @@ static NSURL *Destination(NSString *text) {
 }
 
 static NSString *Fold(NSString *text) {
-    return [text stringByFoldingWithOptions:NSCaseInsensitiveSearch | NSDiacriticInsensitiveSearch
-                                    locale:NSLocale.currentLocale];
+    return [text.precomposedStringWithCanonicalMapping
+        stringByFoldingWithOptions:NSCaseInsensitiveSearch | NSDiacriticInsensitiveSearch
+                            locale:NSLocale.currentLocale];
 }
 
 static NSArray<Bookmark> *ReadBookmarks(void) {
@@ -98,9 +103,13 @@ VEIN_FEATURE(VeinBookmarks)
 }
 
 - (void)reload:(NSNotification *)note {
+    [self reloadSelecting:[self selected]];
+}
+
+- (void)reloadSelecting:(Bookmark)bookmark {
     _rows = ReadBookmarks();
     [self refreshStar];
-    if (_table) [self filter];
+    if (_table) [self filterSelecting:bookmark];
 }
 
 - (void)didShowWebView:(WKWebView *)view {
@@ -216,7 +225,7 @@ VEIN_FEATURE(VeinBookmarks)
     }
     NSString *title = [_title.stringValue stringByTrimmingCharactersInSet:spaces];
     rows[index] = @{@"title": title.length ? title : url.absoluteString, @"url": url.absoluteString};
-    if ([self write:rows]) [self cancel:nil];
+    if ([self write:rows]) [self finishEditingSelecting:rows[index]];
 }
 
 - (void)removeSelected:(id)sender {
@@ -234,10 +243,10 @@ VEIN_FEATURE(VeinBookmarks)
 
 - (void)showBookmarks:(id)sender {
     if (_browser.window.attachedSheet) return;
-    [self presentList:@""];
+    [self presentList:@"" selecting:nil];
 }
 
-- (void)presentList:(NSString *)query {
+- (void)presentList:(NSString *)query selecting:(Bookmark)bookmark {
     _search = [NSSearchField new];
     _search.stringValue = query;
     _search.placeholderString = @"Search by title or URL";
@@ -271,14 +280,14 @@ VEIN_FEATURE(VeinBookmarks)
     done.keyEquivalent = @"\e";
     [self present:@"Bookmarks" views:@[_search, scroll]
           buttons:@[_remove, _edit, done, _newTab, _open] focus:_search];
-    [self reload:nil];
+    [self reloadSelecting:bookmark];
 }
 
 - (void)controlTextDidChange:(NSNotification *)note {
-    [self filter];
+    [self filterSelecting:nil];
 }
 
-- (void)filter {
+- (void)filterSelecting:(Bookmark)bookmark {
     NSString *query = Fold(_search.stringValue);
     NSMutableArray<Bookmark> *results = [NSMutableArray array];
     for (Bookmark row in _rows) {
@@ -288,7 +297,14 @@ VEIN_FEATURE(VeinBookmarks)
     }
     _results = results;
     [_table reloadData];
-    if (_results.count) [_table selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
+    // Don't move Remove to another record if the selection just disappeared.
+    NSUInteger index = bookmark ? [_results indexOfObject:bookmark] : 0;
+    if (index < _results.count) {
+        [_table selectRowIndexes:[NSIndexSet indexSetWithIndex:index] byExtendingSelection:NO];
+        [_table scrollRowToVisible:index];
+    } else {
+        [_table deselectAll:nil];
+    }
     _message.stringValue = !_rows ? @"Couldn’t read bookmarks." : _results.count ? @"" :
         _rows.count ? @"No matching bookmarks." : @"No bookmarks yet. Press ⌘D on a page to add one.";
     [self updateSelection];
@@ -320,14 +336,16 @@ VEIN_FEATURE(VeinBookmarks)
 }
 
 - (void)openSelected:(id)sender {
+    if (sender == _table && _table.clickedRow < 0) return;
     NSURL *url = Destination([self selected][@"url"]);
     if (!url) return;
-    [self dismiss:nil];
+    [self endSheet:NSModalResponseOK];
     if (sender == _newTab) {
         VeinTabs *tabs = [_browser featureOfClass:VeinTabs.class];
         [tabs openRequest:[NSURLRequest requestWithURL:url] background:NO];
     } else {
         VeinNavigation *navigation = [_browser featureOfClass:VeinNavigation.class];
+        [_browser.window makeFirstResponder:_browser.webView];
         [navigation openURL:url];
     }
 }
@@ -355,16 +373,24 @@ VEIN_FEATURE(VeinBookmarks)
     _sheet.contentView = stack;
     if (!_sheet.sheetParent) {
         dispatch_block_t restore = VeinCaptureFocus(_browser);
-        [_browser.window beginSheet:_sheet completionHandler:^(__unused NSModalResponse result) { restore(); }];
+        __weak VeinBrowser *browser = _browser;
+        [_browser.window beginSheet:_sheet completionHandler:^(NSModalResponse result) {
+            if (result == NSModalResponseOK) [browser.window makeFirstResponder:browser.webView];
+            else restore();
+        }];
     }
     [_sheet makeFirstResponder:focus];
 }
 
 - (void)cancel:(id)sender {
+    [self finishEditingSelecting:_original];
+}
+
+- (void)finishEditingSelecting:(Bookmark)selection {
     _original = nil;
     _title = _url = nil;
     if (_search) {
-        [self presentList:_search.stringValue];
+        [self presentList:_search.stringValue selecting:selection];
     } else {
         [self dismiss:nil];
     }
@@ -379,8 +405,12 @@ VEIN_FEATURE(VeinBookmarks)
 }
 
 - (void)dismiss:(id)sender {
+    [self endSheet:NSModalResponseCancel];
+}
+
+- (void)endSheet:(NSModalResponse)result {
     [self detachTable];
-    [_sheet.sheetParent endSheet:_sheet];
+    [_sheet.sheetParent endSheet:_sheet returnCode:result];
     _sheet = nil;
     _search = nil;
 }

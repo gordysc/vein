@@ -8,7 +8,7 @@
 } } while (0)
 
 static NSString *const Key = @"bookmarks.items.v1";
-static NSString *const Title = @"Café 東京 🌸 <b>plain text</b>";
+static NSString *const Title = @"Café 東京 🌸 한글 <b>plain text</b>";
 
 static id Find(NSView *view, Class type, NSString *label) {
     if ([view isKindOfClass:type] && (!label || [view.accessibilityLabel isEqual:label])) return view;
@@ -57,6 +57,55 @@ static void Search(VeinBrowser *browser, NSString *query, NSInteger count) {
     Check(table && table.numberOfRows == count);
 }
 
+static BOOL PageHasFocus(VeinBrowser *browser) {
+    NSResponder *first = browser.window.firstResponder;
+    return [first isKindOfClass:NSView.class] && [(NSView *)first isDescendantOf:browser.webView];
+}
+
+static void CheckEditing(VeinBrowser *browser, VeinBookmarks *feature, NSString *page) {
+    Class profile = NSClassFromString(@"VeinProfile");
+    NSError *error = nil;
+    NSArray *rows = @[@{@"title": @"unsupported", @"url": @"javascript:alert(1)"},
+                      @{@"title": @"first", @"url": page},
+                      @{@"title": @"second", @"url": [page stringByAppendingString:@"#second"]}];
+    Check([profile setObject:rows forKey:Key error:&error]);
+    [feature showBookmarks:nil];
+    NSButton *open = Find(Sheet(browser), NSButton.class, @"Open");
+    NSButton *newTab = Find(Sheet(browser), NSButton.class, @"Open in New Tab");
+    Check(open && !open.enabled && newTab && !newTab.enabled);
+
+    NSTableView *table = Find(Sheet(browser), NSTableView.class, @"Bookmarks");
+    [table selectRowIndexes:[NSIndexSet indexSetWithIndex:2] byExtendingSelection:NO];
+    Check(open.enabled && table.clickedRow == -1);
+    [table sendAction:table.doubleAction to:table.target];
+    Check(Sheet(browser) && table.selectedRow == 2);
+    Click(browser, @"Edit…");
+    NSTextField *url = Find(Sheet(browser), NSTextField.class, @"URL");
+    url.stringValue = page;
+    Click(browser, @"Save");
+    Check([Bookmarks() isEqual:rows] && url.window);
+    url.stringValue = [page stringByAppendingString:@"%E6%9D%B1/京?f[0]=a%20b"];
+    Click(browser, @"Save");
+    NSString *encoded = [page stringByAppendingString:@"%E6%9D%B1/%E4%BA%AC?f%5B0%5D=a%20b"];
+    Check([Bookmarks()[2][@"url"] isEqual:encoded]);
+    table = Find(Sheet(browser), NSTableView.class, @"Bookmarks");
+    Check(table.selectedRow == 2);
+    Click(browser, @"Remove");
+    Check(table.selectedRow == -1 && Bookmarks().count == 2);
+    NSButton *remove = Find(Sheet(browser), NSButton.class, @"Remove");
+    Check(remove && !remove.enabled);
+
+    // A second window can change a record while its editor is open.
+    [table selectRowIndexes:[NSIndexSet indexSetWithIndex:1] byExtendingSelection:NO];
+    Click(browser, @"Edit…");
+    NSArray *changed = @[rows[0], @{@"title": @"other window", @"url": page}];
+    Check([profile setObject:changed forKey:Key error:&error]);
+    Click(browser, @"Save");
+    Check([Bookmarks() isEqual:changed]);
+    Click(browser, @"Cancel");
+    Click(browser, @"Done");
+}
+
 void VeinTest(VeinBrowser *browser) {
     VeinBookmarks *feature = [browser featureOfClass:NSClassFromString(@"VeinBookmarks")];
     Check(feature);
@@ -78,7 +127,8 @@ void VeinTest(VeinBrowser *browser) {
         Check([title.stringValue isEqual:initial.title] && [url.stringValue isEqual:page]);
         Check(title.window && url.window && title.frame.size.width > 200 && url.frame.size.width > 200);
         title.stringValue = Title;
-        for (NSString *bad in @[@"javascript:alert(1)", @"file:///tmp/", @"https://", @"http://x@127.0.0.1/"]) {
+        for (NSString *bad in @[@"javascript:alert(1)", @"file:///tmp/", @"https://", @"http://x@127.0.0.1/",
+                                 @"https://127.0.0.1:99999999999999999999/"]) {
             url.stringValue = bad;
             Click(browser, @"Save");
             Check(Sheet(browser) && !Bookmarks().count);
@@ -112,8 +162,11 @@ void VeinTest(VeinBrowser *browser) {
         Check(Find(browser.trailingControls, NSButton.class, @"Bookmark This Page…"));
         Click(browser, @"Done");
     } else if ([phase isEqual:@"reopen"]) {
+        [browser focusAddress];
+        browser.addressField.currentEditor.string = @"unfinished address";
         [feature showBookmarks:nil];
         Search(browser, @"missing", 0);
+        Search(browser, @"한글".decomposedStringWithCanonicalMapping, 1);
         Search(browser, @"CAFE 東京", 1);
         NSTableView *table = Find(Sheet(browser), NSTableView.class, @"Bookmarks");
         NSTextField *cell = [table viewAtColumn:0 row:0 makeIfNecessary:YES];
@@ -121,14 +174,18 @@ void VeinTest(VeinBrowser *browser) {
         Search(browser, @"#EDITED", 1);
         Click(browser, @"Open");
         WaitUntil([initial.URL.absoluteString isEqual:edited] && !initial.loading && !Sheet(browser));
+        WaitUntil(PageHasFocus(browser) && [browser.addressField.stringValue isEqual:edited]);
         Check(browser.webView == initial);
         VeinTabs *tabs = [browser featureOfClass:NSClassFromString(@"VeinTabs")];
         NSUInteger before = tabs.webViews.count;
+        [browser focusAddress];
+        browser.addressField.currentEditor.string = @"unfinished address";
         [feature showBookmarks:nil];
         Click(browser, @"Open in New Tab");
         WaitUntil(browser.webView != initial && [browser.webView.URL.absoluteString isEqual:edited] &&
                    !browser.webView.loading && !Sheet(browser));
         Check(tabs.webViews.count == before + 1);
+        WaitUntil(PageHasFocus(browser) && [browser.addressField.stringValue isEqual:edited]);
         WKWebView *second = browser.webView;
         [second loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:page]]];
         WaitUntil([second.URL.absoluteString isEqual:page] && !second.loading &&
@@ -142,14 +199,7 @@ void VeinTest(VeinBrowser *browser) {
         Click(browser, @"Done");
     } else {
         Check([phase isEqual:@"deleted"] && !Bookmarks().count);
-        NSError *error = nil;
-        NSArray *unsafe = @[@{@"title": @"unsupported", @"url": @"javascript:alert(1)"}];
-        Check([NSClassFromString(@"VeinProfile") setObject:unsafe forKey:Key error:&error]);
-        [feature showBookmarks:nil];
-        NSButton *open = Find(Sheet(browser), NSButton.class, @"Open");
-        NSButton *newTab = Find(Sheet(browser), NSButton.class, @"Open in New Tab");
-        Check(open && !open.enabled && newTab && !newTab.enabled);
-        Click(browser, @"Done");
+        CheckEditing(browser, feature, page);
     }
     WaitUntil(!Sheet(browser));
     VeinTestPass(browser);
