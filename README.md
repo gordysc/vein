@@ -31,7 +31,9 @@ macOS SDK and make sure `blood`, `clang` and `make` are on your PATH. The
 project pins Blood 0.0.25. The build was tested on macOS 27.3 with Blood
 0.0.25, Xcode 27.3 (Apple Clang 21.0.0) and GNU Make 3.81.
 
-From the root of a clean checkout, run these commands in order.
+The app and its desktop tests open windows. Use a disposable macOS desktop
+in an isolated local VM with Python 3 for the test fixtures. From the root
+of a clean checkout in the VM, run these commands in order.
 
 ```sh
 make build
@@ -47,9 +49,12 @@ developer account or external packages.
 terminal. Vein opens a window on its offline start page. Press Command-L
 to focus the address bar. Close the last window to quit.
 
-`make test` builds the app, runs the Blood tests and checks the app bundle.
-The window smoke test needs a logged-in desktop session.
-A failed assertion or script stops the command with a nonzero exit status.
+`make test` builds the app, runs the Blood tests and checks the app bundle
+and browser features. A failed assertion or script stops the command with
+a nonzero exit status. Before merging, follow the
+[local test instructions](docs/ci.md#before-merging) for the exact commit
+under review.
+
 Build output stays in the ignored `build/` directory. Blood caches compiler
 data under `$XDG_CACHE_HOME/blood`, which defaults to `~/.cache/blood`.
 
