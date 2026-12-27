@@ -46,6 +46,7 @@ class Site(BaseHTTPRequestHandler):
 def sites():
     # State belongs to this pair of servers only. Ports isolate localStorage,
     # not cookies. Scope the synthetic session cookie to the desk path.
+    approved = False
     signed_in = False
 
     class Identity(Site):
@@ -62,8 +63,10 @@ def sites():
                 </script>""")
 
         def do_POST(self):
+            nonlocal approved
             if self.path != "/" or not self.submitted(b"user=demo"):
                 return self.reply(status=403)
+            approved = True
             self.reply(f"""<!doctype html><title>Approved</title>
                 <script>
                 opener.postMessage('approved', '{app[:-1]}');
@@ -94,8 +97,9 @@ def sites():
                 self.reply(status=404)
 
         def do_POST(self):
-            nonlocal signed_in
-            if self.path == "/session" and self.submitted(b"result=approved"):
+            nonlocal approved, signed_in
+            if self.path == "/session" and approved and self.submitted(b"result=approved"):
+                approved = False
                 signed_in = True
                 self.reply(status=303, Location="/desk/",
                            Set_Cookie=SESSION + "; Path=/desk/; HttpOnly; SameSite=Lax")

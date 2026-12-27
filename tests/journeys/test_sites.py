@@ -22,6 +22,7 @@ class SitesTest(unittest.TestCase):
             self.assertEqual((status, headers["Location"]), (302, "/signin"))
             self.assertIn(identity.encode(), request(desk, "/signin")[2])
             self.assertEqual(request(identity, "/", "user=nope")[0], 403)
+            self.assertEqual(request(desk, "/session", "result=approved")[0], 403)
             self.assertIn(desk[:-1].encode(), request(identity, "/", "user=demo")[2])
             self.assertEqual(request(desk, "/session", "result=rejected")[0], 403)
             status, headers, _ = request(desk, "/session", "result=approved")
@@ -38,6 +39,7 @@ class SitesTest(unittest.TestCase):
             self.assertEqual((status, headers["Location"]), (303, "/signed-out"))
             self.assertIn("Max-Age=0", headers["Set-Cookie"])
             self.assertEqual(request(desk, "/desk/report", cookie=cookie)[0], 403)
+            self.assertEqual(request(desk, "/session", "result=approved")[0], 403)
 
 
 if __name__ == "__main__":
