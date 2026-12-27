@@ -2,16 +2,14 @@
 #import "Editing.h"
 #import "Menus.h"
 #import "Navigation.h"
-#import "Profile.h"
 #import "Tabs.h"
 #import "BookmarkCollection.h"
 
 extern bool vein_bookmark_matches(const char *, size_t, const char *, size_t, const char *, size_t);
 extern int64_t vein_bookmark_write_index(int64_t, bool, int64_t, int64_t);
 
-static NSString *const Key = @"bookmarks.items.v1";
 static NSNotificationName const Changed = @"VeinBookmarksChanged";
-typedef NSDictionary<NSString *, NSString *> *Bookmark;
+typedef VeinBookmark Bookmark;
 
 #define UTF8(s) (s).UTF8String, [(s) lengthOfBytesUsingEncoding:NSUTF8StringEncoding]
 
@@ -21,27 +19,103 @@ static NSString *Fold(NSString *text) {
                             locale:NSLocale.currentLocale];
 }
 
-static NSArray<Bookmark> *ReadBookmarks(void) {
-    NSError *error = nil;
-    id records = [VeinProfile objectForKey:Key error:&error];
-    if (error) return nil;
-    if (!records) return @[];
-    if (![records isKindOfClass:NSArray.class]) return nil;
-    for (id row in records) {
-        if (![row isKindOfClass:NSDictionary.class] || ![row[@"title"] isKindOfClass:NSString.class] ||
-            ![row[@"url"] isKindOfClass:NSString.class]) return nil;
-    }
-    return records;
+static BOOL Matches(Bookmark row, NSString *query) {
+    NSString *title = Fold(row[@"title"]);
+    NSString *url = Fold(row[@"url"] ?: @"");
+    return vein_bookmark_matches(UTF8(title), UTF8(url), UTF8(query));
 }
 
-static NSInteger IndexForURL(NSArray<Bookmark> *rows, NSURL *url) {
+static NSInteger IndexForURL(NSArray<Bookmark> *rows, NSURL *url, NSString *parent) {
     if (url) {
         for (NSUInteger i = 0; i < rows.count; i++) {
-            if ([rows[i][@"url"] isEqual:url.absoluteString]) return i;
+            if ((!parent || [rows[i][@"parent"] isEqual:parent]) &&
+                [rows[i][@"url"] isEqual:url.absoluteString]) return i;
         }
     }
     return -1;
 }
+
+// Only validated trees reach this walk (at most 32 levels). Disambiguate
+// display paths even for literal names like "Top Level" or "Trips (2)".
+// A move or deletion always targets IDs, never these labels.
+static void AddPaths(NSDictionary *children, NSString *parent, NSMutableDictionary *paths,
+                     NSMutableDictionary *used) {
+    NSString *prefix = parent.length ? [paths[parent] stringByAppendingString:@" › "] : @"";
+    for (Bookmark folder in children[parent]) {
+        NSString *key = folder[@"id"];
+        NSString *base = [prefix stringByAppendingString:folder[@"title"]];
+        NSString *path = base;
+        NSUInteger ordinal = [used[base] unsignedIntegerValue];
+        while (used[path]) path = [NSString stringWithFormat:@"%@ (%lu)", base, (unsigned long)++ordinal];
+        used[path] = @1;
+        used[base] = @(MAX(ordinal, 1));
+        paths[key] = path;
+        AddPaths(children, key, paths, used);
+    }
+}
+
+static NSDictionary *FolderPaths(NSArray<Bookmark> *rows) {
+    NSMutableDictionary<NSString *, NSMutableArray *> *children = [NSMutableDictionary dictionary];
+    for (Bookmark row in rows) {
+        if (row[@"url"]) continue;
+        NSString *parent = row[@"parent"];
+        if (!children[parent]) children[parent] = [NSMutableArray array];
+        [children[parent] addObject:row];
+    }
+    NSMutableDictionary *paths = [NSMutableDictionary dictionaryWithObject:@"Top Level" forKey:@""];
+    AddPaths(children, @"", paths, [NSMutableDictionary dictionaryWithObject:@1 forKey:paths[@""]]);
+    return paths;
+}
+
+static NSSet *Subtree(NSArray<Bookmark> *rows, Bookmark folder) {
+    NSMutableSet *ids = [NSMutableSet set];
+    if (!folder || folder[@"url"]) return ids;
+    [ids addObject:folder[@"id"]];
+    // Parents can follow their children in storage. Validated depth is bounded.
+    NSUInteger before;
+    do {
+        before = ids.count;
+        for (Bookmark row in rows) {
+            if ([ids containsObject:row[@"parent"]]) [ids addObject:row[@"id"]];
+        }
+    } while (ids.count != before);
+    return ids;
+}
+
+static void FillFolders(NSPopUpButton *picker, NSArray<Bookmark> *rows, NSDictionary *paths,
+                        NSString *selected, NSSet *excluded) {
+    picker.autoenablesItems = NO;
+    [picker removeAllItems];
+    [picker addItemWithTitle:paths[@""]];
+    picker.lastItem.representedObject = @"";
+    for (Bookmark row in rows) {
+        NSString *key = row[@"id"];
+        if (row[@"url"] || [excluded containsObject:key]) continue;
+        [picker addItemWithTitle:paths[key]];
+        picker.lastItem.representedObject = key;
+        if ([key isEqual:selected]) [picker selectItem:picker.lastItem];
+    }
+}
+
+// Native pop-ups may be skipped by Tab when Keyboard Navigation is off.
+@interface VeinBookmarkPanel : NSPanel
+@property (weak) NSPopUpButton *destination;
+@end
+
+@implementation VeinBookmarkPanel
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    NSPopUpButton *picker = self.destination;
+    NSEventModifierFlags modifiers = event.modifierFlags & (NSEventModifierFlagCommand |
+        NSEventModifierFlagOption | NSEventModifierFlagControl | NSEventModifierFlagShift);
+    if (picker && modifiers == (NSEventModifierFlagCommand | NSEventModifierFlagOption) &&
+        (event.keyCode == 125 || event.keyCode == 126)) {
+        NSInteger next = picker.indexOfSelectedItem + (event.keyCode == 125 ? 1 : -1);
+        if (next >= 0 && next < picker.numberOfItems) [picker selectItemAtIndex:next];
+        return YES;
+    }
+    return [super performKeyEquivalent:event];
+}
+@end
 
 @interface VeinBookmarks () <NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate>
 @end
@@ -52,7 +126,12 @@ static NSInteger IndexForURL(NSArray<Bookmark> *rows, NSURL *url) {
     NSButton *_star;
     NSMenuItem *_bookmarkItem;
     NSArray<Bookmark> *_rows;
-    NSPanel *_sheet;
+    VeinBookmarkPanel *_sheet;
+    NSString *_folder;
+    NSDictionary *_paths;
+    NSPopUpButton *_location, *_destination;
+    NSArray<Bookmark> *_snapshot;
+    NSSet *_removing;
     NSTextField *_message;
     NSTextField *_title;
     NSTextField *_url;
@@ -85,13 +164,20 @@ VEIN_FEATURE(VeinBookmarks)
 }
 
 - (void)reload:(NSNotification *)note {
-    [self reloadSelecting:[self selected]];
+    Bookmark selected = [self selected];
+    [self reloadSelecting:selected];
+    if (_table && !selected) [_table deselectAll:nil];
 }
 
 - (void)reloadSelecting:(Bookmark)bookmark {
-    _rows = ReadBookmarks();
+    _rows = VeinReadBookmarks();
     [self refreshStar];
-    if (_table) [self filterSelecting:bookmark];
+    if (_table) {
+        _paths = FolderPaths(_rows);
+        if (!_paths[_folder]) _folder = @"";
+        FillFolders(_location, _rows, _paths, _folder, nil);
+        [self filterSelecting:bookmark];
+    }
 }
 
 - (void)didShowWebView:(WKWebView *)view {
@@ -118,7 +204,7 @@ VEIN_FEATURE(VeinBookmarks)
 
 - (void)refreshStar {
     NSURL *url = [self currentURL];
-    BOOL saved = IndexForURL(_rows, url) >= 0;
+    BOOL saved = IndexForURL(_rows, url, nil) >= 0;
     NSString *label = saved ? @"Edit Bookmark…" : @"Bookmark This Page…";
     _bookmarkItem.title = label;
     _star.enabled = url != nil;
@@ -137,7 +223,7 @@ VEIN_FEATURE(VeinBookmarks)
 - (void)bookmarkPage:(id)sender {
     NSURL *url = [self currentURL];
     if (!url || _browser.window.attachedSheet) return;
-    NSInteger index = IndexForURL(_rows, url);
+    NSInteger index = IndexForURL(_rows, url, nil);
     [self editBookmark:index < 0 ? nil : _rows[index] page:url];
 }
 
@@ -146,86 +232,142 @@ VEIN_FEATURE(VeinBookmarks)
     if (row) [self editBookmark:row page:nil];
 }
 
+- (void)newFolder:(id)sender {
+    [self editBookmark:nil page:nil];
+}
+
 - (void)editBookmark:(Bookmark)row page:(NSURL *)page {
     [self detachTable];
+    _snapshot = _rows;
     _original = row;
-    _title = [VeinTextField textFieldWithString:row[@"title"] ?: _browser.webView.title ?: @""];
-    _url = [VeinTextField textFieldWithString:row[@"url"] ?: page.absoluteString];
+    BOOL folder = !page && !row[@"url"];
+    _title = [VeinTextField textFieldWithString:row[@"title"] ?: (folder ? @"" : _browser.webView.title ?: @"")];
     _title.accessibilityLabel = @"Title";
-    _url.accessibilityLabel = @"URL";
-    _url.lineBreakMode = NSLineBreakByTruncatingMiddle;
     [_title.widthAnchor constraintEqualToConstant:410].active = YES;
-    NSGridView *grid = [NSGridView gridViewWithViews:@[
-        @[[NSTextField labelWithString:@"Title"], _title],
-        @[[NSTextField labelWithString:@"URL"], _url]
-    ]];
+    NSMutableArray *fields = [NSMutableArray arrayWithObject:@[[NSTextField labelWithString:@"Title"], _title]];
+    if (!folder) {
+        _url = [VeinTextField textFieldWithString:row[@"url"] ?: page.absoluteString];
+        _url.accessibilityLabel = @"URL";
+        _url.lineBreakMode = NSLineBreakByTruncatingMiddle;
+        [fields addObject:@[[NSTextField labelWithString:@"URL"], _url]];
+    }
+    _destination = [NSPopUpButton new];
+    _destination.accessibilityLabel = @"Destination folder";
+    [_destination.widthAnchor constraintEqualToConstant:410].active = YES;
+    FillFolders(_destination, _snapshot, FolderPaths(_snapshot), row[@"parent"] ?: _folder,
+                Subtree(_snapshot, row));
+    [fields addObject:@[[NSTextField labelWithString:@"Folder"], _destination]];
+    NSGridView *grid = [NSGridView gridViewWithViews:fields];
     grid.rowAlignment = NSGridRowAlignmentFirstBaseline;
     NSButton *cancel = [NSButton buttonWithTitle:@"Cancel" target:self action:@selector(cancel:)];
     cancel.keyEquivalent = @"\e";
     NSButton *save = [NSButton buttonWithTitle:@"Save" target:self action:@selector(save:)];
     save.keyEquivalent = @"\r";
-    [self present:row ? @"Edit Bookmark" : @"Bookmark This Page" views:@[grid]
+    NSString *heading = folder ? (row ? @"Edit Folder" : @"New Folder") :
+                                 (row ? @"Edit Bookmark" : @"Bookmark This Page");
+    [self present:heading views:@[grid, [NSTextField labelWithString:@"Change folder with ⌥⌘↑ or ⌥⌘↓."]]
           buttons:@[cancel, save] focus:_title];
+    _sheet.destination = _destination;
 }
 
 - (BOOL)write:(NSArray<Bookmark> *)rows {
     NSError *error = nil;
-    if (![VeinProfile setObject:rows forKey:Key error:&error]) {
-        _message.stringValue = @"Couldn’t save changes. Try again.";
+    if (!VeinWriteBookmarks(_snapshot ?: _rows, rows, &error)) {
+        _message.stringValue = error.localizedDescription;
         return NO;
     }
-    [NSNotificationCenter.defaultCenter postNotificationName:Changed object:nil];
     return YES;
 }
 
 - (void)save:(id)sender {
+    if (!_snapshot) {
+        _message.stringValue = @"Couldn’t read bookmarks. Cancel and try again.";
+        return;
+    }
     NSCharacterSet *spaces = NSCharacterSet.whitespaceAndNewlineCharacterSet;
     NSURL *url = VeinBookmarkDestination([_url.stringValue stringByTrimmingCharactersInSet:spaces]);
-    if (!url) {
+    if (_url && !url) {
         _message.stringValue = @"Enter an HTTP or HTTPS URL without a username or password.";
         [_sheet makeFirstResponder:_url];
         return;
     }
-    NSMutableArray<Bookmark> *rows = [ReadBookmarks() mutableCopy];
-    if (!rows) {
-        _message.stringValue = @"Couldn’t read bookmarks. Try again.";
+    NSString *title = [_title.stringValue stringByTrimmingCharactersInSet:spaces];
+    if (!_url && !title.length) {
+        _message.stringValue = @"Enter a folder name.";
         return;
     }
+    NSString *parent = _destination.selectedItem.representedObject;
+    NSMutableArray<Bookmark> *rows = [_snapshot mutableCopy];
     NSUInteger original = _original ? [rows indexOfObject:_original] : NSNotFound;
     NSInteger index = vein_bookmark_write_index(rows.count, _original != nil,
-        original == NSNotFound ? -1 : (NSInteger)original, IndexForURL(rows, url));
+        original == NSNotFound ? -1 : (NSInteger)original, IndexForURL(rows, url, parent));
     if (index < 0) {
-        _message.stringValue = index == -1 ? @"This URL is already bookmarked."
+        _message.stringValue = index == -1 ? @"This URL is already bookmarked in that folder."
                                            : @"This bookmark changed. Cancel and reopen it.";
         return;
     }
-    NSString *title = [_title.stringValue stringByTrimmingCharactersInSet:spaces];
-    rows[index] = @{@"title": title.length ? title : url.absoluteString, @"url": url.absoluteString};
-    if ([self write:rows]) [self finishEditingSelecting:rows[index]];
+    NSMutableDictionary *item = [@{@"id": _original[@"id"] ?: NSUUID.UUID.UUIDString,
+                                   @"parent": parent, @"title": title.length ? title : url.absoluteString} mutableCopy];
+    if (url) item[@"url"] = url.absoluteString;
+    rows[index] = item;
+    if ([self write:rows]) {
+        _folder = parent;
+        [self finishEditingSelecting:item];
+    }
 }
 
 - (void)removeSelected:(id)sender {
     Bookmark row = [self selected];
     if (!row) return;
-    NSMutableArray<Bookmark> *rows = [ReadBookmarks() mutableCopy];
-    if (![rows containsObject:row]) {
-        [self reload:nil];
-        _message.stringValue = @"Couldn’t remove that bookmark.";
+    if (row[@"url"]) {
+        NSMutableArray *rows = [_rows mutableCopy];
+        [rows removeObject:row];
+        [self write:rows];
         return;
     }
-    [rows removeObject:row];
-    [self write:rows];
+    [self detachTable];
+    _snapshot = _rows;
+    _original = row;
+    _removing = Subtree(_snapshot, row);
+    NSString *count = [NSString stringWithFormat:@"Permanently remove %lu %@, including this folder?",
+        (unsigned long)_removing.count, _removing.count == 1 ? @"item" : @"items"];
+    NSTextField *name = [NSTextField labelWithString:FolderPaths(_snapshot)[row[@"id"]]];
+    name.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    [name.widthAnchor constraintEqualToConstant:460].active = YES;
+    NSButton *cancel = [NSButton buttonWithTitle:@"Cancel" target:self action:@selector(cancel:)];
+    cancel.keyEquivalent = @"\e";
+    NSButton *remove = [NSButton buttonWithTitle:@"Remove Folder" target:self action:@selector(confirmRemoval:)];
+    remove.hasDestructiveAction = YES;
+    [self present:@"Remove Folder" views:@[name, [NSTextField labelWithString:count]]
+          buttons:@[cancel, remove] focus:cancel];
+}
+
+- (void)confirmRemoval:(id)sender {
+    NSMutableArray *rows = [NSMutableArray array];
+    for (Bookmark row in _snapshot) {
+        if (![_removing containsObject:row[@"id"]]) [rows addObject:row];
+    }
+    // Looking for the deleted row leaves the list deselected.
+    if ([self write:rows]) [self finishEditingSelecting:_original];
 }
 
 - (void)showBookmarks:(id)sender {
     if (_browser.window.attachedSheet) return;
+    _folder = @"";
     [self presentList:@"" selecting:nil];
 }
 
 - (void)presentList:(NSString *)query selecting:(Bookmark)bookmark {
+    _location = [NSPopUpButton new];
+    _location.accessibilityLabel = @"Current folder";
+    _location.target = self;
+    _location.action = @selector(changeFolder:);
+    [_location.widthAnchor constraintEqualToConstant:365].active = YES;
+    NSButton *create = [NSButton buttonWithTitle:@"New Folder…" target:self action:@selector(newFolder:)];
+    NSStackView *folders = [NSStackView stackViewWithViews:@[[NSTextField labelWithString:@"Folder"], _location, create]];
     _search = [VeinSearchField new];
     _search.stringValue = query;
-    _search.placeholderString = @"Search by title or URL";
+    _search.placeholderString = @"Search all folders by title or URL";
     _search.accessibilityLabel = @"Search bookmarks";
     _search.delegate = self;
     _table = [NSTableView new];
@@ -234,10 +376,10 @@ VEIN_FEATURE(VeinBookmarks)
     _table.target = self;
     _table.doubleAction = @selector(openSelected:);
     _table.accessibilityLabel = @"Bookmarks";
-    for (NSString *key in @[@"title", @"url"]) {
+    for (NSString *key in @[@"title", @"url", @"parent"]) {
         NSTableColumn *column = [[NSTableColumn alloc] initWithIdentifier:key];
-        column.title = [key isEqual:@"title"] ? @"Title" : @"URL";
-        column.width = [key isEqual:@"title"] ? 235 : 315;
+        column.title = [key isEqual:@"title"] ? @"Title" : [key isEqual:@"url"] ? @"URL" : @"Folder";
+        column.width = [key isEqual:@"url"] ? 220 : 160;
         [_table addTableColumn:column];
     }
     NSScrollView *scroll = [NSScrollView new];
@@ -248,15 +390,24 @@ VEIN_FEATURE(VeinBookmarks)
     [scroll.widthAnchor constraintEqualToConstant:580].active = YES;
     [scroll.heightAnchor constraintEqualToConstant:270].active = YES;
     _edit = [NSButton buttonWithTitle:@"Edit…" target:self action:@selector(editSelected:)];
+    _edit.keyEquivalent = @"i";
+    _edit.keyEquivalentModifierMask = NSEventModifierFlagCommand;
+    _edit.toolTip = @"Edit or move (⌘I)";
     _remove = [NSButton buttonWithTitle:@"Remove" target:self action:@selector(removeSelected:)];
     _newTab = [NSButton buttonWithTitle:@"Open in New Tab" target:self action:@selector(openSelected:)];
     _open = [NSButton buttonWithTitle:@"Open" target:self action:@selector(openSelected:)];
     _open.keyEquivalent = @"\r";
     NSButton *done = [NSButton buttonWithTitle:@"Done" target:self action:@selector(dismiss:)];
     done.keyEquivalent = @"\e";
-    [self present:@"Bookmarks" views:@[_search, scroll]
+    [self present:@"Bookmarks" views:@[folders, _search, scroll]
           buttons:@[_remove, _edit, done, _newTab, _open] focus:_search];
     [self reloadSelecting:bookmark];
+}
+
+- (void)changeFolder:(id)sender {
+    _folder = _location.selectedItem.representedObject;
+    _search.stringValue = @"";
+    [self filterSelecting:nil];
 }
 
 - (void)controlTextDidChange:(NSNotification *)note {
@@ -267,9 +418,7 @@ VEIN_FEATURE(VeinBookmarks)
     NSString *query = Fold(_search.stringValue);
     NSMutableArray<Bookmark> *results = [NSMutableArray array];
     for (Bookmark row in _rows) {
-        NSString *title = Fold(row[@"title"]);
-        NSString *url = Fold(row[@"url"]);
-        if (vein_bookmark_matches(UTF8(title), UTF8(url), UTF8(query))) [results addObject:row];
+        if (query.length ? Matches(row, query) : [row[@"parent"] isEqual:_folder]) [results addObject:row];
     }
     _results = results;
     [_table reloadData];
@@ -282,7 +431,8 @@ VEIN_FEATURE(VeinBookmarks)
         [_table deselectAll:nil];
     }
     _message.stringValue = !_rows ? @"Couldn’t read bookmarks." : _results.count ? @"" :
-        _rows.count ? @"No matching bookmarks." : @"No bookmarks yet. Press ⌘D on a page to add one.";
+        query.length ? @"No matching bookmarks." : _folder.length ? @"This folder is empty." :
+        @"No bookmarks yet. Press ⌘D on a page to add one.";
     [self updateSelection];
 }
 
@@ -291,7 +441,17 @@ VEIN_FEATURE(VeinBookmarks)
 }
 
 - (NSView *)tableView:(NSTableView *)table viewForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
-    NSTextField *label = [NSTextField labelWithString:_results[row][column.identifier]];
+    Bookmark item = _results[row];
+    NSString *value = item[column.identifier];
+    if ([column.identifier isEqual:@"title"] && !item[@"url"]) {
+        NSString *parent = item[@"parent"];
+        NSUInteger start = parent.length ? [_paths[parent] length] + [@" › " length] : 0;
+        value = [_paths[item[@"id"]] substringFromIndex:start];
+    }
+    if ([column.identifier isEqual:@"parent"]) value = _paths[item[@"parent"]];
+    if ([column.identifier isEqual:@"url"] && !value) value = @"Folder";
+    NSTextField *label = [NSTextField labelWithString:value];
+    label.toolTip = [column.identifier isEqual:@"title"] && !item[@"url"] ? _paths[item[@"id"]] : value;
     label.lineBreakMode = NSLineBreakByTruncatingTail;
     return label;
 }
@@ -308,12 +468,19 @@ VEIN_FEATURE(VeinBookmarks)
 - (void)updateSelection {
     Bookmark row = [self selected];
     _edit.enabled = _remove.enabled = row != nil;
-    _open.enabled = _newTab.enabled = VeinBookmarkDestination(row[@"url"]) != nil;
+    _newTab.enabled = VeinBookmarkDestination(row[@"url"]) != nil;
+    _open.enabled = _newTab.enabled || (row && !row[@"url"]);
 }
 
 - (void)openSelected:(id)sender {
     if (sender == _table && _table.clickedRow < 0) return;
-    NSURL *url = VeinBookmarkDestination([self selected][@"url"]);
+    Bookmark row = [self selected];
+    if (row && !row[@"url"]) {
+        [_location selectItemAtIndex:[_location indexOfItemWithRepresentedObject:row[@"id"]]];
+        [self changeFolder:nil];
+        return;
+    }
+    NSURL *url = VeinBookmarkDestination(row[@"url"]);
     if (!url) return;
     BOOL newTab = sender == _newTab;
     __weak VeinBrowser *owner = _browser;
@@ -351,7 +518,7 @@ VEIN_FEATURE(VeinBookmarks)
     [stack addArrangedSubview:_message];
     [stack addArrangedSubview:actions];
     if (!_sheet) {
-        _sheet = [[NSPanel alloc] initWithContentRect:NSZeroRect styleMask:NSWindowStyleMaskTitled
+        _sheet = [[VeinBookmarkPanel alloc] initWithContentRect:NSZeroRect styleMask:NSWindowStyleMaskTitled
                                               backing:NSBackingStoreBuffered defer:NO];
         _sheet.autorecalculatesKeyViewLoop = YES;
     }
@@ -379,6 +546,10 @@ VEIN_FEATURE(VeinBookmarks)
 
 - (void)finishEditingSelecting:(Bookmark)selection {
     _original = nil;
+    _sheet.destination = nil;
+    _destination = nil;
+    _snapshot = nil;
+    _removing = nil;
     _title = _url = nil;
     if (_search) {
         [self presentList:_search.stringValue selecting:selection];
@@ -391,6 +562,8 @@ VEIN_FEATURE(VeinBookmarks)
     // AppKit may still lay out the old content during a sheet animation.
     _table.delegate = nil;
     _table.dataSource = nil;
+    _location = nil;
+    _paths = nil;
     _table = nil;
     _results = nil;
 }
@@ -404,5 +577,6 @@ VEIN_FEATURE(VeinBookmarks)
     [_sheet.sheetParent endSheet:_sheet returnCode:result];
     _sheet = nil;
     _search = nil;
+    _folder = nil;
 }
 @end

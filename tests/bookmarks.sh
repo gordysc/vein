@@ -11,7 +11,7 @@ if [ "$#" = 1 ]; then
     exit
 fi
 
-for phase in save reopen deleted; do
+for phase in save reopen deleted folders nested; do
     echo "Bookmark stage $phase"
     VEIN_BOOKMARK_PHASE=$phase /bin/bash tests/support/run-app.sh "$1" tests/Bookmarks.m
 done
