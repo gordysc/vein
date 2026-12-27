@@ -1,0 +1,153 @@
+#import "TestApp.h"
+#import "Private.h"
+#import "Session.h"
+#import "Tabs.h"
+#import <signal.h>
+
+#define CHECK(...) do { if (!(__VA_ARGS__)) { fprintf(stderr, "Private assertion %d\n", __LINE__); exit(1); } } while (0)
+
+#define waitUntil(ready) waitAt(__LINE__, ready)
+static void waitAt(int line, BOOL (^ready)(void)) {
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:6];
+    while (!ready()) {
+        if (deadline.timeIntervalSinceNow < 0) {
+            fprintf(stderr, "Private timeout on line %d\n", line);
+            exit(1);
+        }
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    }
+}
+
+static NSURL *site(NSString *path) {
+    NSString *origin = NSProcessInfo.processInfo.environment[@"VEIN_FIXTURE_URL"];
+    CHECK([origin hasPrefix:@"http://127.0.0.1:"]);
+    return [NSURL URLWithString:[origin stringByAppendingString:path]];
+}
+
+static void visit(WKWebView *view, NSString *path) {
+    if (view.loading) waitUntil(^BOOL{ return !view.loading; });
+    NSURL *url = site(path);
+    [view loadRequest:[NSURLRequest requestWithURL:url]];
+    waitUntil(^BOOL{ return !view.loading && [view.URL isEqual:url]; });
+}
+
+static id run(WKWebView *view, NSString *script) {
+    __block id result;
+    __block BOOL finished = NO;
+    [view callAsyncJavaScript:script arguments:@{} inFrame:nil inContentWorld:WKContentWorld.pageWorld
+            completionHandler:^(id value, NSError *error) {
+        CHECK(!error);
+        result = value;
+        finished = YES;
+    }];
+    waitUntil(^BOOL{ return finished; });
+    return result;
+}
+
+static void checkState(WKWebView *view, NSString *login, NSString *storage) {
+    CHECK([run(view, @"return [login, localStorage.test || 'empty']") isEqual:@[login, storage]]);
+}
+
+static NSButton *button(NSView *parent, NSString *title) {
+    if ([parent isKindOfClass:NSButton.class] && [((NSButton *)parent).title isEqual:title]) return (id)parent;
+    for (NSView *view in parent.subviews) {
+        NSButton *match = button(view, title);
+        if (match) return match;
+    }
+    return nil;
+}
+
+static VeinBrowser *newPrivateWindow(void) {
+    VeinBrowser *browser = [NSClassFromString(@"VeinPrivate") openWindow];
+    CHECK(browser.privateBrowsing && !browser.window.restorable);
+    CHECK([browser.window.title containsString:@"Private"]);
+    CHECK(!browser.webView.configuration.websiteDataStore.persistent);
+    CHECK([button(browser.trailingControls, @"Private").accessibilityLabel containsString:@"Private"]);
+    return browser;
+}
+
+static void testSession(VeinBrowser *normal) {
+    CHECK(!normal.privateBrowsing && normal.webView.configuration.websiteDataStore.persistent);
+    NSMenu *file = [NSApp.mainMenu itemWithTitle:@"File"].submenu;
+    NSMenuItem *item = [file itemWithTitle:@"New Private Window"];
+    CHECK(item);
+    visit(normal.webView, @"normal");
+    CHECK([run(normal.webView, @"return (await fetch('/cached')).text()") isEqual:@"normal"]);
+
+    NSEvent *shortcut = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+        modifierFlags:NSEventModifierFlagCommand | NSEventModifierFlagShift
+        timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:normal.window.windowNumber
+        context:nil characters:@"N" charactersIgnoringModifiers:@"N" isARepeat:NO keyCode:45];
+    CHECK([NSApp.mainMenu performKeyEquivalent:shortcut]);
+    VeinBrowser *first = nil;
+    for (NSWindow *window in NSApp.windows) {
+        VeinBrowser *candidate = window.windowController;
+        if ([candidate isKindOfClass:NSClassFromString(@"VeinBrowser")] && candidate.privateBrowsing) first = candidate;
+    }
+    CHECK(first);
+    WKWebsiteDataStore *store = first.webView.configuration.websiteDataStore;
+    visit(first.webView, @"vein-private-22-visit");
+    CHECK([first.window.title hasPrefix:@"Private"]);
+    checkState(first.webView, @"guest", @"empty");
+    visit(first.webView, @"vein-private-22-visit/login");
+    NSString *login = @"vein-private-22-login";
+    NSString *storage = @"vein-private-22-storage";
+    NSString *fetch = @"return (await fetch('/cached')).text()";
+    CHECK([run(first.webView, fetch) isEqual:login]);
+
+    VeinTabs *tabs = [first featureOfClass:NSClassFromString(@"VeinTabs")];
+    WKWebView *tab = [tabs openRequest:nil background:NO];
+    CHECK(tab.configuration.websiteDataStore == store);
+    visit(tab, @"vein-private-22-visit/tab");
+    checkState(tab, login, storage);
+    run(tab, @"window.open('/vein-private-22-visit/popup', '_blank'); return true");
+    waitUntil(^BOOL{
+        return tabs.webViews.count == 3 && !first.webView.loading &&
+               [first.webView.URL isEqual:site(@"vein-private-22-visit/popup")];
+    });
+    CHECK(first.webView.configuration.websiteDataStore == store);
+    checkState(first.webView, login, storage);
+    [tabs closeWebView:first.webView];
+    waitUntil(^BOOL{ return tabs.webViews.count == 2; });
+    VeinSession *session = [first featureOfClass:NSClassFromString(@"VeinSession")];
+    CHECK(session && !session.canReopenClosedTab);
+
+    VeinBrowser *second = newPrivateWindow();
+    CHECK(second.webView.configuration.websiteDataStore == store);
+    [first.window close];
+    visit(second.webView, @"vein-private-22-visit/second");
+    checkState(second.webView, login, storage);
+    [second.window close];
+
+    // Keep references to the old session alive across an immediate reopen.
+    VeinBrowser *fresh = newPrivateWindow();
+    CHECK(fresh.webView.configuration.websiteDataStore != store);
+    visit(fresh.webView, @"vein-private-22-visit/reopen");
+    checkState(fresh.webView, @"guest", @"empty");
+    CHECK([run(fresh.webView, fetch) isEqual:@"guest"]);
+    CHECK([run(normal.webView, @"return [localStorage.test, await (await fetch('/cached', "
+                                "{cache:'no-store'})).text()]") isEqual:@[@"normal", @"normal"]]);
+    VeinSession *normalSession = [normal featureOfClass:NSClassFromString(@"VeinSession")];
+    CHECK(normalSession && !normalSession.canReopenClosedTab);
+    visit(fresh.webView, @"vein-private-22-visit/login");
+    raise(SIGKILL);
+}
+
+static void testRestart(VeinBrowser *normal) {
+    CHECK(!normal.privateBrowsing);
+    waitUntil(^BOOL{ return button(normal.window.attachedSheet.contentView, @"Restore Tabs") != nil; });
+    [button(normal.window.attachedSheet.contentView, @"Restore Tabs") performClick:nil];
+    waitUntil(^BOOL{ return !normal.webView.loading && [normal.webView.URL isEqual:site(@"normal")]; });
+    VeinTabs *tabs = [normal featureOfClass:NSClassFromString(@"VeinTabs")];
+    CHECK(tabs.webViews.count == 1);
+    VeinBrowser *fresh = newPrivateWindow();
+    visit(fresh.webView, @"vein-private-22-visit/restart");
+    checkState(fresh.webView, @"guest", @"empty");
+    [fresh.window close];
+    VeinTestPass(normal);
+}
+
+void VeinTest(VeinBrowser *browser) {
+    if (getenv("VEIN_PRIVATE_RESTART")) testRestart(browser);
+    else testSession(browser);
+}

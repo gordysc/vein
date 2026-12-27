@@ -6,6 +6,10 @@ NS_ASSUME_NONNULL_BEGIN
 @protocol VeinFeature;
 
 @interface VeinBrowser : NSWindowController
+// Main thread. Pass nil for a normal window. VeinPrivate supplies the shared
+// ephemeral store for private windows before any features are constructed.
++ (instancetype)openWindowWithPrivateDataStore:(nullable WKWebsiteDataStore *)store;
+@property(nonatomic, readonly) BOOL privateBrowsing;
 @property(nonatomic, readonly) NSArray<id<VeinFeature>> *features;
 // Nil before the first view is shown and during teardown.
 @property(nonatomic, readonly, nullable) WKWebView *webView;

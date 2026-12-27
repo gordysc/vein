@@ -2,7 +2,6 @@
 #import "Links.h"
 
 @interface VeinApp : NSObject <NSApplicationDelegate>
-@property(nonatomic, strong) VeinBrowser *browser;
 @end
 
 static NSMenu *addMenu(NSString *title) {
@@ -23,8 +22,7 @@ static NSMenu *addMenu(NSString *title) {
     NSMenu *app = addMenu(@"Vein");
     [app addItemWithTitle:@"Quit Vein" action:@selector(terminate:) keyEquivalent:@"q"];
 
-    self.browser = [VeinBrowser new];
-    [self.browser showWindow:nil];
+    [VeinBrowser openWindowWithPrivateDataStore:nil];
     [NSApp activate];
 }
 

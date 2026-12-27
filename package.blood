@@ -24,6 +24,7 @@ Package {
                 "native/Permissions.m"
                 "native/Find.m"
                 "native/Transfers.m"
+                "native/Private.m"
             ]
             c_flags: ["-fobjc-arc"]
             frameworks: ["AppKit", "WebKit", "Foundation", "AVFoundation"]

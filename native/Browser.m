@@ -2,6 +2,7 @@
 #import "Editing.h"
 
 static NSMutableArray<Class<VeinFeature>> *featureClasses;
+static NSMutableSet<VeinBrowser *> *openWindows;
 
 static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray *views) {
     NSStackView *stack = [NSStackView stackViewWithViews:views];
@@ -17,6 +18,16 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
 @implementation VeinBrowser {
     NSView *_page;
     NSHashTable<WKWebView *> *_views;
+    WKWebsiteDataStore *_privateDataStore;
+}
+
++ (instancetype)openWindowWithPrivateDataStore:(WKWebsiteDataStore *)store {
+    NSParameterAssert(!store.persistent);
+    VeinBrowser *browser = [[self alloc] initWithPrivateDataStore:store];
+    if (!openWindows) openWindows = [NSMutableSet set];
+    [openWindows addObject:browser];
+    [browser showWindow:nil];
+    return browser;
 }
 
 + (void)registerFeature:(Class<VeinFeature>)feature {
@@ -25,6 +36,10 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
 }
 
 - (instancetype)init {
+    return [self initWithPrivateDataStore:nil];
+}
+
+- (instancetype)initWithPrivateDataStore:(WKWebsiteDataStore *)store {
     NSWindow *window = [[NSWindow alloc]
         initWithContentRect:NSMakeRect(0, 0, 1080, 720)
                   styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
@@ -32,6 +47,8 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
                     backing:NSBackingStoreBuffered defer:NO];
     self = [super initWithWindow:window];
     if (!self) return nil;
+    _privateDataStore = store;
+    _privateBrowsing = store != nil;
     window.delegate = self;
     window.title = @"Vein";
     window.contentMinSize = NSMakeSize(560, 320);
@@ -119,6 +136,11 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
 }
 
 - (WKWebView *)newWebViewWithConfiguration:(WKWebViewConfiguration *)configuration {
+    // Apply the window boundary last, independent of feature order. WebKit
+    // supplies the opener's configuration for popups, including its store.
+    if (_privateDataStore && configuration.websiteDataStore != _privateDataStore) {
+        configuration.websiteDataStore = _privateDataStore;
+    }
     WKWebView *view = [[VeinWebView alloc] initWithFrame:_page.bounds configuration:configuration];
     view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     [_views addObject:view];
@@ -153,7 +175,8 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
 - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
                        change:(NSDictionary *)change context:(void *)context {
     if (object == _webView && [keyPath isEqualToString:@"title"]) {
-        self.window.title = _webView.title.length ? _webView.title : @"Vein";
+        NSString *title = _webView.title.length ? _webView.title : @"Vein";
+        self.window.title = self.privateBrowsing ? [@"Private — " stringByAppendingString:title] : title;
     } else {
         [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
     }
@@ -181,6 +204,7 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
         if ([feature respondsToSelector:@selector(windowWillClose)]) [feature windowWillClose];
     }
     for (WKWebView *view in _views.allObjects) [self closeWebView:view];
+    [openWindows removeObject:self];
 }
 
 - (NSURL *)startPage {
