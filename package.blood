@@ -6,7 +6,9 @@ Package {
         symbols: ["vein_*"]
         macos: Link {
             c_sources: [
+                "native/Editing.m"
                 "native/App.m"
+                "native/Links.m"
                 "native/Browser.m"
                 "native/Profile.m"
                 "native/Trust.m"
@@ -14,7 +16,7 @@ Package {
                 "native/Tabs.m"
                 "native/Contexts.m"
                 "native/Menus.m"
-                "native/Editing.m"
+                "native/Find.m"
             ]
             c_flags: ["-fobjc-arc"]
             frameworks: ["AppKit", "WebKit", "Foundation"]
