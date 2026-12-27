@@ -1,0 +1,17 @@
+namespace vein.settings
+
+// Only these two preferences participate in Restore Defaults. Skip unchanged
+// values to avoid unnecessary writes and notifications to other windows.
+// Bit 0 selects a fresh start page, bit 1 selects Google.
+@export("vein_settings_defaults")
+pub fn defaults(restore: u8, provider: [u8]) -> u8 {
+    let startup: u8 = if restore == 0 { 0 } else { 1 }
+    if (provider.to_str() ?? "") == "google" { startup } else { startup + 2 }
+}
+
+test "restoring defaults changes only non-default preferences" {
+    assert defaults(0, "google") == 0
+    assert defaults(1, "google") == 1
+    assert defaults(0, "off") == 2
+    assert defaults(1, "duckduckgo") == 3
+}
