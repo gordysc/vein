@@ -438,11 +438,16 @@ void VeinTest(VeinBrowser *browser) {
     } else if ([phase isEqual:@"seed"]) {
         CHECK(![settings restoreOnStartup:NULL]);
         CHECK([settings setRestoreOnStartup:YES error:NULL]);
+        [browser.window miniaturize:nil];
+        WAIT(browser.window.miniaturized);
         VeinBrowser *closed = NewWindow(browser);
+        CHECK(browser.window.miniaturized);
         [closed.webView loadRequest:Request(@"/closed")];
         WAIT(Loaded(closed.webView, @"/closed"));
         [closed.window performClose:nil];
         CHECK(!Saved(@"/closed"));
+        [browser.window deminiaturize:nil];
+        WAIT(!browser.window.miniaturized);
         Seed(browser, tabs);
         CHECK(!session.canReopenClosedTab);
         VeinBrowser *second = NewWindow(browser);

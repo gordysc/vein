@@ -290,6 +290,7 @@ static NSMenu *fallbackMenu;
 }
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (item.action == @selector(newWindow:)) return YES;
     if (item.menu == self.tabMenu) {
         WKWebView *view = item.representedObject;
         NSString *name = view.title.length ? view.title : view.URL.host;
