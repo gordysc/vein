@@ -7,11 +7,17 @@ typedef NS_ENUM(uint8_t, AddressKind) {
 extern AddressKind vein_address_kind(const uint8_t *, size_t);
 
 typedef struct {
+    bool loading;
+    bool has_entry;
+    bool editing;
+} Snapshot;
+
+typedef struct {
     bool reload;
     bool stop;
     bool update_address;
 } Controls;
-extern Controls vein_navigation_controls(bool loading, bool has_entry, bool editing);
+extern Controls vein_navigation_controls(const Snapshot *view);
 
 static AddressKind Classify(NSString *input) {
     NSData *bytes = [input dataUsingEncoding:NSUTF8StringEncoding];
@@ -44,6 +50,7 @@ static void *NavigationContext = &NavigationContext;
 @property(nonatomic) NSButton *forward;
 @property(nonatomic) NSButton *refresh;
 @property(nonatomic) NSProgressIndicator *spinner;
+@property(nonatomic) BOOL syncPending;
 @end
 
 @implementation VeinNavigation
@@ -109,8 +116,12 @@ VEIN_FEATURE(VeinNavigation)
 
 - (Controls)controls {
     WKWebView *view = self.browser.webView;
-    return vein_navigation_controls(view.loading, view.backForwardList.currentItem != nil,
-                                    self.browser.addressField.currentEditor != nil);
+    Snapshot snapshot = {
+        .loading = view.loading,
+        .has_entry = view.backForwardList.currentItem != nil,
+        .editing = self.browser.addressField.currentEditor != nil
+    };
+    return vein_navigation_controls(&snapshot);
 }
 
 - (BOOL)canReload { return self.controls.reload; }
@@ -154,7 +165,12 @@ VEIN_FEATURE(VeinNavigation)
 // Let WebKit finish changing the history list and AppKit finish releasing
 // the field editor. No URL, loading flag or view is captured by this block.
 - (void)scheduleSync {
-    dispatch_async(dispatch_get_main_queue(), ^{ [self sync]; });
+    if (self.syncPending) return;
+    self.syncPending = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        self.syncPending = NO;
+        [self sync];
+    });
 }
 
 - (void)editingEnded:(NSNotification *)notification { [self scheduleSync]; }

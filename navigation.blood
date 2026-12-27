@@ -74,7 +74,14 @@ test "schemes, private paths and malformed addresses stay out of search" {
 
 // A callback is only a signal to sample the selected view. Derive the
 // controls from that snapshot, never from a previous navigation's result.
-@repr(C)
+@repr(C) @derive(Copy)
+pub struct Snapshot {
+    loading: bool
+    has_entry: bool
+    editing: bool
+}
+
+@repr(C) @derive(Copy)
 pub struct Controls {
     reload: bool
     stop: bool
@@ -82,20 +89,20 @@ pub struct Controls {
 }
 
 @export("vein_navigation_controls")
-pub fn controls(loading: bool, has_entry: bool, editing: bool) -> Controls {
+pub fn controls(view: Snapshot) -> Controls {
     Controls {
-        reload: has_entry && !loading
-        stop: loading
-        update_address: !editing
+        reload: view.has_entry && !view.loading
+        stop: view.loading
+        update_address: !view.editing
     }
 }
 
 test "editing owns the address independently of the load controls" {
-    let empty = controls(false, false, false)
+    let empty = controls(loading: false, has_entry: false, editing: false)
     assert !empty.reload && !empty.stop
-    let loading = controls(true, false, true)
+    let loading = controls(loading: true, has_entry: false, editing: true)
     assert loading.stop && !loading.reload && !loading.update_address
-    let finished = controls(false, true, true)
+    let finished = controls(loading: false, has_entry: true, editing: true)
     assert !finished.stop && finished.reload && !finished.update_address
-    assert controls(false, true, false).update_address
+    assert controls(loading: false, has_entry: true, editing: false).update_address
 }
