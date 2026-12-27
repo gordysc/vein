@@ -1,0 +1,83 @@
+# Package Vein for macOS
+
+Vein runs on Apple silicon (arm64) with macOS 15.0 or later. It uses the
+system AppKit and WebKit frameworks. The installed app needs neither Blood
+nor Xcode. **Public distribution is on hold until Developer ID signing and
+notarization can be completed and tested.**
+
+## Build a local test ZIP
+
+Use the [build prerequisites](../README.md#build-and-run) and the complete
+Blood 0.0.25 toolchain, including the notice files beside the compiler.
+From the repository root at a clean, already tagged commit, run the following
+with the actual tag in place of the example.
+
+```sh
+scripts/package.sh v1.2.3
+(cd build && shasum -a 256 -c Vein-1.2.3-macos-arm64-local.zip.sha256)
+```
+
+Expect `Vein-1.2.3-macos-arm64-local.zip: OK`. The ZIP and its SHA-256 file
+are both under `build/`. The ad hoc signature is for testing on the build
+Mac only. Do not distribute the local ZIP or bypass macOS protections.
+
+Tags use `vMAJOR.MINOR.PATCH` with no leading zeros, major 1–9999 and minor
+and patch 0–99. The script checks that the tag resolves to HEAD and rejects
+staged, unstaged and untracked changes. It builds a fresh export of that
+commit, excluding ignored files. The two bundle versions are the tag without
+`v`, and `VeinSourceRevision` records the full commit ID. The app includes
+the Vein icon, `Contents/Resources/LICENSE` and the toolchain notices in
+`Contents/Resources/Blood/`.
+
+`make test` exercises packaging in a temporary local Git repository with
+synthetic tags. It verifies the extracted bundle, its signature, version,
+architecture, notices and checksum. It needs no signing credentials.
+
+## Distribution build for authorized maintainers
+
+Only use this mode when authorized to send the app to Apple. Use a trusted
+checkout and build Mac with Xcode, a Developer ID Application certificate
+and private key in Keychain, and a stored `notarytool` Keychain profile.
+Set `VEIN_SIGNING_IDENTITY` to the identity reference and `VEIN_NOTARY_PROFILE`
+to the profile name in the local environment. Keep passwords, keys, account
+details and service logs out of the repository, command history and CI.
+
+```sh
+scripts/package.sh v1.2.3 --release
+(cd build && shasum -a 256 -c Vein-1.2.3-macos-arm64.zip.sha256)
+```
+
+The script requests a secure timestamp and hardened runtime, checks the
+Developer ID Application signature, submits a ZIP to Apple and waits for
+acceptance. It staples the ticket to the app and creates a new ZIP. It
+extracts that ZIP and checks the signature, ticket and macOS distribution
+assessment before writing the deliverables. It never publishes them. Stop
+on any error. A previous build may still be in the output directory.
+
+## Install, upgrade and remove
+
+1. On a clean supported Mac with normal security settings, download the
+   distribution ZIP and its matching `.sha256` file to the same folder.
+   Run the checksum command above from that folder without `cd build &&`.
+   Stop if verification fails.
+2. Expand the ZIP in Finder. Drag `Vein.app` to Applications and launch it
+   there. If macOS blocks it, stop and report the failure.
+3. To upgrade, quit Vein with Command-Q. Replace the entire app in Applications
+   with the verified new copy. Keep the same macOS account and leave its
+   Library alone.
+4. To uninstall, quit Vein and move the app to the Trash. This leaves user
+   data in place. The V1 profile lives in
+   `~/Library/Application Support/Vein/profile.plist`. WebKit manages site
+   data separately under `~/Library/WebKit/org.gordysc.vein/`. macOS may
+   retain caches and preferences for `org.gordysc.vein`. Removing the app
+   leaves downloaded files where the user saved them.
+
+## Release acceptance check
+
+Use a disposable account on a clean Apple silicon Mac with no developer
+tools. Install a previously signed version as above, open a controlled test
+page, save a recognizable test bookmark and quit. Upgrade to the candidate,
+relaunch, verify the bookmark and load the page again. Quit, uninstall and
+check that the profile remains. Record both versions, macOS version, checksum
+result and any failures. Keep paths and browsing data out of shared logs.
+A local ad hoc build cannot prove this distribution check.
