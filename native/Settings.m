@@ -28,6 +28,17 @@ enum { OpenPermissions = 10, OpenClearData };
 
 @interface VeinSettingsPanel : NSPanel @end
 @implementation VeinSettingsPanel
+// Consume Close before the browser's explicit Close Tab menu target.
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    NSEventModifierFlags modifiers = event.modifierFlags & (NSEventModifierFlagCommand |
+        NSEventModifierFlagOption | NSEventModifierFlagControl | NSEventModifierFlagShift);
+    if (modifiers == NSEventModifierFlagCommand && [event.charactersIgnoringModifiers.lowercaseString isEqual:@"w"]) {
+        [self cancelOperation:nil];
+        return YES;
+    }
+    return [super performKeyEquivalent:event];
+}
+
 // Handle navigation keys that non-text controls pass up the responder chain.
 - (void)keyDown:(NSEvent *)event {
     NSString *key = event.charactersIgnoringModifiers;
@@ -38,6 +49,8 @@ enum { OpenPermissions = 10, OpenClearData };
         else [self selectNextKeyView:nil];
     } else if ([key isEqual:@" "] && [self.firstResponder isKindOfClass:NSButton.class]) {
         if (!event.isARepeat) [(NSButton *)self.firstResponder performClick:nil];
+    } else if ([key isEqual:@"\r"]) {
+        [self.sheetParent endSheet:self returnCode:NSModalResponseOK];
     } else if ([key isEqual:@"\033"]) {
         [self cancelOperation:nil];
     } else {
@@ -50,7 +63,7 @@ enum { OpenPermissions = 10, OpenClearData };
 }
 @end
 
-@interface VeinSettings ()
+@interface VeinSettings () <NSMenuItemValidation>
 @property(nonatomic, weak) VeinBrowser *browser;
 @property(nonatomic) NSPanel *panel;
 @property(nonatomic) NSButton *startup;
@@ -82,6 +95,10 @@ VEIN_FEATURE(VeinSettings)
                                                   name:name object:nil];
     }
     return self;
+}
+
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    return !self.browser.window.attachedSheet;
 }
 
 - (void)showAbout:(id)sender {
@@ -143,9 +160,13 @@ static NSTextField *Hint(NSString *text) {
     title.font = [NSFont boldSystemFontOfSize:18];
     NSTextField *startupHint = Hint(@"On the next launch, reopen regular tabs instead of starting fresh. If Vein quit unexpectedly, it asks first.");
     NSTextField *searchHint = Hint(@"Applies to the next search in every window. Vein sends terms only when you submit them. Choose Search Off for addresses only.");
-    NSTextField *privacyHint = Hint(persistent
-        ? @"Review saved camera and microphone decisions or choose which browsing records and site data to remove."
-        : @"Preferences are shared. Open a regular window to manage saved permissions and browsing data.");
+    NSString *privacy = @"Review saved camera and microphone decisions or choose which browsing records and site data to remove.";
+    if (self.browser.privateBrowsing) {
+        privacy = @"Preferences are shared. Open a regular window to manage saved permissions and browsing data.";
+    } else if (!persistent) {
+        privacy = @"Saved permissions and browsing data are unavailable while Vein is using a temporary profile.";
+    }
+    NSTextField *privacyHint = Hint(privacy);
     NSStackView *buttons = [NSStackView stackViewWithViews:@[self.defaults, [NSView new], done]];
     NSStackView *stack = [NSStackView stackViewWithViews:@[
         title, self.startup, startupHint,
@@ -165,6 +186,8 @@ static NSTextField *Hint(NSString *text) {
                                             styleMask:NSWindowStyleMaskTitled
                                               backing:NSBackingStoreBuffered defer:NO];
     self.panel.title = @"Settings";
+    self.panel.preventsApplicationTerminationWhenModal = NO;
+    self.panel.hidesOnDeactivate = NO;
     self.panel.contentView = stack;
     self.panel.initialFirstResponder = self.startup;
     [self.panel recalculateKeyViewLoop];
@@ -174,7 +197,6 @@ static NSTextField *Hint(NSString *text) {
     NSWindow *window = self.browser.window;
     if (window.attachedSheet) return;
     if (!self.panel) [self buildPanel];
-    [self refresh:nil];
     dispatch_block_t restoreFocus = VeinCaptureFocus(self.browser);
     [window beginSheet:self.panel completionHandler:^(NSModalResponse result) {
         // AppKit still reports Settings as the attached sheet in this callback.
@@ -191,6 +213,7 @@ static NSTextField *Hint(NSString *text) {
             }
         });
     }];
+    [self refresh:nil];
     [self.panel makeFirstResponder:self.startup];
 }
 
@@ -210,12 +233,13 @@ static NSTextField *Hint(NSString *text) {
     [self.search selectItemAtIndex:[self.search indexOfItemWithRepresentedObject:provider]];
     self.defaults.enabled = !startupError && !searchError;
     if (!failure && !self.defaults.enabled) {
-        failure = @"Couldn’t read saved preferences. Check the settings before continuing.";
+        failure = startupError ? @"Couldn’t read saved preferences. Check your profile and reopen Settings."
+                               : @"Couldn’t read the search provider. Choose a provider or Search Off to save a new setting.";
     }
     self.status.stringValue = failure ?: DefaultsHelp;
     self.status.textColor = failure ? NSColor.systemRedColor : NSColor.secondaryLabelColor;
     if (failure) {
-        NSAccessibilityPostNotificationWithUserInfo(self.status, NSAccessibilityAnnouncementRequestedNotification,
+        NSAccessibilityPostNotificationWithUserInfo(NSApp, NSAccessibilityAnnouncementRequestedNotification,
             @{NSAccessibilityAnnouncementKey: failure, NSAccessibilityPriorityKey: @(NSAccessibilityPriorityHigh)});
     }
 }
