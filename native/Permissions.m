@@ -329,6 +329,9 @@ invalid:
 - (void)grant:(Devices)devices {
     self.granted |= devices;
     self.starting |= devices & ~ActiveDevices(self.owner);
+    // Device startup can fail without a KVO change. Let the user revoke
+    // the pending grant without guessing when a late start is safe.
+    [self refreshCapture:self.owner];
 }
 
 - (void)stopCapture:(id)sender {
@@ -344,6 +347,7 @@ invalid:
     Devices granted = self.granted;
     self.owner = nil;
     self.granted = self.starting = 0;
+    if (view == self.browser.webView && !ActiveDevices(view)) self.stopButton.hidden = YES;
     NSAlert *prompt = self.prompt;
     void (^finish)(WKPermissionDecision) = self.reply;
     self.prompt = nil;
@@ -386,8 +390,9 @@ static char CaptureObserver;
     // A delayed start after Stop, a switch or revocation must not restore capture.
     Devices allowed = view == self.owner ? self.granted : 0;
     if (view == self.browser.webView) {
-        self.stopButton.hidden = !active;
-        if (active) self.stopButton.title = [@"Stop " stringByAppendingString:DeviceName(active)];
+        Devices stoppable = active | (view == self.owner ? self.starting : 0);
+        self.stopButton.hidden = !stoppable;
+        if (stoppable) self.stopButton.title = [@"Stop " stringByAppendingString:DeviceName(stoppable)];
     }
     if (active & ~allowed & Camera) [view setCameraCaptureState:WKMediaCaptureStateNone completionHandler:nil];
     if (active & ~allowed & Microphone) [view setMicrophoneCaptureState:WKMediaCaptureStateNone completionHandler:nil];

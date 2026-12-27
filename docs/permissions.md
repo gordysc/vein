@@ -22,7 +22,8 @@ uncommitted pages, origin mismatches and overlapping prompts.
   Vein asks again on the next eligible request. If you pressed **Stop**,
   the current page stays blocked until a new document loads.
 - The toolbar shows **Stop camera**, **Stop microphone** or **Stop camera
-  and microphone** for active or muted capture. Stopping ends capture in
+  and microphone** while capture is starting, active or muted. Use it to
+  cancel access even if the device fails to start. Stopping ends capture in
   this tab and blocks those devices until the next document commits, even
   if the site has a saved Allow. A failed navigation keeps the block in
   effect. macOS can still block access. Check

@@ -219,8 +219,17 @@ void VeinTest(VeinBrowser *browser) {
     CHECK([permissions canTransferWebView:(id)a]);
     Request(a, camera, YES); Expect(WKPermissionDecisionGrant);
     CHECK(![permissions canTransferWebView:(id)a]);
-    a.cameraCaptureState = WKMediaCaptureStateActive;
+    // A grant can be followed by device failure and no KVO change.
     NSButton *stop = host.trailingControls.arrangedSubviews.firstObject;
+    CHECK(!stop.hidden && [stop.title containsString:@"camera"]);
+    [stop performClick:nil];
+    CHECK(stop.hidden && [permissions canTransferWebView:(id)a]);
+    Request(a, camera, YES); Expect(WKPermissionDecisionDeny);
+    a.cameraCaptureState = WKMediaCaptureStateActive;
+    CHECK(stop.hidden && a.cameraCaptureState == WKMediaCaptureStateNone);
+    [permissions webView:(id)a didCommitNavigation:nil];
+    Request(a, camera, YES); Expect(WKPermissionDecisionGrant);
+    a.cameraCaptureState = WKMediaCaptureStateActive;
     CHECK(!stop.hidden && [stop.title containsString:@"camera"]);
     [stop performClick:nil];
     CHECK(stop.hidden && a.cameraCaptureState == WKMediaCaptureStateNone);

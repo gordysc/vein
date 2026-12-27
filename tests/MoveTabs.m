@@ -141,6 +141,37 @@ static void CheckClosingDestination(VeinBrowser *source) {
     CHECK(source.webView == page && [Tabs(source).webViews isEqual:@[page]]);
 }
 
+// The source can become busy during destination registration, before
+// detachment. Only a window still dedicated to this move should go away.
+static void CheckInterruptedMove(VeinBrowser *source, BOOL reuse) {
+    WKWebView *page = source.webView;
+    NSWindow *sheet = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 160, 80)
+        styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+    __block VeinBrowser *opened = nil;
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    id token = [center addObserverForName:@"VeinOpenBrowsersDidChange" object:nil queue:nil
+                               usingBlock:^(NSNotification *note) {
+        if (opened || VeinBrowser.regularWindows.count != 2) return;
+        opened = VeinBrowser.regularWindows.firstObject;
+        if (reuse) [Tabs(opened) openRequest:nil background:YES];
+        [source.window beginSheet:sheet completionHandler:nil];
+    }];
+    CHECK(![Tabs(source) moveWebView:page toBrowser:nil]);
+    [center removeObserver:token];
+    CHECK(opened && source.window.attachedSheet == sheet);
+    CHECK(source.webView == page && [Tabs(source).webViews isEqual:@[page]]);
+    if (reuse) {
+        CHECK(Tabs(opened).webViews.count == 2);
+        [opened.window close];
+    } else {
+        CHECK(!opened.webView && !opened.window.visible);
+    }
+    CHECK([VeinBrowser.regularWindows isEqual:@[source]]);
+    [source.window endSheet:sheet];
+    WAIT(!source.window.attachedSheet);
+    Activate(source);
+}
+
 static void CheckRestore(void) {
     WAIT(VeinBrowser.regularWindows.count == 2);
     VeinBrowser *target = VeinBrowser.regularWindows.firstObject;
@@ -225,6 +256,8 @@ void VeinTest(VeinBrowser *browser) {
     WKWebView *editor = browser.webView;
     WAIT(!editor.loading);
     CheckCapture(browser, command);
+    CheckInterruptedMove(browser, NO);
+    CheckInterruptedMove(browser, YES);
     [editor loadRequest:Request(@"back")];
     WAIT(!editor.loading && [editor.title isEqual:@"/back"]);
     [editor loadRequest:Request(@"editor")];

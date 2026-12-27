@@ -120,6 +120,7 @@ static void ScrollAtEdge(NSView *strip, NSPoint point, NSTimeInterval elapsed, N
             [before addObject:view];
         }
     }
+    __weak WKWebView *selection = tabs.browser.webView;
     NSPoint origin = strip.visibleRect.origin;
     NSPoint point = event.locationInWindow;
     CGFloat grab = [tab convertPoint:point fromView:nil].x;
@@ -180,7 +181,8 @@ static void ScrollAtEdge(NSView *strip, NSPoint point, NSTimeInterval elapsed, N
         }
         tabs.dragging = NO;
         [tabs layoutTabs];
-        if (!dropped) [strip scrollPoint:origin];
+        // If the selected page closed, keep its replacement in view.
+        if (!dropped && selection == tabs.browser.webView) [strip scrollPoint:origin];
     }
 }
 
@@ -606,8 +608,13 @@ VEIN_FEATURE(VeinTabs)
     // either selection. Recheck ownership before detaching anything.
     VeinTabs *target = [destination featureOfClass:VeinTabs.class];
     VeinTab *tab = [self tabForView:view];
-    if (!target || !tab) return NO;
-    return [source transferWebView:view toBrowser:destination updateTabs:^{
+    // Only the original, unused start page belongs to this operation.
+    // Another command may have claimed the window while it was opening.
+    if (placeholder && (destination.webView != placeholder || target.webViews.count != 1 ||
+        [target isPinnedWebView:placeholder] || destination.addressField.stringValue.length ||
+        placeholder.canGoBack || (placeholder.URL && ![destination isStartPage:placeholder.URL]))) return NO;
+
+    BOOL moved = target && tab && [source transferWebView:view toBrowser:destination updateTabs:^{
         NSUInteger index = [self->_tabs indexOfObjectIdenticalTo:tab];
         [tab removeFromSuperview];
         [self->_tabs removeObjectAtIndex:index];
@@ -624,6 +631,10 @@ VEIN_FEATURE(VeinTabs)
         [self tabsChanged];
         [target tabsChanged];
     }];
+    if (!moved && placeholder && [destination canTransferWebView:placeholder]) {
+        [destination.window performClose:nil];
+    }
+    return moved;
 }
 
 - (void)closeWebView:(WKWebView *)view {

@@ -167,8 +167,9 @@ that window open until they [finish](#finish-downloads).
 Moves are limited to regular windows. If the command is dimmed, check
 both windows for open dialogs, active camera or microphone use and
 full-screen video. If you allowed camera or microphone access but the
-device never started, switch to another tab and back to clear the
-pending request. Navigating to another page also clears it.
+device never started, use **Stop camera** or **Stop microphone** in
+the toolbar to cancel the pending request. You can then move the tab
+without leaving the page.
 
 Pins stay together at the left. Drag within a group or Control-click and
 choose **Move Tab Left** or **Move Tab Right**. Unpinning places the tab
