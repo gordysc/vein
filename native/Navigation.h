@@ -16,6 +16,8 @@ NS_ASSUME_NONNULL_BEGIN
 + (nullable NSURL *)URLForAddress:(NSString *)address;
 - (BOOL)openURL:(NSURL *)url;
 
+// True only after an address edit. Focus alone still follows navigation.
+@property(nonatomic, readonly) BOOL editing;
 @property(nonatomic, readonly) BOOL canGoBack;
 @property(nonatomic, readonly) BOOL canGoForward;
 @property(nonatomic, readonly) BOOL canReload;

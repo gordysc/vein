@@ -189,6 +189,22 @@ void VeinTest(VeinBrowser *browser) {
     Choose(window, @"Cancel");
     CHECK([view.URL isEqual:start]);
     RetryLeave(view);
+
+    // Menu tracking and accessibility actions can bypass the window's
+    // event monitor. Each explicit command should be able to ask again.
+    NSMenu *menu = [NSApp.mainMenu itemWithTitle:@"View"].submenu;
+    NSMenuItem *reload = [menu itemWithTitle:@"Reload Page"];
+    CHECK(reload);
+    for (int attempt = 0; attempt < 2; attempt++) {
+        WAIT(!view.loading);
+        [menu update];
+        CHECK(reload.enabled);
+        [menu performActionForItemAtIndex:[menu indexOfItem:reload]];
+        Choose(window, @"Cancel");
+        CHECK([Evaluate(view, @"document.querySelector('input').value") isEqual:@"x"]);
+    }
+    Evaluate(view, @"document.title='Retry'");
+    RetryLeave(view);
     [tabs closeWebView:view];
     Choose(window, @"Cancel");
     CHECK(browser.webView == view);

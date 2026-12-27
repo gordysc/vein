@@ -17,6 +17,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 + (void)registerFeature:(Class<VeinFeature>)feature;
 - (void)focusAddress;
+// Explicit browser commands only, never page requests or redirects.
+- (void)prepareForNavigationCommand;
 - (nullable id)featureOfClass:(Class)featureClass;
 - (WKWebView *)newWebView;
 - (WKWebView *)newWebViewWithConfiguration:(WKWebViewConfiguration *)configuration;
@@ -39,6 +41,7 @@ NS_ASSUME_NONNULL_BEGIN
 // Return YES to take responsibility for the initial or submitted load.
 - (BOOL)openInitialPage;
 - (BOOL)submitAddress:(NSString *)address;
+- (void)willPerformNavigationCommand;
 - (BOOL)windowShouldClose;
 // One owner across all windows. Handles Quit instead of windowShouldClose.
 // If returning NSTerminateLater, reply to NSApp once for the entire app.

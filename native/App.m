@@ -13,22 +13,10 @@ static NSMenu *addMenu(NSString *title) {
 @implementation VeinApp
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
+    // Keep Quit available until a browser installs its own menu.
     NSApp.mainMenu = [NSMenu new];
     NSMenu *app = addMenu(@"Vein");
     [app addItemWithTitle:@"Quit Vein" action:@selector(terminate:) keyEquivalent:@"q"];
-
-    NSMenu *file = addMenu(@"File");
-    [file addItemWithTitle:@"Open Location…" action:@selector(openLocation:) keyEquivalent:@"l"];
-    [file addItemWithTitle:@"Close Window" action:@selector(performClose:) keyEquivalent:@"w"];
-
-    NSMenu *edit = addMenu(@"Edit");
-    [edit addItemWithTitle:@"Undo" action:@selector(undo:) keyEquivalent:@"z"];
-    [edit addItemWithTitle:@"Redo" action:@selector(redo:) keyEquivalent:@"Z"];
-    [edit addItem:NSMenuItem.separatorItem];
-    [edit addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"];
-    [edit addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
-    [edit addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
-    [edit addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
 
     self.browser = [VeinBrowser new];
     [self.browser showWindow:nil];
