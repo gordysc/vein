@@ -18,11 +18,12 @@ Package {
                 "native/Contexts.m"
                 "native/Session.m"
                 "native/Menus.m"
+                "native/Permissions.m"
                 "native/Find.m"
                 "native/Transfers.m"
             ]
             c_flags: ["-fobjc-arc"]
-            frameworks: ["AppKit", "WebKit", "Foundation"]
+            frameworks: ["AppKit", "WebKit", "Foundation", "AVFoundation"]
         }
     }
 }

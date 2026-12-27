@@ -49,6 +49,10 @@
     </array>
     <key>CFBundleVersion</key>
     <string>1</string>
+    <key>NSCameraUsageDescription</key>
+    <string>Vein uses the camera for websites you allow to capture video.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Vein uses the microphone for websites you allow to capture audio.</string>
     <key>NSAppTransportSecurity</key>
     <dict>
         <key>NSAllowsArbitraryLoadsInWebContent</key>

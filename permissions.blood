@@ -1,0 +1,51 @@
+namespace vein.permissions
+
+// Camera is bit 1, microphone bit 2. A combined request is atomic.
+// Return 0 to deny, 1..3 to ask for just the missing permissions, 4 to grant.
+@export("vein_permission_decision")
+pub fn decision(request: u8, foreground: bool, system_ok: bool, saved_allow: u8, saved_deny: u8) -> u8 {
+    if request == 0 || request > 3 || !foreground || !system_ok {
+        return 0
+    }
+    if (request & saved_deny) != 0 {
+        return 0
+    }
+    let missing = request ^ (request & saved_allow)
+    if missing == 0 { 4 } else { missing }
+}
+
+// A changed request invalidates the sheet, even if another window has
+// granted access in the meantime. Dismissal has no durable effect.
+@export("vein_permission_reply")
+pub fn reply(asked: u8, current: u8, allow: bool, deny: bool, remember: bool, persistent: bool) -> u8 {
+    if asked == 0 || asked > 3 || asked != current || allow == deny { return 0 }
+    if remember && persistent { return if allow { 3 } else { 2 } }
+    if allow { 1 } else { 0 }
+}
+
+test "media permissions require a supported foreground request and no OS veto" {
+    assert decision(0, true, true, 3, 0) == 0
+    assert decision(4, true, true, 3, 0) == 0
+    assert decision(1, false, true, 1, 0) == 0
+    assert decision(2, true, false, 2, 0) == 0
+}
+
+test "only saved permissions for the requested devices count" {
+    assert decision(1, true, true, 0, 0) == 1
+    assert decision(2, true, true, 1, 0) == 2
+    assert decision(1, true, true, 1, 2) == 4
+    assert decision(3, true, true, 1, 0) == 2
+    assert decision(3, true, true, 0, 0) == 3
+    assert decision(3, true, true, 3, 0) == 4
+    assert decision(3, true, true, 1, 2) == 0
+}
+
+test "only an explicit current decision in a normal tab can be remembered" {
+    assert reply(1, 0, true, false, true, true) == 0
+    assert reply(3, 1, true, false, true, true) == 0
+    assert reply(2, 2, false, false, true, true) == 0
+    assert reply(2, 2, true, false, true, false) == 1
+    assert reply(2, 2, true, false, false, true) == 1
+    assert reply(2, 2, false, true, true, true) == 2
+    assert reply(2, 2, true, false, true, true) == 3
+}
