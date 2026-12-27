@@ -27,11 +27,13 @@ class Page(BaseHTTPRequestHandler):
             except (ConnectionResetError, TimeoutError):
                 pass
             return
-        if self.path == "/history":
-            if getattr(self.server, "visited", False):
+        # Keep the site offline during Back, including on WebKit versions
+        # that refetch the retained page to restore the history cursor.
+        if self.path in ("/history", "/page11"):
+            if self.path in visited:
                 self.close_connection = True
                 return
-            self.server.visited = True
+            visited.add(self.path)
         if self.path == "/redirect":
             return self.redirect("/next")
         if self.path == "/external":
@@ -82,6 +84,7 @@ class Page(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
+visited = set()
 with serve(Page) as first, serve(Page) as second:
     site, identity = first.rstrip("/"), second.rstrip("/")
     sys.exit(subprocess.call(sys.argv[1:], env=dict(os.environ, VEIN_CONTEXT_URL=site)))

@@ -1,12 +1,19 @@
 #import "TestApp.h"
 #import "Tabs.h"
+#import "HistoryCursor.h"
+#import "Trust.h"
 #import <objc/runtime.h>
 
-#define CHECK(c) do { if (!(c)) { fprintf(stderr, "Contexts check failed at line %d: %s\n", __LINE__, #c); exit(1); } } while (0)
-#define WAIT(c) do { NSDate *end = [NSDate dateWithTimeIntervalSinceNow:5]; while (!(c)) { \
-    CHECK(end.timeIntervalSinceNow > 0); \
+// CI keeps the numeric line only. The assertion stays in the local log.
+#define CHECK_AT(c, line) do { if (!(c)) { \
+    fprintf(stderr, "Contexts check failed at line %d\nAssertion: %s\n", line, #c); exit(1); \
+} } while (0)
+#define CHECK(c) CHECK_AT(c, __LINE__)
+#define WAIT_AT(c, line) do { NSDate *end = [NSDate dateWithTimeIntervalSinceNow:5]; while (!(c)) { \
+    CHECK_AT(end.timeIntervalSinceNow > 0, line); \
     [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]]; \
 } } while (0)
+#define WAIT(c) WAIT_AT(c, __LINE__)
 
 // Substitute only the app-launch boundary. Even if cancellation regresses,
 // this test cannot invoke the user's mail client.
@@ -59,11 +66,12 @@ static NSView *Find(NSView *view, NSString *label, BOOL button) {
     return nil;
 }
 
-static void Choose(NSWindow *window, NSString *label) {
-    WAIT(Find(window.attachedSheet.contentView, label, YES));
+#define Choose(window, label) ChooseAt(window, label, __LINE__)
+static void ChooseAt(NSWindow *window, NSString *label, int line) {
+    WAIT_AT(Find(window.attachedSheet.contentView, label, YES), line);
     NSWindow *sheet = window.attachedSheet;
     [(NSButton *)Find(sheet.contentView, label, YES) performClick:nil];
-    WAIT(window.attachedSheet != sheet);
+    WAIT_AT(window.attachedSheet != sheet, line);
 }
 
 static id Evaluate(WKWebView *view, NSString *script) {
@@ -218,6 +226,11 @@ void VeinTest(VeinBrowser *browser) {
     Choose(window, @"Leave");
     WAIT(!view.loading);
     RetryLeave(view);
+    WAIT([browser.addressField.stringValue isEqual:start.absoluteString]);
+    CHECK([Evaluate(view, @"location.href") isEqual:start.absoluteString]);
+    CHECK([Evaluate(view, @"document.querySelector('input').value") isEqual:@"x"]);
+    VeinTrust *trust = [browser featureOfClass:VeinTrust.class];
+    CHECK([[trust committedURLForWebView:view] isEqual:start]);
 
     // Navigate the edited opener while a different origin still has focus.
     Evaluate(view, @"window.hold=true;"
@@ -301,15 +314,47 @@ void VeinTest(VeinBrowser *browser) {
         WAIT(!other.loading && [other.URL isEqual:url]);
     }
     ContextObserver *secondObserver = [second featureOfClass:ContextObserver.class];
+    NSURL *retained = other.URL;
+    Evaluate(other, @"window.retainedDocument = true");
     WKNavigation *interrupted = [other goToBackForwardListItem:item];
     CHECK(interrupted);
-    WAIT(secondObserver.failed == interrupted && !other.loading);
+    WAIT(secondObserver.failed == interrupted);
+    WAIT(!other.loading);
     CHECK([other.URL.path isEqual:@"/page11"]);
+    CHECK(other.hidden);
+    CHECK(Find(other.superview, @"Retry", YES));
+    CHECK(Find(other.superview, history.absoluteString, NO));
+    NSButton *back = (NSButton *)Find(other.superview, @"Back", YES);
+    CHECK(back.enabled);
+    [back performClick:nil];
+    WAIT(!other.hidden);
+    WAIT(!other.loading);
+    WAIT([second.addressField.stringValue isEqual:retained.absoluteString]);
+    VeinTrust *secondTrust = [second featureOfClass:VeinTrust.class];
+    CHECK([[secondTrust committedURLForWebView:other] isEqual:retained]);
+    CHECK([Evaluate(other, @"window.retainedDocument") boolValue]);
+    CHECK([Evaluate(other, @"location.href") isEqual:retained.absoluteString]);
     Edit(other);
     Evaluate(other, @"document.getElementById('leave').href='/history#section'");
-    Click(other, 5);
-    WAIT(Find(second.window.attachedSheet.contentView, @"Leave", YES));
+    // Make the link look like a fragment of the failed destination to
+    // Vein, regardless of when this WebKit version restores its cursor.
+    WithHistoryCursor(other.backForwardList, item, ^{
+        Click(other, 5);
+        WAIT(Find(second.window.attachedSheet.contentView, @"Leave", YES));
+    });
     Choose(second.window, @"Cancel");
+    CHECK([Evaluate(other, @"document.querySelector('input').value") isEqual:@"x"]);
+    // Retry via an accessibility action dispatches no mouse or key event.
+    // Ask again before leaving the unsaved edit after a failed request.
+    [second prepareForNavigationCommand];
+    CHECK([other loadRequest:[NSURLRequest requestWithURL:history]]);
+    Choose(second.window, @"Leave");
+    WAIT(other.hidden);
+    WAIT(Find(other.superview, @"Retry", YES));
+    [(NSButton *)Find(other.superview, @"Retry", YES) performClick:nil];
+    Choose(second.window, @"Cancel");
+    CHECK(!other.hidden);
+    CHECK([Evaluate(other, @"window.retainedDocument") boolValue]);
     CHECK([Evaluate(other, @"document.querySelector('input').value") isEqual:@"x"]);
     RequestQuit(second.window, YES);
 }

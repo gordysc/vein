@@ -140,7 +140,7 @@ VEIN_FEATURE(VeinTransfers)
 - (void)hideDownloads:(id)sender {
     self.shelf.hidden = YES;
     if (self.restoreFocus) self.restoreFocus();
-    else [self.browser.window makeFirstResponder:self.browser.webView];
+    else if (!self.browser.webView.hidden) [self.browser.window makeFirstResponder:self.browser.webView];
     self.restoreFocus = nil;
 }
 

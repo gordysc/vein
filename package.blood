@@ -15,6 +15,7 @@ Package {
                 "native/Profile.m"
                 "native/Media.m"
                 "native/Trust.m"
+                "native/Errors.m"
                 "native/Navigation.m"
                 "native/History.m"
                 "native/Tabs.m"

@@ -2,6 +2,10 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+// The object is the WKWebView receiving a browser navigation command.
+// Same-document traversals may not reach the navigation delegate.
+FOUNDATION_EXPORT NSNotificationName const VeinNavigationRequested;
+
 // Object is the originating WKWebView. Only trusted input and accepted
 // user commands rearm prompts. Navigation alone is not interaction.
 FOUNDATION_EXPORT NSNotificationName const VeinUserInteraction;

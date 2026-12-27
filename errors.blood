@@ -1,0 +1,72 @@
+namespace vein
+
+// The bridge passes NSURLErrorDomain codes, or zero for other failures.
+// Empty text suppresses cancellation. No part of the copy comes from a page.
+@export("vein_failure_text")
+priv fn failure_text(url_error: i64, renderer: bool, detail: bool) -> std.ffi.CStr {
+    if renderer {
+        return if detail { c"Reload this page to start a new web process." }
+            else { c"The page stopped working" }
+    }
+    if url_error == -999 || url_error == -1012 { return c"" }
+    if url_error == -1009 {
+        return if detail { c"Check your internet connection, then try again." }
+            else { c"You’re offline" }
+    }
+    if url_error == -1003 || url_error == -1006 {
+        return if detail { c"Check the spelling of the website address." }
+            else { c"Server not found" }
+    }
+    if url_error == -1001 {
+        return if detail { c"The server took too long to respond. Try again in a moment." }
+            else { c"The request timed out" }
+    }
+    if detail { c"Check the address and your connection, then try again." }
+    else { c"The page couldn’t load" }
+}
+
+// Keep Retry on the selected history item when WebKit has already moved
+// the cursor. A failed form submission must never become a new GET.
+@export("vein_retry_action")
+priv fn retry_action(get: bool, provisional: bool, history: bool) -> u8 {
+    if !get { return 0 }             // Back only
+    if !provisional { return 1 }     // Reload the committed page
+    if history { return 2 }          // Revisit the selected history item
+    3                                // Open the attempted destination
+}
+
+// Back may dismiss a provisional failure only while the old page is
+// alive. For a failed form with no live document, Back goes to Start.
+@export("vein_offer_back")
+priv fn offer_back(get: bool, provisional: bool, live: bool) -> bool {
+    !get || (provisional && live)
+}
+
+test "a second failure after a crash cannot offer a dead page" {
+    assert offer_back(true, true, true)
+    assert !offer_back(true, true, false)
+    assert !offer_back(true, false, true)
+    assert offer_back(false, true, false)
+}
+
+test "offline, DNS, timeout and connection failures give different advice" {
+    assert failure_text(-1009, false, false).to_str()? == "You’re offline"
+    assert failure_text(-1003, false, false).to_str()? == "Server not found"
+    assert failure_text(-1006, false, false).to_str()? == "Server not found"
+    assert failure_text(-1001, false, false).to_str()? == "The request timed out"
+    assert failure_text(-1004, false, false).to_str()? == "The page couldn’t load"
+}
+
+test "Stop and authentication cancellation are silent" {
+    assert failure_text(-999, false, false).len() == 0
+    assert failure_text(-1012, false, false).len() == 0
+}
+
+test "retry preserves history and never turns a form submission into a GET" {
+    assert retry_action(false, true, false) == 0
+    assert retry_action(false, false, false) == 0
+    assert retry_action(true, false, false) == 1
+    assert retry_action(true, true, true) == 2
+    assert retry_action(true, true, false) == 3
+    assert failure_text(0, true, false).to_str()? == "The page stopped working"
+}
