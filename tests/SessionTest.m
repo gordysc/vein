@@ -38,6 +38,11 @@ static BOOL Loaded(WKWebView *view, NSString *path) {
     return !view.loading && [view.title isEqual:Request(path).URL.path] && [view.URL isEqual:Request(path).URL];
 }
 
+static BOOL Deferred(VeinTabs *tabs, NSUInteger index, NSString *path) {
+    WKWebView *view = tabs.webViews[index];
+    return !view.loading && !view.URL && [[tabs deferredURLForWebView:view] isEqual:Request(path).URL];
+}
+
 static NSButton *Button(NSView *view, NSString *title) {
     if ([view isKindOfClass:NSButton.class] && [[(NSButton *)view title] isEqual:title]) return (id)view;
     for (NSView *child in view.subviews) {
@@ -251,7 +256,7 @@ static void CheckNavigations(VeinBrowser *browser, VeinTabs *tabs, VeinSession *
     CHECK(session.canReopenClosedTab);
 }
 
-static void CheckWindows(VeinBrowser *front) {
+static void CheckWindows(VeinBrowser *front, BOOL restored) {
     WAIT(VeinBrowser.openBrowsers.count == 3 && VeinBrowser.regularWindows.firstObject == front);
     CHECK(!NSApp.mainWindow || NSApp.mainWindow == front.window);
     NSArray *windows = VeinBrowser.regularWindows;
@@ -262,7 +267,9 @@ static void CheckWindows(VeinBrowser *front) {
     VeinBrowser *middle = windows[1], *back = windows[2];
     VeinTabs *tabs = [middle featureOfClass:VeinTabs.class];
     CHECK(tabs.webViews.count == 2 && middle.webView == tabs.webViews[0]);
-    WAIT(Loaded(middle.webView, @"/middle") && Loaded(tabs.webViews[1], @"/background"));
+    WAIT(Loaded(middle.webView, @"/middle"));
+    if (restored) CHECK(Deferred(tabs, 1, @"/background"));
+    else CHECK(Loaded(tabs.webViews[1], @"/background"));
     VeinTabs *backTabs = [back featureOfClass:VeinTabs.class];
     CHECK(backTabs.webViews.count == 1);
     WAIT(Loaded(back.webView, @"/back"));
@@ -285,15 +292,15 @@ static void CheckPending(VeinBrowser *browser, VeinTabs *tabs, NSString *phase) 
         CHECK(tabs.webViews.count == 2 && !Saved(@"/three"));
     } else {
         WAIT(tabs.webViews.count == 4);
-        WAIT(Loaded(tabs.webViews[cold ? 1 : 0], @"/three") &&
-             Loaded(tabs.webViews[2], @"/one") && Loaded(tabs.webViews[3], @"/two"));
+        CHECK(Deferred(tabs, cold ? 1 : 0, @"/three") &&
+              Deferred(tabs, 2, @"/one") && Deferred(tabs, 3, @"/two"));
     }
     CHECK(browser.webView == external && Loaded(external, @"/external"));
     if (discard) {
         CHECK(VeinBrowser.openBrowsers.count == 1);
         return;
     }
-    CheckWindows(browser);
+    CheckWindows(browser, YES);
     VeinSession *session = [browser featureOfClass:VeinSession.class];
     CHECK([session clearRecoveryData:NULL]);
     // Changing focus and closing other windows cannot repopulate cleared data.
@@ -389,7 +396,8 @@ static void CheckRestored(VeinBrowser *browser, VeinTabs *tabs) {
     WAIT(tabs.webViews.count == 3);
     NSArray *views = tabs.webViews;
     CHECK(browser.webView == views[2]);
-    WAIT(Loaded(views[0], @"/three") && Loaded(views[1], @"/one") && Loaded(views[2], @"/two"));
+    WAIT(Loaded(views[2], @"/two"));
+    CHECK(Deferred(tabs, 0, @"/three") && Deferred(tabs, 1, @"/one"));
     CHECK([Snapshot()[@"clean"] isEqual:@NO]);
 }
 
@@ -463,7 +471,7 @@ void VeinTest(VeinBrowser *browser) {
             [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidBecomeMainNotification
                                                                object:browser.window];
         }
-        CheckWindows(browser);
+        CheckWindows(browser, NO);
         CHECK(Saved(@"/two") && Saved(@"/middle") && Saved(@"/back"));
         // A cancelled Quit must leave both the live pages and recovery active.
         cancelQuit = YES;
@@ -472,7 +480,7 @@ void VeinTest(VeinBrowser *browser) {
         [middle selectWebView:background];
         CHECK([Snapshot()[@"windows"][1][@"selected"] isEqual:@1]);
         [middle selectWebView:middle.webViews[0]];
-        CheckWindows(browser);
+        CheckWindows(browser, NO);
         // Quit with a private window and a sheet in front.
         // A late external link must not replace the saved layout.
         VeinBrowser *private = [VeinPrivate openWindow];
@@ -500,7 +508,7 @@ void VeinTest(VeinBrowser *browser) {
     } else if ([phase isEqual:@"interrupt"]) {
         CHECK([settings restoreOnStartup:NULL]);
         CheckRestored(browser, tabs);
-        CheckWindows(browser);
+        CheckWindows(browser, YES);
         Interrupt();
     } else if ([phase isEqual:@"restore"] || [phase isEqual:@"discard"]) {
         BOOL restore = [phase isEqual:@"restore"];
@@ -511,7 +519,7 @@ void VeinTest(VeinBrowser *browser) {
         WAIT(!browser.window.attachedSheet);
         if (restore) {
             CheckRestored(browser, tabs);
-            CheckWindows(browser);
+            CheckWindows(browser, YES);
             Interrupt(); // A second interruption must also require a decision.
         }
         WAIT(!Snapshot() && [browser isStartPage:browser.webView.URL]);

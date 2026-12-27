@@ -13,6 +13,11 @@ NS_ASSUME_NONNULL_BEGIN
 @interface VeinTabs : NSObject <VeinFeature>
 // Snapshot in strip order, including the selected tab.
 @property(nonatomic, readonly, copy) NSArray<WKWebView *> *webViews;
+- (NSString *)titleForWebView:(WKWebView *)view;
+
+// Install validated session destinations without navigating. Reuse the
+// empty startup tab for the first address when available. Select afterward.
+- (NSArray<WKWebView *> *)restoreURLs:(NSArray<NSURL *> *)urls reusing:(nullable WKWebView *)initial;
 
 // A nil request opens the start page. A foreground start page focuses
 // the address field. A background tab leaves selection and focus alone.
@@ -38,7 +43,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (nullable NSStackView *)accessoriesForWebView:(WKWebView *)view;
 @end
 
-// Object is the VeinTabs instance. Posted after insertion, move or close.
+// Object is the VeinTabs instance. Posted after insertion, move, close or
+// a change to a saved destination.
 FOUNDATION_EXPORT NSNotificationName const VeinTabsDidChangeNotification;
 
 NS_ASSUME_NONNULL_END

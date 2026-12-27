@@ -509,19 +509,14 @@ VEIN_FEATURE(VeinSession)
     BOOL select = initial && initial == _browser.webView;
     NSArray *tabs = window[@"tabs"];
     NSUInteger selected = [window[@"selected"] unsignedIntegerValue];
-    WKWebView *selection = nil;
+    NSMutableArray *urls = [NSMutableArray arrayWithCapacity:tabs.count];
+    for (NSString *text in tabs) [urls addObject:Destination(text)];
+    NSArray *views = [self.tabs restoreURLs:urls reusing:initial];
+    // Keep recovery eligibility separate from the live strip. Clearing
+    // recovery forgets these records without closing open, unloaded tabs.
     for (NSUInteger i = 0; i < tabs.count; ++i) {
-        NSURLRequest *request = [NSURLRequest requestWithURL:Destination(tabs[i])];
-        WKWebView *view;
-        if (initial && i == 0) {
-            view = initial;
-            [view loadRequest:request];
-        } else {
-            view = [self.tabs openRequest:request background:YES];
-        }
-        [_committed setObject:tabs[i] forKey:view];
-        if (i == selected) selection = view;
+        [_committed setObject:tabs[i] forKey:views[i]];
     }
-    if (select) [self.tabs selectWebView:selection];
+    if (select) [self.tabs selectWebView:views[selected]];
 }
 @end
