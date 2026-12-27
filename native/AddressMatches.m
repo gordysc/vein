@@ -144,8 +144,13 @@ VEIN_FEATURE(VeinAddressMatches)
             [rows removeLastObject];
         }
         [seen addObject:url.absoluteString];
-        NSString *label = [NSString stringWithFormat:@"%@   %@   —   %@", source,
-            Excerpt(title, 32), Excerpt(url.absoluteString, 160)];
+        // Keep page-supplied text on one line and isolate its direction
+        // so a title cannot hide or reorder the destination that follows.
+        NSString *name = Excerpt(title, 32);
+        name = [name stringByReplacingOccurrencesOfString:@"[\\p{Bidi_Control}\\p{Cc}\\p{Zl}\\p{Zp}]"
+            withString:@" " options:NSRegularExpressionSearch range:NSMakeRange(0, name.length)];
+        NSString *label = [NSString stringWithFormat:@"%@   \u2068%@\u2069   —   %@", source,
+            name, Excerpt(url.absoluteString, 160)];
         VeinMatchButton *row = [VeinMatchButton buttonWithTitle:label target:self action:@selector(open:)];
         row.destination = url;
         row.accessibilityLabel = label;
@@ -173,6 +178,7 @@ VEIN_FEATURE(VeinAddressMatches)
     self.query = editor.string;
     VeinMatchList *list = [VeinMatchList stackViewWithViews:rows];
     self.list = list;
+    list.accessibilityRole = NSAccessibilityGroupRole;
     list.accessibilityLabel = @"Local address matches";
     list.orientation = NSUserInterfaceLayoutOrientationVertical;
     list.spacing = 1;

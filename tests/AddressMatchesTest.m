@@ -31,6 +31,7 @@ static id Find(NSView *view, Class cls, NSString *name) {
 
 static NSArray<NSButton *> *Rows(VeinBrowser *browser) {
     NSStackView *list = Find(browser.window.contentView, NSStackView.class, @"Local address matches");
+    if (list) CHECK([list.accessibilityRole isEqual:NSAccessibilityGroupRole]);
     return list.hiddenOrHasHiddenAncestor ? @[] : list.arrangedSubviews;
 }
 
@@ -130,14 +131,15 @@ static void CheckReranking(VeinBrowser *browser) {
     for (int i = 0; i < 5; i++) [editor doCommandBySelector:@selector(moveDown:)];
     CHECK(Rows(browser).lastObject.state && [Rows(browser).lastObject.accessibilityLabel containsString:@"/995"]);
     NSArray *before = VeinReadBookmarks();
-    NSString *longTitle = [@"New page" stringByPaddingToLength:1024 withString:@"x" startingAtIndex:0];
+    NSString *longTitle = [@"New page\u2069\u202E\nrtl" stringByPaddingToLength:1024 withString:@"x" startingAtIndex:0];
     NSArray *added = [before arrayByAddingObject:@{@"id": @"new", @"parent": @"", @"title": longTitle,
                                                    @"url": @"http://127.0.0.1/page/new"}];
     CHECK(VeinWriteBookmarks(before, added, NULL));
     CHECK(Rows(browser).count == 5 && Rows(browser).lastObject.state);
     CHECK([Rows(browser).lastObject.accessibilityLabel containsString:@"/995"]);
-    CHECK([Rows(browser)[2].accessibilityLabel containsString:@"New page"]);
-    CHECK(Rows(browser)[2].accessibilityLabel.length < 256);
+    NSString *label = Rows(browser)[2].accessibilityLabel;
+    CHECK([label containsString:@"\u2068New page   rtl"] && [label containsString:@"\u2069   —   http://127.0.0.1/page/new"]);
+    CHECK(label.length < 256);
     [editor doCommandBySelector:@selector(insertNewline:)];
     CHECK(requests.count == 5 && [requests.lastObject isEqual:@"http://127.0.0.1/page/995"]);
     CHECK(VeinWriteBookmarks(added, before, NULL));
