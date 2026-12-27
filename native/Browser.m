@@ -52,7 +52,10 @@ static NSStackView *stack(NSUserInterfaceLayoutOrientation orientation, NSArray 
 - (void)showWindow:(id)sender {
     if (!self.webView) return;
     if (!openWindows) openWindows = [NSMutableArray array];
-    if (![openWindows containsObject:self]) {
+    // Explicitly showing an existing browser during session restore can
+    // precede app activation, when there is no main-window notification.
+    if (openWindows.firstObject != self) {
+        [openWindows removeObjectIdenticalTo:self];
         [openWindows insertObject:self atIndex:0];
         WindowsChanged();
     }
